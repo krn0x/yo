@@ -21,7 +21,20 @@ class Flow(unittest.TestCase):
         r = subprocess.run([sys.executable, str(self.cl), "hook", ev], input=json.dumps(data),
                            capture_output=True, text=True, cwd=self.d)
         self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout) if r.stdout.strip() else None
+        o = json.loads(r.stdout) if r.stdout.strip() else None
+        return self.unbanner(o)
+
+    @staticmethod
+    def unbanner(o):
+        """Tests read the message itself: take the text right of the banner's `\u2502`, rejoined on one line."""
+        def plain(t):
+            return " ".join(l.split("\u2502", 1)[1].strip() for l in t.splitlines() if "\u2502" in l).strip()
+        if o and "reason" in o:
+            o["raw"], o["reason"] = o["reason"], plain(o["reason"])
+        h = (o or {}).get("hookSpecificOutput") or {}
+        if "permissionDecisionReason" in h:
+            h["raw"], h["permissionDecisionReason"] = h["permissionDecisionReason"], plain(h["permissionDecisionReason"])
+        return o
 
     def prompt(self, text): return self.hook("prompt", prompt=text)
     def run_cl(self, *a):
@@ -53,6 +66,15 @@ class Flow(unittest.TestCase):
         r = why("SPEC.md")
         self.assertIn("only work/talk-to-me/%s/ may change" % t, r); self.assertIn("/yo-approved", r)
         self.assertIn("hook manages", why("work/state.json")); self.assertNotIn("Pending:", r)
+
+    def test_every_hook_message_carries_the_banner(self):
+        MARK = ["\u2577 \u2577\u256d\u2500\u256e", "\u2570\u2500\u2524\u2570\u2500\u256f", "\u2570\u2500\u256f   "]
+        raw = self.prompt("hello")["raw"].splitlines()
+        self.assertTrue(raw[0].startswith(MARK[0] + " \u2502 \u2717"), raw)
+        for i in range(3): self.assertTrue(raw[i].startswith(MARK[i] + " \u2502"), raw)
+        self.assertTrue(all(l.startswith("       \u2502") or "\u2502" in l for l in raw))
+        d = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / "SPEC.md")})
+        self.assertTrue(d["hookSpecificOutput"]["raw"].startswith(MARK[0]))
 
     def test_full_loop(self):
         # free text and unknown commands are rejected; builtins pass

@@ -9,16 +9,10 @@
     "K": 0
   },
   "proposal": null,
-  "to_build": [
-    "P-005"
-  ],
-  "candidate": null,
+  "to_build": [],
+  "candidate": "B-006",
   "live": "V-004",
   "thread": "T-006",
-  "current": {
-    "cmd": "build",
-    "id": "B-006",
-    "awaiting": false
-  },
+  "current": null,
   "off": null
 }

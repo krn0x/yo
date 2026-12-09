@@ -10,22 +10,29 @@
     "C": 21
   },
   "proposal": null,
-  "to_build": [
-    "C-021"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "C-019",
+  "live": "C-021",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "12b5fe911c6cfb186dae7909bdd783980e0059fe",
+    "head": "96aa2530a2f63993c7a5b93784b43ceac10f3b95",
     "dirty": {
-      "work/INDEX.txt": "252d857eaeda824a2326ae805e2c37fc7c87023b",
-      "work/log.tsv": "3a702e1411777b1047c14ec2e77057873a37cb82",
-      "work/state.json": "4217a00f8e25064ee188d0b0abdd1ff3eb497f3a",
-      "work/talk-to-me/commit/commit.md": "27ebdcbbc9278684402366cdcc7bcd4de706f644",
-      "work/changes/C-020.md": "5924dcc94b08f4e322f4689db1c23da27ff3b41c"
+      ".claude/commands/yo-propose.md": "bccdd49df60d39ee383be0fa8d22393a05f992b5",
+      ".claude/commands/yo.md": "762662829db044c28493a9fe84d030fb2dc21e78",
+      "CLAUDE.md": "6481508f493529d5271e1c355a2269a2f0c4f255",
+      "README.md": "fcf204aba398668e618e714c677070a641b22d3a",
+      "bin/yo": "f8d26f9437f3ced63e1672ebf647e9fbea9aa307",
+      "scripts/yo": "f8d26f9437f3ced63e1672ebf647e9fbea9aa307",
+      "template/CLAUDE.template.md": "3e8871e6a94652c4823c55cd2f9f6ddbf332534d",
+      "template/commands/yo-propose.md": "bccdd49df60d39ee383be0fa8d22393a05f992b5",
+      "template/commands/yo.md": "762662829db044c28493a9fe84d030fb2dc21e78",
+      "tests/test_yo.py": "8c2cf2c1b91b493601cebc7c88246a2fe27f44d0",
+      "work/INDEX.txt": "2a28199550ac2fba5e188429721833f50e96088f",
+      "work/changes/C-021.md": "66726a357b030744036a9cececb1644bbeae0dc6",
+      "work/log.tsv": "6f38e52ae5add23d7dd867ee198ed596d523e905",
+      "work/state.json": "03ef5be2f7c44b80cfdde35fcf9ec88881d8ebd8"
     }
   },
   "audit": null,

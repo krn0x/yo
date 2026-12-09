@@ -97,6 +97,29 @@ class Flow(unittest.TestCase):
         r = sh(sys.executable, str(self.cl), "self-update", cwd=self.d)                     # a project's copy has no template/
         self.assertNotEqual(r.returncode, 0); self.assertIn("not a Yo checkout", r.stderr)
 
+    def test_now_txt_mirrors_the_open_thread_after_each_turn(self):
+        now = self.d / "work" / "NOW.txt"
+        self.hook("stop")
+        self.assertIn("No thread is open", now.read_text())
+        self.prompt("/yo what is the plan")
+        t = self.state()["thread"]
+        f = self.d / "work" / "talk-to-me" / t / f"{t}.md"
+        f.write_text(f.read_text() + "\n## Claude\nthe full answer\n")
+        self.hook("stop")
+        self.assertEqual(now.read_text(), f.read_text())
+        self.assertIn("work/NOW.txt", (self.d / ".gitignore").read_text())
+        self.assertTrue(self.deny("work/NOW.txt"))
+
+    def test_watch_prints_now_txt(self):
+        (self.d / "work" / "NOW.txt").write_text("hello from the thread\n")
+        p = subprocess.Popen([sys.executable, str(self.cl), "watch"], cwd=self.d, stdout=subprocess.PIPE, text=True)
+        try:
+            import select
+            self.assertTrue(select.select([p.stdout], [], [], 5)[0])
+            self.assertIn("hello from the thread", p.stdout.readline())
+        finally:
+            p.terminate(); p.wait(); p.stdout.close()
+
     def test_full_loop(self):
         # free text and unknown commands are rejected; builtins pass
         self.assertTrue(self.blocked(self.prompt("hello")))

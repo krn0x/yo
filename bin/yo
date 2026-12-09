@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -67,7 +68,7 @@ NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")   # a thread, experiment or pa
 DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)")   # the earlier scheme: date and title
 RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats these as the same note as SPEC.md and the like
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
-ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md", "work/config.json",
+ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md", "work/NOW.txt", "work/config.json",
                ".claude/", "scripts/yo")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
@@ -873,10 +874,21 @@ def on_prompt(root, data):
     return None
 
 
+def write_now(root, st):
+    """work/NOW.txt: a live copy of the open thread for reading beside Claude. No model tokens; the thread file stays the record."""
+    t = st.get("thread")
+    p = item_path(root, t) if t else None
+    text = p.read_text() if p and p.exists() else "No thread is open. /yo starts one.\n"
+    now = Path(root) / "work" / "NOW.txt"
+    if not now.exists() or now.read_text() != text:
+        now.write_text(text)
+
+
 def on_stop(root, data):
     st = load(root)
     if st.get("off"):
         return
+    write_now(root, st)
     cur = st["current"]
     if not cur:
         return
@@ -919,7 +931,7 @@ def cmd_allows(c, i, rel):
 
 # ---- post-turn audit: finds writes the tool hook cannot see, such as Bash
 
-EXEMPT = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md")  # written by the hooks themselves
+EXEMPT = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md", "work/NOW.txt")  # written by the hooks themselves
 
 
 def snapshot(root):
@@ -1195,7 +1207,7 @@ def migrate(root):
 HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "pretool"),
          ("Stop", None, "stop")]
-DENY = ["Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)", "Edit(/work/INDEX.md)", "Edit(/work/config.json)",
+DENY = ["Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)", "Edit(/work/INDEX.md)", "Edit(/work/NOW.txt)", "Edit(/work/config.json)",
         "Edit(/.claude/**)", "Edit(/scripts/yo)"]
 OLD_DENY = ["Edit(/scripts/clauder)"]
 # Finds scripts/yo from CLAUDE_PROJECT_DIR or the current directory upwards, so it works from any subfolder.
@@ -1293,7 +1305,7 @@ def cmd_init(args):
     cm.write_text(cur)
     gi = proj / ".gitignore"
     have = gi.read_text() if gi.exists() else ""
-    add = [l for l in ("work/talk-to-me/*/code/", "work/try/*/tree/") if l not in have]
+    add = [l for l in ("work/talk-to-me/*/code/", "work/try/*/tree/", "work/NOW.txt") if l not in have]
     if add:
         gi.write_text(have + ("\n" if have and not have.endswith("\n") else "") + "\n".join(add) + "\n")
     moved = migrate(proj)
@@ -1434,6 +1446,18 @@ def main(argv):
         ok, info = do_approve(root, st, a[0])
         print(info)
         sys.exit(0 if ok else 1)
+    elif c == "watch":
+        now = root / "work" / "NOW.txt"
+        last = None
+        try:
+            while True:
+                cur = now.read_text() if now.exists() else "work/NOW.txt does not exist yet: it is written when a Claude turn ends.\n"
+                if cur != last:
+                    print("\033[2J\033[H" + cur, end="", flush=True)
+                    last = cur
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print()
     elif c == "branch":
         if (root / ".git").exists():
             have = git(root, "rev-parse", "--verify", "-q", f"build/{a[0]}").returncode == 0   # a failed build is retried

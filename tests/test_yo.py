@@ -7,6 +7,7 @@ BIN = REPO / "bin" / "yo"
 
 
 class Flow(unittest.TestCase):
+    IS_YO_REPO = True
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
         sh = lambda *a: subprocess.run(a, cwd=self.d, check=True, capture_output=True)
@@ -15,6 +16,10 @@ class Flow(unittest.TestCase):
         subprocess.run([sys.executable, str(BIN), "init", str(self.d)], check=True, capture_output=True)
         sh("git", "add", "-A"); sh("git", "commit", "-qm", "init")
         self.cl = self.d / "scripts" / "yo"
+        if self.IS_YO_REPO:   # building, trying and shipping are only for the Yo repo (bin/yo + template/)
+            (self.d / "bin").mkdir(); (self.d / "bin" / "yo").write_text("")
+            (self.d / "template").mkdir(); (self.d / "template" / ".keep").write_text("")
+            sh("git", "add", "-A"); sh("git", "commit", "-qm", "yo repo")
 
     def hook(self, ev, **data):
         data.setdefault("cwd", str(self.d)); data.setdefault("session_id", "s1")
@@ -88,6 +93,7 @@ class Flow(unittest.TestCase):
         sh("git", "remote", "add", "origin", str(up)); sh("git", "fetch", "-q", "origin"); sh("git", "branch", "-q", "-u", "origin/" + sh("git", "branch", "--show-current").stdout.strip())
         r = sh(sys.executable, str(home / "bin/yo"), "self-update", cwd=self.d)
         self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("yo init --update", r.stdout)
+        shutil.rmtree(self.d / "template")
         r = sh(sys.executable, str(self.cl), "self-update", cwd=self.d)                     # a project's copy has no template/
         self.assertNotEqual(r.returncode, 0); self.assertIn("not a Yo checkout", r.stderr)
 
@@ -715,5 +721,35 @@ class Flow(unittest.TestCase):
         self.assertIn("/yo-rejected", self.run_cl("status"))
 
 
+class OtherRepo(Flow):
+    """Any project that is not the Yo repo gets the spec side only."""
+    IS_YO_REPO = False
+
+    def test_build_try_ship_are_refused_with_a_reason(self):
+        for c in ("/yo-build", "/yo-try an idea", "/yo-ship"):
+            o = self.prompt(c)
+            self.assertTrue(self.blocked(o), c)
+            self.assertTrue(o["reason"].startswith("\u2717"), o["reason"])
+            self.assertIn("only for the Yo repo", o["reason"])
+        self.assertIsNone(self.state()["current"])
+
+    def test_approve_offers_no_build_and_queues_nothing(self):
+        self.prompt("/yo how should it work")
+        self.newp("Add a line")
+        spec = (self.d / "SPEC.md").read_text()
+        scratch = self.d / "s.txt"; scratch.write_text(spec + "\n- extra line\n")
+        self.run_cl("diff", self.state()["proposal"], str(scratch))
+        self.hook("stop")
+        o = self.prompt("/yo-approved")
+        self.assertIn("Approved", o["reason"])
+        self.assertNotIn("/yo-build", o["reason"])
+        self.assertEqual(self.state()["to_build"], [])
+
+
+for _n in [n for n in dir(Flow) if n.startswith("test_") and n not in OtherRepo.__dict__]:
+    setattr(OtherRepo, _n, None)   # only the tests above belong to the spec-side-only project
+
+
 if __name__ == "__main__":
     unittest.main()
+

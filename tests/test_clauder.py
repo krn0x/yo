@@ -109,6 +109,25 @@ class Flow(unittest.TestCase):
             self.assertIn(i, idx)
         self.assertIn("log", "log"); self.assertGreater(len((self.d / "work/log.tsv").read_text().splitlines()), 10)
 
+    def test_hook_replies_start_with_a_mark(self):
+        for text in ("hello", "/whatever", "/approved", "/build", "/ship-it", "/park junk", "/talk-to-me close"):
+            r = self.prompt(text)["reason"]
+            self.assertTrue(r.startswith("\u2717 "), (text, r))
+            self.assertIn("Pending:", r.splitlines()[-1])
+        self.assertTrue(self.prompt("/park spec: x")["reason"].startswith("\u2713 "))
+        self.prompt("/talk-to-me a topic"); self.hook("stop")
+        self.assertTrue(self.prompt("/talk-to-me close")["reason"].startswith("\u2713 Closed T-001"))
+
+    def test_approve_reply_is_marked_done(self):
+        self.prompt("/talk-to-me change")
+        self.run_cl("new", "P", "--from", "T-001", "--title", "t")
+        new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
+        self.run_cl("diff", "P-001", str(new)); self.hook("stop")
+        self.assertTrue(self.prompt("/approved")["reason"].startswith("\u2713 Approved P-001"))
+        self.assertTrue(self.prompt("/approved")["reason"].startswith("\u2717 No live proposal"))
+        self.prompt("/build"); self.hook("stop")
+        self.assertTrue(self.prompt("/build abort")["reason"].startswith("\u2713 Aborted B-001"))
+
     def test_inactive_project_is_noop(self):
         other = Path(tempfile.mkdtemp())
         r = subprocess.run([sys.executable, str(self.cl), "hook", "prompt"], input=json.dumps({"cwd": str(other), "prompt": "hi"}),

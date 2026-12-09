@@ -4,7 +4,7 @@ How the product should behave. Changed only through `/yo-approved`.
 
 ## Overview
 
-(Describe the product here via `/yo-talk-to-me`.)
+(Describe the product here via `/yo`.)
 
 ## Approvals
 

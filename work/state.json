@@ -1,20 +1,30 @@
 {
   "counters": {
-    "T": 5,
+    "T": 6,
     "P": 5,
     "Q": 6,
     "X": 0,
-    "B": 5,
-    "V": 4,
+    "B": 6,
+    "V": 5,
     "K": 0
   },
   "proposal": null,
-  "to_build": [
-    "P-005"
-  ],
-  "candidate": null,
+  "to_build": [],
+  "candidate": "B-006",
   "live": "V-004",
-  "thread": null,
-  "current": null,
-  "off": null
+  "thread": "T-006",
+  "current": {
+    "cmd": "ship-it",
+    "id": "V-005",
+    "awaiting": false
+  },
+  "off": null,
+  "baseline": {
+    "head": "6126cbf6b30057a6342d8624cd07a59327549b31",
+    "dirty": {
+      "work/ship/V-005.md": "693d08e3bc4c84681f7d966509cbe9c63120b9d1"
+    }
+  },
+  "audit": null,
+  "last_turn": null
 }

@@ -5,13 +5,22 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CL=scripts/clauder
 MAIN="${CLAUDER_MAIN:-main}"
+# The state this script writes after the tag is committed too, so the tree is clean when it ends.
+commit_state() { git add -A work && { git diff --cached --quiet || git commit -q -m "$1"; }; }
 if [ "$1" = rollback ]; then
   vid="$2"; live=$($CL get live)
   [ -n "$live" ] || { echo "nothing live"; exit 1; }
   git checkout "$MAIN"
-  git revert -m 1 --no-edit "$live"
+  # Reverse the product files of the live merge only. A plain `git revert -m 1` would also revert the
+  # work/ records and SPEC.md, which later commits have changed, and conflict with them.
+  patch_file=$(mktemp)
+  git diff "$live^1" "$live" -- . ':(exclude)work' ':(exclude)SPEC.md' > "$patch_file"
+  [ -s "$patch_file" ] || { echo "nothing to roll back in $live"; exit 1; }
+  git apply -R --index "$patch_file"
+  git commit -q -m "rollback $live ($vid)"
   [ -x scripts/deploy.sh ] && scripts/deploy.sh "$vid"
   $CL ship-done "$vid" --rollback-of "$live"
+  commit_state "work: $vid live (rolls back $live)"
   exit 0
 fi
 vid="$1"; cand=$($CL get candidate)
@@ -22,3 +31,4 @@ git merge --no-ff "build/$cand" -m "ship $vid ($cand)"
 git tag "$vid"
 [ -x scripts/deploy.sh ] && scripts/deploy.sh "$vid"
 $CL ship-done "$vid"
+commit_state "work: $vid live"

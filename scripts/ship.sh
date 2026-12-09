@@ -3,8 +3,8 @@
 #        scripts/ship.sh rollback V-017   revert the live version (V-017 is the new rollback record)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-CL=scripts/clauder
-MAIN="${CLAUDER_MAIN:-main}"
+CL=scripts/yo
+MAIN="${YO_MAIN:-${CLAUDER_MAIN:-main}}"
 # The state this script writes after the tag is committed too, so the tree is clean when it ends.
 commit_state() { git add -A work && { git diff --cached --quiet || git commit -q -m "$1"; }; }
 if [ "$1" = rollback ]; then
@@ -25,6 +25,9 @@ if [ "$1" = rollback ]; then
 fi
 vid="$1"; cand=$($CL get candidate)
 [ -n "$cand" ] || { echo "no candidate"; exit 1; }
+# A candidate must carry product commits: refuse an empty branch, and uncommitted product files.
+[ -z "$(git status --porcelain -- . ':(exclude)work')" ] || { echo "uncommitted product files: commit them on build/$cand first"; exit 1; }
+git diff --quiet "$MAIN...build/$cand" -- . ':(exclude)work' ':(exclude)SPEC.md' && { echo "build/$cand has no product commits"; exit 1; }
 [ -x scripts/test.sh ] && scripts/test.sh
 git checkout "$MAIN"
 git merge --no-ff "build/$cand" -m "ship $vid ($cand)"

@@ -8,4 +8,4 @@ How the product should behave. Changed only through `/approved`.
 
 ## Approvals
 
-Every approved proposal adds one line to this list, so `SPEC.md` links to the proposals behind it. The line is part of the proposal's diff (added by `scripts/clauder diff`). The reason for the change stays in the proposal file.
+Every approved proposal adds one line to this list, so `SPEC.md` links to the proposals behind it. The line is part of the proposal's diff (added by `scripts/yo diff`). The reason for the change stays in the proposal file.

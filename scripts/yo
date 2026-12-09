@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""clauder: a command-driven workflow and wikilinked work log for Claude Code.
+"""yo: a command-driven workflow and wikilinked work log for Claude Code.
 
-One stdlib-only file. In the clauder repo it is the installer (`clauder init DIR`).
-Copied into a project as scripts/clauder it is the ID assigner, state keeper, hook
+One stdlib-only file. In the yo repo it is the installer (`yo init DIR`).
+Copied into a project as scripts/yo it is the ID assigner, state keeper, hook
 handler, index generator and link checker. Humans can run every subcommand.
 """
 import datetime
@@ -25,7 +25,27 @@ INITIAL = {"T": "open", "P": "proposed", "Q": "open", "X": "running",
            "B": "building", "V": "shipping", "K": "open"}
 SECTIONS = {"T": "Threads", "P": "Proposals", "Q": "Questions", "X": "Experiments",
             "B": "Builds", "V": "Versions", "K": "Parked"}
-CMDS = ["talk-to-me", "tell-me", "approved", "build", "try", "ship-it", "park", "clauder-exit", "clauder-enter"]
+CMDS = ["yo-talk-to-me", "yo-propose", "yo-rejected", "yo-tell-me", "yo-approved", "yo-build", "yo-try", "yo-ship",
+        "yo-park-it", "yo-status", "yo-exit", "yo-enter"]
+ALIAS = {"yo": "yo-talk-to-me"}
+# The commands before the rename. Not accepted; the hook names the new one.
+OLD = {"talk-to-me": "yo-talk-to-me", "tell-me": "yo-tell-me", "approved": "yo-approved", "build": "yo-build",
+       "try": "yo-try", "ship-it": "yo-ship", "ship": "yo-ship", "park": "yo-park-it",
+       "clauder-exit": "yo-exit", "clauder-enter": "yo-enter"}
+# Old managed files and the description line that proves a file is ours, so a user's own command is never deleted.
+OLD_FILES = {
+    "commands/talk-to-me.md": "Discuss an idea or change; may end in one spec proposal",
+    "commands/tell-me.md": "Answer one question. No spec change, no build",
+    "commands/approved.md": "Apply the live proposal to SPEC.md (handled by a hook)",
+    "commands/build.md": "Build an approved spec delta or fix a named defect, unattended, on a branch",
+    "commands/try.md": "Throwaway experiment in its own worktree, with a budget and kill criterion",
+    "commands/ship-it.md": "Release the tested candidate under a named version, or roll back",
+    "commands/ship.md": "Release the tested candidate under a named version, or roll back",
+    "commands/park.md": "Park an idea or defect verbatim (handled by a hook, no model call)",
+    "commands/clauder-exit.md": "Turn clauder off and work as regular Claude Code (handled by a hook, no model call)",
+    "commands/clauder-enter.md": "Turn clauder back on after /clauder-exit (handled by a hook, no model call)",
+    "agents/clauder-teller.md": "Read-only investigator for /tell-me. Finds facts in the code, SPEC.md and work/ wiki; changes nothing.",
+}
 BUILTIN = set("""clear help model compact config status cost context init memory resume exit
 quit login logout agents mcp permissions hooks doctor bug feedback rewind export vim
 terminal-setup ide add-dir release-notes todos usage plugin skills statusline fast theme
@@ -36,14 +56,14 @@ DIFF_RE = re.compile(r"^```diff\n(.*?)^```[ \t]*$", re.S | re.M)
 ID_RE = re.compile(r"\b([TPQXBVKA])-(\d{3,})\b")
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.md", "work/config.json",
-               ".claude/", "scripts/clauder")
+               ".claude/", "scripts/yo")
 DEFAULT_STATE = {"counters": {k: 0 for k in KINDS}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None}
 
 
 def die(msg, code=1):
-    print(f"clauder: {msg}", file=sys.stderr)
+    print(f"yo: {msg}", file=sys.stderr)
     sys.exit(code)
 
 
@@ -68,7 +88,7 @@ def links_in(text):
 
 APPROVALS_RE = re.compile(r"^## (?:\d+\.\s+)?Approvals[ \t]*$", re.M)
 APPROVALS_INTRO = ("Every approved proposal adds one line to this list, so `SPEC.md` links to the proposals behind it. "
-                   "The line is part of the proposal's diff (added by `scripts/clauder diff`). "
+                   "The line is part of the proposal's diff (added by `scripts/yo diff`). "
                    "The reason for the change stays in the proposal file.")
 
 
@@ -152,6 +172,9 @@ def load(root):
     st = json.loads((Path(root) / "work" / "state.json").read_text())
     for k, v in DEFAULT_STATE.items():
         st.setdefault(k, json.loads(json.dumps(v)))
+    for k in ("current", "last_turn"):  # state saved before the rename
+        if isinstance(st.get(k), dict) and st[k].get("cmd") in OLD:
+            st[k]["cmd"] = OLD[st[k]["cmd"]]
     return st
 
 
@@ -203,7 +226,7 @@ def refs_to_links(root, new_id, refs, cmd):
         meta, body = read_fm(p)
         if r[0] == "K":
             meta["status"], meta["promoted to"] = "promoted", L(new_id)
-        elif r[0] == "Q" and cmd == "talk-to-me":
+        elif r[0] == "Q" and cmd == "yo-talk-to-me":
             meta["status"] = f"led to {L(new_id)}"
         else:
             continue
@@ -231,17 +254,19 @@ def status_of(root, i):
 def legal(st):
     cur = st["current"]
     if cur:
-        n = ["/park"]
+        n = ["/yo-park-it", "/yo-status"]
         if cur.get("awaiting"):
             n += [f"/{cur['cmd']} reply:", f"/{cur['cmd']} abort"]
         return n
-    n = ["/talk-to-me", "/tell-me", "/try", "/park"]
+    n = ["/yo-talk-to-me", "/yo-tell-me", "/yo-try", "/yo-park-it", "/yo-status"]
+    if st["thread"]:
+        n.append("/yo-propose")
     if st["proposal"]:
-        n.append("/approved")
-    n.append("/build" if st["to_build"] else "/build fix:")
+        n += ["/yo-approved", "/yo-rejected"]
+    n.append("/yo-build" if st["to_build"] else "/yo-build fix:")
     if st["candidate"]:
-        n.append("/ship-it")
-    return n + ["/clauder-exit"]
+        n.append("/yo-ship")
+    return n + ["/yo-exit"]
 
 
 def spec_sha(root):
@@ -251,7 +276,7 @@ def spec_sha(root):
 
 def footer(st):
     if st.get("off"):
-        return "clauder is OFF (nothing is enforced) · next: /clauder-enter"
+        return "Yo is OFF (nothing is enforced) · next: /yo-enter"
     warn = f" · ⚠ {len(st['audit']['files'])} file(s) outside the allowlist (see log.tsv)" if st.get("audit") else ""
     return (f"Pending: proposal {1 if st['proposal'] else 0}/1 · to build {len(st['to_build'])} · "
             f"candidate {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st))}{warn}")
@@ -300,7 +325,7 @@ def make_index(root):
     st = json.loads((root / "work" / "state.json").read_text())
     st.setdefault("current", None)
     back = backlinks(root)
-    lines = ["# Index", "", "_Generated by `scripts/clauder index`. Do not edit._", "",
+    lines = ["# Index", "", "_Generated by `scripts/yo index`. Do not edit._", "",
              f"`{footer({**DEFAULT_STATE, **st})}`", ""]
     items = all_items(root)
     for t, name in SECTIONS.items():
@@ -443,23 +468,45 @@ def context(msg):
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": msg}}
 
 
+def status_text(root, st):
+    """The full state, for /yo-status (answered by the hook, no model call)."""
+    def desc(i):
+        p = item_path(root, i) if i else None
+        m = read_fm(p)[0] if p and p.exists() else {}
+        return f"{i} ({m.get('status', '?')}) {m.get('title', '')}".strip()
+    cur, audit = st["current"], st.get("audit")
+    return "\n".join([
+        "Yo is " + ("OFF" if st.get("off") else "on"),
+        f"thread:    {desc(st['thread']) if st['thread'] else 'none'}",
+        f"proposal:  {desc(st['proposal']) if st['proposal'] else 'none'}",
+        f"to build:  {', '.join(st['to_build']) or 'none'}",
+        f"candidate: {desc(st['candidate']) if st['candidate'] else 'none'}",
+        f"live:      {st['live'] or 'none'}",
+        "running:   " + (f"/{cur['cmd']} {cur['id']}" + (" (waiting for you)" if cur.get("awaiting") else "") if cur else "nothing"),
+        "audit:     " + (f"{len(audit['files'])} file(s) outside the allowlist: {', '.join(audit['files'][:5])}" if audit else "clean"),
+    ])
+
+
 def on_prompt(root, data):
     prompt = (data.get("prompt") or "").strip()
     sid = data.get("session_id")
     st = load(root)
-    m = re.match(r"/(?:clauder:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
-    esc = m.group(1) if m and m.group(1) in ("clauder-exit", "clauder-enter") else None
-    if st.get("off"):  # escape hatch: only /clauder-enter is ours; everything else goes to Claude unchanged
-        if esc == "clauder-enter":
+    m = re.match(r"/(?:yo:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
+    name = ALIAS.get(m.group(1), m.group(1)) if m else None
+    esc = name if name in ("yo-exit", "yo-enter") else None
+    if st.get("off"):  # escape hatch: only /yo-enter is ours; everything else goes to Claude unchanged
+        if esc == "yo-enter":
             changed = spec_sha(root) != st["off"].get("spec_sha")
             st["off"] = None
             save(root, st)
             log(root, sid, esc, None, "on, spec changed while off" if changed else "on", prompt)
-            warn = (" Warning: SPEC.md changed while clauder was off. Propose it with /talk-to-me or revert it "
-                    "(git checkout SPEC.md).") if changed else ""
-            return block(st, f"clauder is ON.{warn}", ok=True)
-        if esc == "clauder-exit":
-            return block(st, "clauder is already off. /clauder-enter to return.")
+            warn = (" Warning: SPEC.md changed while Yo was off. Propose it with /yo-talk-to-me and /yo-propose, "
+                    "or revert it (git checkout SPEC.md).") if changed else ""
+            return block(st, f"Yo is ON.{warn}", ok=True)
+        if esc == "yo-exit":
+            return block(st, "Yo is already off. /yo-enter to return.")
+        if name == "clauder-enter":
+            return block(st, "/clauder-enter was renamed: use /yo-enter.")
         return None
     if prompt.startswith("<task-notification>"):
         # Not a human message: Claude Code reports a finished background task (a sub-agent). Let it through.
@@ -474,9 +521,9 @@ def on_prompt(root, data):
     if st.get("last_turn"):
         st["last_turn"] = None
         save(root, st)
-    if esc == "clauder-enter":
-        return block(st, "clauder is already on.")
-    if esc == "clauder-exit":
+    if esc == "yo-enter":
+        return block(st, "Yo is already on.")
+    if esc == "yo-exit":
         cur = st["current"]
         if cur:
             log(root, sid, esc, None, "rejected", prompt)
@@ -484,16 +531,19 @@ def on_prompt(root, data):
         st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
         save(root, st)
         log(root, sid, esc, None, "off", prompt)
-        return block(st, "clauder is OFF. Messages go to Claude unchanged and nothing is enforced. /clauder-enter to return.", ok=True)
+        return block(st, "Yo is OFF. Messages go to Claude unchanged and nothing is enforced. /yo-enter to return.", ok=True)
     if not m:
         log(root, sid, "-", None, "rejected", prompt)
-        return block(st, "Every message must start with one command: " + " ".join("/" + c for c in CMDS))
-    name, args = m.group(1), m.group(2).strip()
+        return block(st, "Every message must start with one command: " + " ".join("/" + c for c in CMDS) + " (or /yo)")
+    args = m.group(2).strip()
     if name not in CMDS:
+        if name in OLD:
+            log(root, sid, name, None, "rejected", prompt)
+            return block(st, f"/{name} was renamed: use /{OLD[name]}.")
         if name in BUILTIN or name in config(root).get("passthrough", []):
             return None
         log(root, sid, name, None, "rejected", prompt)
-        return block(st, f"/{name} is not a clauder command. Use: " + " ".join("/" + c for c in CMDS))
+        return block(st, f"/{name} is not a Yo command. Use: " + " ".join("/" + c for c in CMDS) + " (or /yo)")
     ids = [m.group(0) for m in ID_RE.finditer(args)]
     cur = st["current"]
 
@@ -501,8 +551,12 @@ def on_prompt(root, data):
         log(root, sid, name, None, "rejected", prompt)
         return block(st, msg)
 
+    if name == "yo-status":  # read-only, so always legal, even while a command runs
+        log(root, sid, name, None, "accepted", prompt)
+        return block(st, status_text(root, st), ok=True)
+
     # a long-running command owns the session
-    if cur and name != "park":
+    if cur and name != "yo-park-it":
         if name == cur["cmd"] and cur.get("awaiting") and re.match(r"(reply:|abort\b)", args):
             i, p = cur["id"], item_path(root, cur["id"])
             if args.startswith("abort"):
@@ -519,23 +573,23 @@ def on_prompt(root, data):
             begin_turn(root, st)
             save(root, st)
             log(root, sid, name, i, "accepted", prompt)
-            return context(f"[clauder] Human reply under /{name} {i}; continue it. "
-                           f"Reply recorded in {p.relative_to(root)}. End with `scripts/clauder status`.")
+            return context(f"[yo] Human reply under /{name} {i}; continue it. "
+                           f"Reply recorded in {p.relative_to(root)}. End with `scripts/yo status`.")
         if cur.get("awaiting"):
             return reject(f"{cur['cmd']} {cur['id']} is waiting for you: `/{cur['cmd']} reply: ...` or "
-                          f"`/{cur['cmd']} abort`. Only /park otherwise.")
-        return reject(f"/{cur['cmd']} {cur['id']} is running. Only /park is accepted.")
+                          f"`/{cur['cmd']} abort`. Only /yo-park-it and /yo-status otherwise.")
+        return reject(f"/{cur['cmd']} {cur['id']} is running. Only /yo-park-it and /yo-status are accepted.")
 
-    if name == "park":
+    if name == "yo-park-it":
         mm = re.match(r"(spec|try|defect)\s*:\s*(.+)", args, re.S)
         if not mm:
-            return reject("Use: /park spec|try|defect: <text>")
+            return reject("Use: /yo-park-it spec|try|defect: <text>")
         k = mk(root, st, "K", mm.group(2), {"kind": mm.group(1)}, f"## Text\n{quote(mm.group(2))}\n")
         save(root, st)
         log(root, sid, name, k, "accepted", prompt)
         return block(st, f"Parked {k} ({mm.group(1)}). No model call made.", ok=True)
 
-    if name == "talk-to-me":
+    if name == "yo-talk-to-me":
         if re.fullmatch(r"close\b.*", args):
             t = st["thread"]
             if not t:
@@ -565,26 +619,64 @@ def on_prompt(root, data):
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
-        return context(f"[clauder] {note} File: work/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
-                       f"May write: work/talk-to-me/{t}/, work/proposals/. Close with the human's `/talk-to-me close`. "
-                       f"End the reply with `scripts/clauder status`.")
+        return context(f"[yo] {note} File: work/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
+                       f"Discussion only: write no proposal (the human uses /yo-propose for that). "
+                       f"May write: work/talk-to-me/{t}/. Close with the human's `/yo-talk-to-me close`. "
+                       f"End the reply with `scripts/yo status`.")
 
-    if name == "tell-me":
+    if name == "yo-propose":
+        t = st["thread"]
+        if not t:
+            return reject("No open thread. Start one with /yo-talk-to-me.")
+        if args:
+            with open(item_path(root, t), "a") as f:
+                f.write(f"\n## Human (notes for the proposal)\n{quote(args)}\n")
+        st["current"] = {"cmd": name, "id": t, "awaiting": False}
+        begin_turn(root, st)
+        save(root, st)
+        log(root, sid, name, t, "accepted", prompt)
+        return context(f"[yo] Draft one proposal from open thread {t} (work/talk-to-me/{t}/{t}.md). Copy SPEC.md to "
+                       f"work/talk-to-me/{t}/code/{t}-SPEC.md, edit the copy, then run "
+                       f"`scripts/yo new P --from {t} --title \"<intent, one line>\"` and `scripts/yo diff <P> <the copy>`. "
+                       f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
+                       f"(a new one withdraws it). May write: work/talk-to-me/{t}/, work/proposals/. Never edit SPEC.md. "
+                       f"End the reply with `scripts/yo status`.")
+
+    if name == "yo-rejected":
+        prop = st["proposal"]
+        if not prop:
+            return reject("No live proposal to reject.")
+        named = ids[0] if ids and ids[0][0] == "P" else prop
+        if named != prop:
+            return reject(f"{named} is {status_of(root, named)}, not the live proposal. Live: {prop}.")
+        reason = re.sub(r"^\s*P-\d{3,}\s*", "", args).strip()
+        p = item_path(root, prop)
+        meta, body = read_fm(p)
+        meta["status"] = "rejected"
+        write_fm(p, meta, body + f"\n## Rejected\n{quote(reason) if reason else '> (no reason given)'}\n")
+        st["proposal"] = None
+        save(root, st)
+        log(root, sid, name, prop, "proposal rejected", prompt)
+        t = st["thread"]
+        return block(st, f"Rejected {prop}. " + (f"Thread {t} stays open: revise it with /yo-talk-to-me, then /yo-propose again."
+                                                 if t else "No thread is open."), ok=True)
+
+    if name == "yo-tell-me":
         if not args:
-            return reject("Use: /tell-me <one question>")
+            return reject("Use: /yo-tell-me <one question>")
         q = mk(root, st, "Q", args, {}, f"## Question\n{quote(args)}\n")
         st["current"] = {"cmd": name, "id": q, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, q, "accepted", prompt)
-        return context(f"[clauder] Question {q} recorded in work/tell-me/{q}/{q}.md. Your final message is saved "
-                       f"verbatim as {q}'s answer by a hook. May write only work/tell-me/{q}/evidence/. "
-                       f"If a spec change is implied say 'use /talk-to-me' and stop.")
+        return context(f"[yo] Question {q} recorded in work/tell-me/{q}/{q}.md. Your final message is saved "
+                       f"verbatim as the answer A-{q[2:]} by a hook. May write only work/tell-me/{q}/evidence/. "
+                       f"If a spec change is implied say 'use /yo-talk-to-me' and stop.")
 
-    if name == "approved":
+    if name == "yo-approved":
         prop = st["proposal"]
         if not prop:
-            return reject("No live proposal. Use /talk-to-me to make one.")
+            return reject("No live proposal. Use /yo-propose to make one.")
         named = ids[0] if ids else prop
         if named != prop:
             return reject(f"{named} is {status_of(root, named)}, not the live proposal. Live: {prop}.")
@@ -592,9 +684,9 @@ def on_prompt(root, data):
         log(root, sid, name, prop, "approved" if ok else "failed", prompt)
         if not ok:
             return reject(info)
-        return block(st, f"Approved {prop}. {info}\nTo build it: /build. No model call made.", ok=True)
+        return block(st, f"Approved {prop}. {info}\nTo build it: /yo-build. No model call made.", ok=True)
 
-    if name == "build":
+    if name == "yo-build":
         fix = re.match(r"fix\s*:\s*(.+)", args, re.S)
         if fix:
             extra = {"fixes": oneline(fix.group(1), 120)}
@@ -603,7 +695,7 @@ def on_prompt(root, data):
             bad = [i for i in picked if i not in st["to_build"]]
             if not picked or bad:
                 return reject("Nothing to build: " + (f"{bad} not approved/queued." if bad else
-                              "no approved delta. Use /build fix: <defect> or /approved first."))
+                              "no approved delta. Use /yo-build fix: <defect> or /yo-approved first."))
             extra = {"builds": " ".join(L(i) for i in picked)}
         b = mk(root, st, "B", args or "build", {**extra, "branch": f"build/{{ID}}"}, f"## Human\n{quote(args)}\n" if args else "")
         set_meta(root, b, branch=f"build/{b}")
@@ -615,15 +707,15 @@ def on_prompt(root, data):
         save(root, st)
         log(root, sid, name, b, "accepted", prompt)
         what = extra.get("builds") or f"defect: {extra['fixes']} (cite the SPEC.md clause it violates in {b}.md; "\
-            "if none exists it is a spec gap: stop and say /talk-to-me)"
-        return context(f"[clauder] Build {b}. Input: {what}. Branch build/{b}: run `scripts/clauder branch {b}`. "
+            "if none exists it is a spec gap: stop and say /yo-talk-to-me)"
+        return context(f"[yo] Build {b}. Input: {what}. Branch build/{b}: run `scripts/yo branch {b}`. "
                        f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
-                       f"the last release tag. If SPEC.md is ambiguous, stop and ask (reply goes through /talk-to-me, /approved). "
-                       f"May write: product files, work/build/{b}.md. Finish with `scripts/clauder build-done {b} pass|fail`.")
+                       f"the last release tag. If SPEC.md is ambiguous, stop and ask (reply goes through /yo-talk-to-me, /yo-propose, /yo-approved). "
+                       f"May write: product files, work/build/{b}.md. Finish with `scripts/yo build-done {b} pass|fail`.")
 
-    if name == "try":
+    if name == "yo-try":
         if not args:
-            return reject("Use: /try <idea> or /try K-n")
+            return reject("Use: /yo-try <idea> or /yo-try K-n")
         budget = config(root).get("try_budget", "30 minutes, one worktree")
         x = mk(root, st, "X", args, {}, f"## Question\n\n## Budget\n{budget}\n\n## Kill criterion\n\n## Human\n{quote(args)}\n")
         links = refs_to_links(root, x, ids, name)
@@ -633,12 +725,12 @@ def on_prompt(root, data):
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, x, "accepted", prompt)
-        return context(f"[clauder] Experiment {x}. First state the question, budget (default: {budget}) and kill "
-                       f"criterion in work/try/{x}/{x}.md. Work in a git worktree at work/try/{x}/tree. Stop at the budget. "
-                       f"Write work/try/{x}/result.md. Experiment code is never merged. If you need the human for a login "
-                       f"or a manual check, ask and stop; they answer with `/try reply:`. End with `scripts/clauder finish {x}`.")
+        return context(f"[yo] Experiment {x}. First fill in the Question, Budget (default: {budget}) and Kill criterion "
+                       f"sections of work/try/{x}/{x}.md. Work in a git worktree at work/try/{x}/tree. Stop at the budget. "
+                       f"Write work/try/{x}/{x}-result.md. Experiment code is never merged. If you need the human for a login "
+                       f"or a manual check, ask and stop; they answer with `/yo-try reply:`. End with `scripts/yo finish {x}`.")
 
-    if name == "ship-it":
+    if name == "yo-ship":
         nxt = f"V-{st['counters']['V'] + 1:03d}"
         if args.strip() == "rollback":
             r = retired_versions(root)
@@ -649,16 +741,16 @@ def on_prompt(root, data):
             extra = f"Rollback: live {st['live']} -> state of {tgt}. Run `scripts/ship.sh rollback {v}`."
         else:
             if not st["candidate"] or status_of(root, st["candidate"]) != "built":
-                return reject("No tested candidate. Use /build first.")
+                return reject("No tested candidate. Use /yo-build first.")
             if not ids or ids[0] != nxt:
-                return reject(f"Name the version so a stale build cannot ship: /ship-it {nxt} (candidate {st['candidate']}).")
+                return reject(f"Name the version so a stale build cannot ship: /yo-ship {nxt} (candidate {st['candidate']}).")
             v = mk(root, st, "V", f"ship {st['candidate']}", {"ships": L(st["candidate"])})
             extra = f"Run `scripts/ship.sh {v}` after stating what ships: the spec delta since the last release tag."
         st["current"] = {"cmd": name, "id": v, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, v, "accepted", prompt)
-        return context(f"[clauder] Release {v}. {extra} Steps live in RUNBOOK.md. Record the spec delta, documents and "
+        return context(f"[yo] Release {v}. {extra} Steps live in RUNBOOK.md. Record the spec delta, documents and "
                        f"rollback notes in work/ship/{v}.md. May write: dist/ release/ reports/, work/ship/{v}.md. "
                        f"The script marks it live; do not edit state.")
     return None
@@ -697,17 +789,17 @@ def on_stop(root, data):
     if not cur:
         return
     audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
-    if cur["cmd"] == "tell-me":
+    if cur["cmd"] == "yo-tell-me":
         q = cur["id"]
         a = "A-" + q[2:]
         write_fm(item_path(root, a), {"id": a, "type": "answer", "date": today(), "answers": L(q)},
                  f"# {a}\n\nAnswer to {L(q)}.\n\n{last_assistant_text(data)}\n")
         if status_of(root, q) == "open":
             set_meta(root, q, status="closed")
-        st["current"], st["last_turn"] = None, {"cmd": "tell-me", "id": q}
-    elif cur["cmd"] in ("talk-to-me", "approved"):
+        st["current"], st["last_turn"] = None, {"cmd": "yo-tell-me", "id": q}
+    elif cur["cmd"] in ("yo-talk-to-me", "yo-propose"):
         st["current"] = None
-        st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]} if cur["cmd"] == "talk-to-me" else None
+        st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
     else:
         cur["awaiting"] = True
     save(root, st)
@@ -719,15 +811,17 @@ def protected(rel):
 
 def cmd_allows(c, i, rel):
     """The write allowlist of section 8."""
-    if c == "talk-to-me":
+    if c == "yo-talk-to-me":
+        return rel.startswith(f"work/talk-to-me/{i}/")
+    if c == "yo-propose":
         return rel.startswith(f"work/talk-to-me/{i}/") or rel.startswith("work/proposals/")
-    if c == "tell-me":
+    if c == "yo-tell-me":
         return rel.startswith(f"work/tell-me/{i}/")
-    if c == "try":
+    if c == "yo-try":
         return rel.startswith(f"work/try/{i}/")
-    if c == "build":
+    if c == "yo-build":
         return rel == f"work/build/{i}.md" or not (rel == "SPEC.md" or rel.startswith(("work/", "archive/")))
-    if c == "ship-it":
+    if c == "yo-ship":
         return rel == f"work/ship/{i}.md" or rel.startswith(("dist/", "release/", "reports/"))
     return False
 
@@ -769,7 +863,7 @@ def audit(root, st, sid, cmd, ident):
     if not base or not now:
         return
     changed = {p for p, h in now["dirty"].items() if base["dirty"].get(p) != h}
-    if now["head"] and base["head"] and now["head"] != base["head"] and cmd != "ship-it":
+    if now["head"] and base["head"] and now["head"] != base["head"] and cmd != "yo-ship":
         names = git(root, "diff", "--name-only", base["head"], now["head"]).stdout.split("\n")
         changed |= {p for p in names if p and p not in base["dirty"]}
     bad = sorted(p for p in changed if p not in EXEMPT and (protected(p) or not cmd_allows(cmd, ident, p)))
@@ -782,7 +876,7 @@ def audit(root, st, sid, cmd, ident):
 def on_pretool(root, data):
     st = load(root)
     if st.get("off"):
-        return None  # the permission rules in settings.json still protect state.json, .claude/ and scripts/clauder
+        return None  # the permission rules in settings.json still protect state.json, .claude/ and scripts/yo
     ti = data.get("tool_input") or {}
     path = ti.get("file_path") or ti.get("notebook_path")
     if not path:
@@ -796,12 +890,12 @@ def on_pretool(root, data):
 
     def deny(why):
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                       "permissionDecisionReason": f"clauder: {why}"}}
+                                       "permissionDecisionReason": f"yo: {why}"}}
     if protected(rel):
         return deny(f"{rel} is hook-managed or protected.")
     cur = st["current"]
     if not cur:
-        return deny(f"no clauder command is active, so writes to {rel} are not allowed. Start with a command.")
+        return deny(f"no Yo command is active, so writes to {rel} are not allowed. Start with a command.")
     return None if cmd_allows(cur["cmd"], cur["id"], rel) else deny(f"/{cur['cmd']} {cur['id']} may not write {rel}.")
 
 
@@ -830,11 +924,11 @@ def cmd_statusline():
         return
     st = load(root)
     if st.get("off"):
-        print("clauder │ OFF │ /clauder-enter to return")
+        print("yo │ OFF │ /yo-enter to return")
         return
     cur = st["current"]
     mode = f"{cur['cmd']} {cur['id']}{' (waiting)' if cur.get('awaiting') else ''}" if cur else "idle"
-    print(f"clauder │ {mode} │ thread {st['thread'] or '-'} │ proposal {st['proposal'] or '-'} │ "
+    print(f"yo │ {mode} │ thread {st['thread'] or '-'} │ proposal {st['proposal'] or '-'} │ "
           f"build {len(st['to_build'])} │ candidate {st['candidate'] or '-'} │ live {st['live'] or '-'}")
 
 
@@ -882,23 +976,25 @@ HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "pretool"),
          ("Stop", None, "stop")]
 DENY = ["Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.md)", "Edit(/work/config.json)",
-        "Edit(/.claude/**)", "Edit(/scripts/clauder)"]
-# Finds scripts/clauder from CLAUDE_PROJECT_DIR or the current directory upwards, so it works from any subfolder.
-STATUSLINE_CMD = ('d="${CLAUDE_PROJECT_DIR:-$PWD}"; while [ ! -f "$d/scripts/clauder" ] && [ "$d" != / ]; do d=$(dirname "$d"); done; '
-                  '[ -f "$d/scripts/clauder" ] && python3 "$d/scripts/clauder" statusline')
-BEGIN, END = "<!-- clauder:begin (managed block; refresh with `clauder init --update`) -->", "<!-- clauder:end -->"
+        "Edit(/.claude/**)", "Edit(/scripts/yo)"]
+OLD_DENY = ["Edit(/scripts/clauder)"]
+# Finds scripts/yo from CLAUDE_PROJECT_DIR or the current directory upwards, so it works from any subfolder.
+STATUSLINE_CMD = ('d="${CLAUDE_PROJECT_DIR:-$PWD}"; while [ ! -f "$d/scripts/yo" ] && [ "$d" != / ]; do d=$(dirname "$d"); done; '
+                  '[ -f "$d/scripts/yo" ] && python3 "$d/scripts/yo" statusline')
+BEGIN, END = "<!-- yo:begin (managed block; refresh with `yo init --update`) -->", "<!-- yo:end -->"
+OLD_BEGIN, OLD_END = "<!-- clauder:begin (managed block; refresh with `clauder init --update`) -->", "<!-- clauder:end -->"
 
 
 def merge_settings(path):
     s = json.loads(path.read_text()) if path.exists() else {}
     hooks = s.setdefault("hooks", {})
     for event, matcher, arg in HOOKS:
-        cmd = f'python3 "$CLAUDE_PROJECT_DIR/scripts/clauder" hook {arg}'
+        cmd = f'python3 "$CLAUDE_PROJECT_DIR/scripts/yo" hook {arg}'
         groups = hooks.setdefault(event, [])
         found = False
         for g in groups:
             for h in g.get("hooks", []):
-                if "scripts/clauder" in h.get("command", "") and f"hook {arg}" in h["command"]:
+                if re.search(r"scripts/(yo|clauder)\b", h.get("command", "")) and f"hook {arg}" in h["command"]:
                     h["command"], found = cmd, True
         if not found:
             g = {"hooks": [{"type": "command", "command": cmd}]}
@@ -906,12 +1002,13 @@ def merge_settings(path):
                 g["matcher"] = matcher
             groups.append(g)
     deny = s.setdefault("permissions", {}).setdefault("deny", [])
+    deny[:] = [d for d in deny if d not in OLD_DENY]
     deny += [d for d in DENY if d not in deny]
     note = ""
-    if "statusLine" not in s or "scripts/clauder" in json.dumps(s["statusLine"]):
+    if "statusLine" not in s or re.search(r"scripts/(yo|clauder)\b", json.dumps(s["statusLine"])):
         s["statusLine"] = {"type": "command", "command": STATUSLINE_CMD}
     else:
-        note = "existing statusLine kept; add `scripts/clauder statusline` to it if you want clauder's"
+        note = "existing statusLine kept; add `scripts/yo statusline` to it if you want Yo's"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(s, indent=2) + "\n")
     return note
@@ -923,24 +1020,31 @@ def cmd_init(args):
     proj = Path(rest[0] if rest else ".").resolve()
     tpl = Path(__file__).resolve().parent.parent / "template"
     if not tpl.exists():
-        die("template/ not found: run init from the clauder repo (clauder/bin/clauder init DIR)")
+        die("template/ not found: run init from the yo repo (yo/bin/yo init DIR)")
     if not proj.is_dir():
         die(f"{proj} is not a directory")
     (proj / "scripts").mkdir(exist_ok=True)
-    shutil.copy2(__file__, proj / "scripts" / "clauder")
-    (proj / "scripts" / "clauder").chmod(0o755)
+    shutil.copy2(__file__, proj / "scripts" / "yo")
+    (proj / "scripts" / "yo").chmod(0o755)
+    removed = []
+    old_script = proj / "scripts" / "clauder"  # the script before the rename
+    if old_script.exists():
+        old_script.unlink()
+        removed.append("scripts/clauder")
     for sub in ("commands", "agents"):
         (proj / ".claude" / sub).mkdir(parents=True, exist_ok=True)
         for f in (tpl / sub).glob("*.md"):
             shutil.copy2(f, proj / ".claude" / sub / f.name)
-    stale = proj / ".claude" / "commands" / "ship.md"  # renamed to ship-it.md; clashes with Claude Code's /ship
-    if stale.exists() and "Release the tested candidate" in stale.read_text():
-        stale.unlink()
-        print("  removed stale .claude/commands/ship.md (now /ship-it)")
+    for rel, marker in OLD_FILES.items():  # only files that are ours: the description line must match
+        f = proj / ".claude" / rel
+        if f.exists() and marker in f.read_text():
+            f.unlink()
+            removed.append(f".claude/{rel}")
     for name, src in (("RUNBOOK.md", "RUNBOOK.template.md"), ("SPEC.md", "SPEC.template.md"),
                       ("scripts/ship.sh", "scripts/ship.sh")):
         dst = proj / name
-        if not dst.exists():
+        old_ship = name.endswith(".sh") and dst.exists() and "scripts/clauder" in dst.read_text()
+        if not dst.exists() or old_ship:
             shutil.copy2(tpl / src, dst)
             if name.endswith(".sh"):
                 dst.chmod(0o755)
@@ -957,7 +1061,9 @@ def cmd_init(args):
     block_txt = f"{BEGIN}\n{(tpl / 'CLAUDE.template.md').read_text().strip()}\n{END}\n"
     cm = proj / "CLAUDE.md"
     cur = cm.read_text() if cm.exists() else ""
-    if BEGIN in cur:
+    if OLD_BEGIN in cur:  # block written before the rename
+        cur = re.sub(re.escape(OLD_BEGIN) + r".*?" + re.escape(OLD_END) + r"\n?", lambda m: block_txt, cur, flags=re.S)
+    elif BEGIN in cur:
         cur = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", lambda m: block_txt, cur, flags=re.S)
     else:
         cur = (cur.rstrip() + "\n\n" if cur.strip() else "") + block_txt
@@ -968,11 +1074,14 @@ def cmd_init(args):
     if add:
         gi.write_text(have + ("\n" if have and not have.endswith("\n") else "") + "\n".join(add) + "\n")
     moved = migrate(proj)
+    save(proj, load(proj))  # writes back command names mapped by load() (state saved before the rename)
     make_index(proj)
-    print(f"clauder {'updated' if update else 'installed'} in {proj}")
+    print(f"yo {'updated' if update else 'installed'} in {proj}")
+    if removed:
+        print("  removed old files: " + ", ".join(removed))
     if moved:
-        print(f"  migrated {len(moved)} file(s) to the current names and header quoting (see `scripts/clauder migrate`)")
-    print("  commands: " + " ".join("/" + c for c in CMDS))
+        print(f"  migrated {len(moved)} file(s) to the current names and header quoting (see `scripts/yo migrate`)")
+    print("  commands: " + " ".join("/" + c for c in CMDS) + " (and /yo)")
     if note:
         print("  note: " + note)
     print("  Start a new Claude Code session in that folder. Every message must now start with a command.")
@@ -983,7 +1092,7 @@ def cmd_init(args):
 def need_root():
     r = find_root(os.getcwd())
     if not r:
-        die("not in a clauder project (no work/state.json). Run `clauder init`.")
+        die("not in a Yo project (no work/state.json). Run `yo init`.")
     return r
 
 
@@ -1038,6 +1147,8 @@ def main(argv):
     elif c == "new":
         if not a or a[0] != "P":
             die("only `new P --from T-n --title ...` is available; other IDs are assigned by hooks")
+        if not st["current"] or st["current"]["cmd"] != "yo-propose":
+            die("proposals are drafted only under /yo-propose")
         opts = dict(zip(a[1::2], a[2::2]))
         t = opts.get("--from") or st["thread"]
         if not t or not item_path(root, t) or not item_path(root, t).exists():

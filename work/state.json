@@ -5,7 +5,7 @@
     "Q": 6,
     "X": 0,
     "B": 6,
-    "V": 4,
+    "V": 5,
     "K": 0
   },
   "proposal": null,
@@ -13,6 +13,18 @@
   "candidate": "B-006",
   "live": "V-004",
   "thread": "T-006",
-  "current": null,
-  "off": null
+  "current": {
+    "cmd": "ship-it",
+    "id": "V-005",
+    "awaiting": false
+  },
+  "off": null,
+  "baseline": {
+    "head": "6126cbf6b30057a6342d8624cd07a59327549b31",
+    "dirty": {
+      "work/ship/V-005.md": "693d08e3bc4c84681f7d966509cbe9c63120b9d1"
+    }
+  },
+  "audit": null,
+  "last_turn": null
 }

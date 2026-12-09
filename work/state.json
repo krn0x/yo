@@ -1,17 +1,21 @@
 {
   "counters": {
-    "T": 0,
-    "P": 0,
+    "T": 1,
+    "P": 1,
     "Q": 0,
     "X": 0,
-    "B": 0,
+    "B": 1,
     "V": 0,
     "K": 0
   },
-  "proposal": null,
+  "proposal": "P-001",
   "to_build": [],
   "candidate": null,
   "live": null,
-  "thread": null,
-  "current": null
+  "thread": "T-001",
+  "current": {
+    "cmd": "build",
+    "id": "B-001",
+    "awaiting": false
+  }
 }

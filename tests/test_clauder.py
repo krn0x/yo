@@ -123,6 +123,21 @@ class Flow(unittest.TestCase):
         (self.d / "SPEC.md").write_text("example `[[T-777]]` and\n```\n[[P-888]]\n```\n")
         self.assertEqual(self.run_cl("check").strip(), "ok")
 
+    def test_approve_diff_with_code_fence_in_context(self):
+        (self.d / "SPEC.md").write_text("# Spec\n\n```\nflow\n```\n\nend\n")
+        self.prompt("/talk-to-me change it")
+        self.run_cl("new", "P", "--from", "T-001", "--title", "edit near fence")
+        new = self.d / "new.md"
+        new.write_text("# Spec\n\n```\nflow\n```\n\nend\n\nmore\n")
+        self.run_cl("diff", "P-001", str(new))
+        self.run_cl("diff", "P-001", str(new))  # rewriting an existing block must also work
+        body = (self.d / "work/proposals/P-001.md").read_text()
+        self.assertIn("\n ```\n", body)  # fence kept as diff context
+        self.assertEqual(body.count("```diff"), 1)  # rewrite replaced the block, no duplicate
+        self.hook("stop")
+        o = self.prompt("/approved"); self.assertIn("Approved P-001", o["reason"])
+        self.assertTrue((self.d / "SPEC.md").read_text().endswith("more\n"))
+
     def test_init_idempotent_and_merges(self):
         s = json.loads((self.d / ".claude/settings.json").read_text())
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)

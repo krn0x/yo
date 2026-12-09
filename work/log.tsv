@@ -1,0 +1,8 @@
+2026-12-09T15:31:24	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-001	accepted	/talk-to-me i see an error below saying my /ship is not loaded becuse of a confl
+2026-12-09T15:33:03	fd109410-a436-4956-a006-fd8f99cefa23	approved	P-001	failed	/approved
+2026-12-09T15:33:03	fd109410-a436-4956-a006-fd8f99cefa23	approved	-	rejected	/approved
+2026-12-09T15:34:57	fd109410-a436-4956-a006-fd8f99cefa23	approved	P-001	failed	/approved
+2026-12-09T15:34:57	fd109410-a436-4956-a006-fd8f99cefa23	approved	-	rejected	/approved
+2026-12-09T15:35:39	fd109410-a436-4956-a006-fd8f99cefa23	-	-	rejected	Ha ha, I'm saying /approved and nothing seems to be happening?
+2026-12-09T15:36:25	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-001	accepted	/talk-to-me Hey looks like "/approved" is not working, it's saying unexpected en
+2026-12-09T15:37:33	fd109410-a436-4956-a006-fd8f99cefa23	build	B-001	accepted	/build fix: "/approved truncates difs containing a code fence.

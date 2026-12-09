@@ -10,25 +10,19 @@
     "C": 25
   },
   "proposal": null,
-  "to_build": [
-    "C-025"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "C-024",
+  "live": "C-025",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "3e566e2642b313c757ddb06518264fe33da626ba",
+    "head": "e824023721d2d816e60318e50b9196ab004399ac",
     "dirty": {
-      "work/INDEX.txt": "01184f735c410146bd0024dc0903b8d17cf0e8d3",
-      "work/log.tsv": "414e25609f3826d76da9e93eee8c4c92be34ac3c",
-      "work/state.json": "326b33b3219e728baa4a80664a45c137ad43240f",
-      "work/changes/C-025.md": "836d069faac14325dbb626e806659b90361f4371",
-      "work/talk-to-me/i-tried-yo-try-for/i-tried-yo-try-for.md": "d2db6333e7e8827bf6d695c4f9d645721611767c",
-      "work/talk-to-me/start-a-new-session-clear/start-a-new-session-clear.md": "642eae7e92e37f69ede0f25fb09d48e03514df47",
-      "work/try/that/that-result.md": "40715747ea9d42e86867effdc1ad1a4177daa576",
-      "work/try/that/that.md": "8503296cd0c67378da163ee62f5fe3d7edac998a"
+      "work/INDEX.txt": "09a903399bce5657f1b4786b75efe8d27e44f64d",
+      "work/changes/C-025.md": "d2e2af98def2e99c2efa5c2e5d40bebfe9941d92",
+      "work/log.tsv": "5b119a6a93fa9aebaa73f81555d6b515c5f24b82",
+      "work/state.json": "3275bc699506bc02972139bd231166e2b12f8626"
     }
   },
   "audit": null,

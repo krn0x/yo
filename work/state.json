@@ -1,7 +1,7 @@
 {
   "counters": {
     "T": 7,
-    "P": 6,
+    "P": 7,
     "Q": 6,
     "X": 0,
     "B": 8,
@@ -9,22 +9,21 @@
     "K": 0
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "P-007"
+  ],
   "candidate": null,
   "live": "V-007",
-  "thread": "T-007",
+  "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "015dd4ed50bd2be14dba37cd60eb602caa21553e",
+    "head": "e54edf66b3b678de59c395517aad0c16cb268f0c",
     "dirty": {
-      "work/INDEX.md": "6abcbe036a21128ff63735d2a571faafa4b85211",
-      "work/log.tsv": "eff79ab260186ec4600984dc16e12c3dec40a72e",
-      "work/ship/V-006.md": "20d62113922afcc440f82164ee28e682d8455b28",
-      "work/state.json": "0ee52065621bc3ac211270df5a8a29c3e37d0e0f",
-      "work/talk-to-me/T-007/T-007.md": "90f9347f7abbddd5a1ab46c8debb79a839b1a83a",
-      "work/build/B-008.md": "fd4b759b90564874c5f3434fa20217fa603f5a36",
-      "work/ship/V-007.md": "9087524da415f82176a8efb1caafee0562e7b45d"
+      "work/INDEX.md": "e5770bc324193ade942df85ec77d2fadcb5ed2b6",
+      "work/log.tsv": "1c966275f745aa8e5170775f215a3cd2f6e625c8",
+      "work/state.json": "7dd7b2cee8b4e5b3bd9de88dd4e2326b4e526dc1",
+      "work/talk-to-me/T-007/T-007.md": "92f22739250f18fc59ab4c307a0b894893336f36"
     }
   },
   "audit": null,

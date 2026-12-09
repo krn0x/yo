@@ -1241,7 +1241,7 @@ def cmd_init(args):
         print("  removed old files: " + ", ".join(removed))
     if moved:
         print(f"  migrated {len(moved)} file(s) to the current names and header quoting (see `scripts/yo migrate`)")
-    print("  commands: " + " ".join("/" + c for c in CMDS) + " (and /yo)")
+    print("  commands: " + " ".join("/" + c for c in CMDS) )
     if update and in_git:
         if not was_clean:
             print("  not committed: the git tree had uncommitted changes before this update, so nothing was committed")

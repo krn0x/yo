@@ -1,8 +1,8 @@
 {
   "counters": {
-    "T": 3,
+    "T": 4,
     "P": 3,
-    "Q": 4,
+    "Q": 6,
     "X": 0,
     "B": 4,
     "V": 2,
@@ -12,6 +12,6 @@
   "to_build": [],
   "candidate": "B-004",
   "live": "V-002",
-  "thread": null,
+  "thread": "T-004",
   "current": null
 }

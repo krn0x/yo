@@ -12,7 +12,7 @@ Make it unambiguous, at every moment, what the human is doing with Claude, and m
 2. `SPEC.md` is the only source of intent. It changes only through `/yo-approved` applied to a diff the human has been shown.
 3. Claude never starts a build, experiment, or release on its own.
 4. Every thread ends with a recorded outcome: "spec changed" or "no change". The human never has to close one.
-5. Every artifact is stored as a file and traceable to its origin. A change has one number for its whole life; everything else is named by date and title. The human never has to type a number.
+5. Every artifact is stored as a file and traceable to its origin. A change has one number for its whole life; everything else is named by its title. The human never has to type a number.
 6. State lives in files, not in the conversation. A session can be cleared at any time.
 7. Enforcement is mechanical (hooks), not behavioural (instructions), wherever possible.
 8. Every action Claude takes on the world must also be doable by a human without Claude.
@@ -39,14 +39,14 @@ work/
   state.json                         # counters and pending queues (hook-managed)
   log.tsv                            # one line per command (hook-managed)
   changes/C-012.md                   # one change: intent, diff against SPEC.md, status, build record, ship record
-  talk-to-me/2026-12-09-pricing/     # 2026-12-09-pricing.md (thread), code/ (throwaway scratch, e.g. 2026-12-09-pricing-SPEC.txt)
+  talk-to-me/pricing/     # pricing.md (thread), code/ (throwaway scratch, e.g. pricing-SPEC.txt)
   qna/QNA-003.md                     # history only: a question and its answer from the retired /yo-tell-me
-  try/2026-12-09-cache/              # 2026-12-09-cache.md (brief), -result.md, tree/ (git worktree)
-  park/2026-12-09-dark-mode.md       # one small file per parked item
+  try/cache/              # cache.md (brief), -result.md, tree/ (git worktree)
+  park/dark-mode.md       # one small file per parked item
 archive/                             # old material; never read unless asked
 ```
 
-Every item's main file is named by its ID (a change) or its date and title (anything else), so `[[C-012]]` and `[[2026-12-09-pricing]]` resolve in Obsidian and in `scripts/yo`. Headers are `key: value` lines between `---`; origins are wikilinks, quoted so Obsidian reads them as links (`from: "[[2026-12-09-pricing]]"`). No two Markdown files in the repository share a name (a scratch copy of the spec is `<thread>-SPEC.txt`, plain text so it is not a node in the wiki graph, and the files the tool copies into other projects keep distinct names), so every wikilink resolves to one file and every file is one node in the graph. The index is `INDEX.txt`, not Markdown, so it is not a node in the wiki graph and does not link to every item; it lists items as `[[name]]` text, readable in a terminal or editor. Files stay small, one purpose, linked.
+Every item's main file is named by its ID (a change) or its title (anything else), so `[[C-012]]` and `[[pricing]]` resolve in Obsidian and in `scripts/yo`. Headers are `key: value` lines between `---`; origins are wikilinks, quoted so Obsidian reads them as links (`from: "[[pricing]]"`). No two Markdown files in the repository share a name (a scratch copy of the spec is `<thread>-SPEC.txt`, plain text so it is not a node in the wiki graph, and the files the tool copies into other projects keep distinct names), so every wikilink resolves to one file and every file is one node in the graph. The index is `INDEX.txt`, not Markdown, so it is not a node in the wiki graph and does not link to every item; it lists items as `[[name]]` text, readable in a terminal or editor. Files stay small, one purpose, linked.
 
 Git: commit all of `work/` except scratch code and worktrees (gitignored).
 `main` code is always what is live; builds happen on branches `build/C-n`.
@@ -58,14 +58,14 @@ A change is the one thing that is numbered. It carries one number, `C-n`, from t
 | Kind | Name | Statuses |
 |---|---|---|
 | Change | `C-012` | Proposed, approved, rejected, withdrawn, superseded, built, failed, live, retired, rolled back |
-| Thread (`/yo-talk-to-me`) | `2026-12-09-pricing` | Open, closed |
+| Thread (`/yo-talk-to-me`) | `pricing` | Open, closed |
 | Question and answer (history) | `QNA-003` | Closed |
-| Experiment (`/yo-try`) | `2026-12-09-cache` | Running, concluded |
-| Parked item (`/yo-park-it`) | `2026-12-09-dark-mode` | Open, promoted, dropped |
+| Experiment (`/yo-try`) | `cache` | Running, concluded |
+| Parked item (`/yo-park-it`) | `dark-mode` | Open, promoted, dropped |
 
 - A change moves through its statuses in one file: `proposed`, then `approved` (a proposal that is `rejected`, `withdrawn` or `superseded` stops there), then `built` or `failed`, then `live`. It is `retired` when a newer change replaces it as live, and `rolled back` when it was reverted. A failed build is retried under the same number. A defect fix is a change with no proposal: it starts `approved`.
 - The release tag is the change's number: `C-012` is both the change and the version.
-- A name is the date plus two to five words of the title, chosen by the script; a clash gets `-2`.
+- A name is two to five words of the title, in lower case with hyphens, chosen by the script (`pricing`, `dark-mode`). The date is in the file's `date:` header, not in the name, and the index sorts by it. A name must be unique among all Markdown files, so a clash gets `-2` (`pricing-2`); that includes names Obsidian would treat as the same note, such as `spec`, `runbook`, `readme` or `index`, which also get `-2`.
 - Numbers and names are assigned by a script or hook from `state.json`. Claude never assigns them.
 - Each file's header records its origin: a change `from: "[[<thread>]]"`; a parked item `promoted to: "[[<experiment>]]"`.
 - The human types no number or name. Commands act on what is pending (section 7), and Claude names things in words ("the proposal", "the candidate") in chat, with the file pointer.
@@ -173,6 +173,7 @@ Hook-answered replies: `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-statu
 - Daily reports and the release package are produced by scripts, triggered by a schedule, not by a human message.
 - `RUNBOOK.md` documents every ship step so a human can run it on another machine or when Claude is unavailable. Scripts update `state.json`, so state stays correct.
 - `yo init <dir>` installs the commands, hooks, status line, scripts and the `work/` layout into a project. `yo init <dir> --update` renames any scratch copy of the spec still named `<thread>-SPEC.md` to `.txt` and refreshes the managed files and removes a managed command file that was renamed. The hooks do nothing in a folder without `work/state.json`. When the project is a git repository and its tree was clean before the update, `yo init --update` commits the files it changed in one commit, `update: yo init --update`, so no hand commit is needed; when the tree was not clean it commits nothing, says so, and leaves every file as it is, so the human's own work is never swept into it. `yo init <dir> --update` also upgrades a project that still uses the old name `clauder`: it installs `scripts/yo`, repoints the hooks, status line and permission rules, removes `scripts/clauder` and the old command files, and replaces the old block in `CLAUDE.md`. It also retires `/yo-tell-me`: it removes that command file and the `yo-teller` agent (managed files only), merges each old question and its answer (`Q-n` and `A-n`, in `work/tell-me/`) into one `work/qna/QNA-n.md` with the answer under `## Answer`, deletes the old files, and rewrites every `[[Q-n]]` and `[[A-n]]` link in `work/` to `[[QNA-n]]`. It also upgrades a project that numbers its records `T`, `P`, `Q`, `X`, `B`, `V` and `K`: those files stay where they are as history, are not renamed, and new work uses `C-n` and names from then on (`C-n` continues after the highest `V` number so a tag never repeats).
+- `yo init <dir> --update` also drops the date from existing names: each thread, experiment and parked item named `YYYY-MM-DD-<title>` is renamed to `<title>` (a clash gets `-2`; its folder, its own files such as `<thread>-SPEC.txt` and `<experiment>-result.md`, and every `[[link]]` to it in `work/` are renamed or rewritten to match). Items named `T-n`, `X-n` and the like are left alone.
 - `work/config.json` is edited by the human. It holds `try_budget` and `passthrough`, a list of extra slash commands that the prompt hook lets through unchanged, in addition to the built-in ones.
 
 ## 11. Edge cases
@@ -198,7 +199,7 @@ Hook-answered replies: `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-statu
 
 - More aliases beyond `/yo`: not planned.
 - Whether Obsidian draws edges from quoted header links is unverified; the human checks the graph after the first build.
-- Decided: one number per change and names by date and title for everything else; one file per parked item; scratch copies of the spec are plain text, so the graph shows only records. Verified: hooks in Claude Code 2.1.340 (prompt block, tool deny, stop).
+- Decided: one number per change and names by title for everything else; one file per parked item; scratch copies of the spec are plain text, so the graph shows only records. Verified: hooks in Claude Code 2.1.340 (prompt block, tool deny, stop).
 
 ## 14. Approvals
 
@@ -216,3 +217,4 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-011]] Threads close by themselves when a change is approved or a build, try or ship st
 - [[C-013]] yo init --update commits the files it changed, only when the tree was clean
 - [[C-015]] Scratch spec copies are plain text (not graph nodes); correct section 13
+- [[C-017]] Name threads, experiments and parked items by title, without the date; existing

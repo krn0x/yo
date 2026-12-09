@@ -7,22 +7,26 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 15
+    "C": 17
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-017"
+  ],
   "candidate": null,
   "live": "C-015",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "870bbd93d9a5a179abc5dc773734e47c24f44971",
+    "head": "8a174f68ceafa281610e62d4547122f7c865cd40",
     "dirty": {
-      "work/INDEX.txt": "e766ee0f8afe64d090a1b2a9ab9feee3a2aec70c",
-      "work/changes/C-015.md": "a9234e0d8df2a9818132b4bacc26d0d6aed51c04",
-      "work/log.tsv": "b2f13ab47f85f1d0e4d3a36bc2d6664ab49fb119",
-      "work/state.json": "27cbd4b749bc9ccf9cf2c354649b0502431e70cf"
+      "work/INDEX.txt": "e7180abce2ed6bdef61ae83500d0ef42d344f9f3",
+      "work/log.tsv": "68b8a0de0e15ec908f53fd530727c4e3e9e0b58c",
+      "work/state.json": "2c1f7f447fa052046a8d8598ceefdf6dbc356c99",
+      "work/changes/C-016.md": "2275b8e51d0ef277d875e2bde4c13ea246d9582d",
+      "work/changes/C-017.md": "52b65c400b143463ff7ed9616c0473ec0c2bb0ba",
+      "work/talk-to-me/2026-12-09-tell-me-why-i-see/2026-12-09-tell-me-why-i-see.md": "b3e9cf488b705018cea38a437090661f4f9eb9b9"
     }
   },
   "audit": null,

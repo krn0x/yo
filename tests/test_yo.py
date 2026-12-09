@@ -275,13 +275,13 @@ class Flow(unittest.TestCase):
         (w / "try/X-001/result.md").write_text("learned\n"); (w / "talk-to-me/T-001/code/SPEC.md").write_text("draft\n")
         (w / "park/K-009.md").write_text("---\nid: K-009\ntype: parked\nstatus: open\ndate: 2026-01-01\n---\nx\n")
         out = self.run_cl("migrate")
-        self.assertIn("answer.md -> A-001.md", out); self.assertIn("X-001-result.md", out); self.assertIn("T-001-SPEC.md", out)
+        self.assertIn("answer.md -> A-001.md", out); self.assertIn("X-001-result.md", out); self.assertIn("T-001-SPEC.txt", out)
         self.assertIn("-> work/qna/QNA-001.md", out)
         qna = (w / "qna/QNA-001.md").read_text()                  # question and answer are one file now
         self.assertIn("## Answer", qna); self.assertIn("yes", qna); self.assertIn("id: QNA-001", qna)
         self.assertFalse((w / "tell-me").exists())
         self.assertIn('from: "[[K-009]]"', (w / "try/X-001/X-001.md").read_text())
-        self.assertTrue((w / "try/X-001/X-001-result.md").exists() and (w / "talk-to-me/T-001/code/T-001-SPEC.md").exists())
+        self.assertTrue((w / "try/X-001/X-001-result.md").exists() and (w / "talk-to-me/T-001/code/T-001-SPEC.txt").exists())
         self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")
         self.assertEqual(self.run_cl("check").strip(), "ok")
 
@@ -369,6 +369,25 @@ class Flow(unittest.TestCase):
         self.run_cl("ship-done", "C-001")
         self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live C-001")
         self.prompt("/yo-try another quite long idea here"); self.assertNotIn(today, line())   # an experiment name never shows
+
+    def test_scratch_spec_copies_are_plain_text_and_old_ones_are_renamed(self):
+        o = self.prompt("/yo-talk-to-me a change"); T = self.state()["thread"]
+        self.hook("stop"); o = self.prompt("/yo-propose")
+        self.assertIn(f"code/{T}-SPEC.txt", o["hookSpecificOutput"]["additionalContext"])
+        code = self.d / f"work/talk-to-me/{T}/code"; code.mkdir(parents=True, exist_ok=True)
+        (code / f"{T}-SPEC.txt").write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
+        self.run_cl("new", "C", "--from", T, "--title", "t"); self.run_cl("diff", "C-001", str(code / f"{T}-SPEC.txt"))   # diff takes any file
+        self.assertIn("+more", (self.d / "work/changes/C-001.md").read_text())
+        self.hook("stop")
+        # an old project: scratch copies are Markdown, so Obsidian draws them; the update renames them
+        (code / f"{T}-SPEC.txt").unlink(); (code / f"{T}-SPEC.md").write_text("old copy\n")
+        other = self.d / "work/talk-to-me/2026-01-01-older/code"; other.mkdir(parents=True)
+        (other / "2026-01-01-older-SPEC.md").write_text("old copy\n")
+        out = self.run_cl("migrate")
+        self.assertIn(f"{T}-SPEC.txt", out); self.assertIn("2026-01-01-older-SPEC.txt", out)
+        self.assertEqual([p.name for p in (self.d / "work").rglob("*-SPEC.md")], [])    # none left to be a node in the graph
+        self.assertEqual((code / f"{T}-SPEC.txt").read_text(), "old copy\n")
+        self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")
 
     def test_template_files_have_distinct_names(self):
         names = [f.name for f in (REPO / "template").rglob("*.md")]

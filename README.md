@@ -27,7 +27,7 @@ While `/yo-build`, `/yo-try` or `/yo-ship` runs, only `/yo-park-it` and `/yo-sta
 Hooks: reject non-commands and illegal moves, assign numbers and names, record text verbatim, block writes outside the command's allowlist. Bash writes are not path-gated, so a post-turn audit compares each turn's changed files with the allowlist, logs `violation` lines in `work/log.tsv` and shows `⚠ n file(s)` in the footer. It detects and does not revert.
 
 ## File names
-No two Markdown files share a name, so each wikilink is one node: `<experiment>-result.md`, `<thread>-SPEC.md`; header links are quoted. `yo init --update` runs `scripts/yo migrate`, and upgrades projects that still use the old name `clauder`, which renames old files and quotes old headers.
+No two Markdown files share a name, so each wikilink is one node: `<experiment>-result.md`; a thread's scratch copy of the spec is `<thread>-SPEC.txt`, plain text so it is not a graph node; header links are quoted. `yo init --update` runs `scripts/yo migrate`, and upgrades projects that still use the old name `clauder`, which renames old files and quotes old headers.
 
 ## Releasing
 `scripts/ship.sh` merges the candidate, tags it with its change number, deploys and commits its own state; it refuses a candidate with no product commits. `scripts/ship.sh rollback` reverses the product files of the live merge, not `work/` or `SPEC.md`.

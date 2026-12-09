@@ -710,7 +710,7 @@ def on_prompt(root, data):
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
         return context(f"[yo] Draft one proposal from open thread {t} (work/talk-to-me/{t}/{t}.md). Copy SPEC.md to "
-                       f"work/talk-to-me/{t}/code/{t}-SPEC.md, edit the copy, then run "
+                       f"work/talk-to-me/{t}/code/{t}-SPEC.txt, edit the copy, then run "
                        f"`scripts/yo new C --from {t} --title \"<intent, one line>\"` and `scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
                        f"(a new one withdraws it). May write: work/talk-to-me/{t}/, work/changes/. Never edit SPEC.md. "
@@ -1040,11 +1040,14 @@ def migrate(root):
         if old.exists() and not new.exists():
             old.rename(new)
             done.append(f"{old.relative_to(root)} -> {new.name}")
-    for t in sorted((work / "talk-to-me").glob("T-*")):
-        old, new = t / "code" / "SPEC.md", t / "code" / f"{t.name}-SPEC.md"
-        if old.exists() and not new.exists():
-            old.rename(new)
-            done.append(f"{old.relative_to(root)} -> {new.name}")
+    for t in sorted(p for p in (work / "talk-to-me").iterdir() if p.is_dir()):
+        # The scratch copy of the spec is plain text, so Obsidian does not draw it as a node in the graph.
+        cands = [t / "code" / "SPEC.md"] + sorted((t / "code").glob("*-SPEC.md"))
+        for old in cands:
+            new = t / "code" / (f"{t.name}-SPEC.txt" if old.name == "SPEC.md" else old.name[:-3] + ".txt")
+            if old.exists() and not new.exists():
+                old.rename(new)
+                done.append(f"{old.relative_to(root)} -> {new.name}")
     done += migrate_qna(root)
     files = [item_path(root, i) for i in all_items(root)]
     for f in files:

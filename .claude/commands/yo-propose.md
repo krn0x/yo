@@ -6,7 +6,7 @@ argument-hint: [notes]
 
 The hook confirmed an open thread; its name is in the `[yo]` context line.
 
-1. Copy `SPEC.md` into the thread's `code/` as `<thread>-SPEC.md` and edit the copy. A proposal may contain any number of changes.
+1. Copy `SPEC.md` into the thread's `code/` as `<thread>-SPEC.txt` (plain text, so it stays out of the graph) and edit the copy. A proposal may contain any number of changes.
 2. Run `scripts/yo new C --from <thread> --title "<intent, one line>"`, then `scripts/yo diff <C> <edited copy>`. The proposal is a new change, `C-n`.
    `diff` also adds this proposal's `- [[C-n]] <intent>` line to the Approvals list in `SPEC.md`; do not add it yourself.
 3. A new proposal withdraws the previous one. Edit the proposal file only to refine the intent line.

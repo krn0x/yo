@@ -35,8 +35,8 @@ class Flow(unittest.TestCase):
         o = self.prompt(("/yo-propose " + notes).strip()); self.assertIn("additionalContext", json.dumps(o))
         return self.run_cl("new", "C", "--from", self.state()["thread"], "--title", title)
     def nm(self, text):
-        """The name a thread, question, experiment or parked item gets: date plus the first words of its title."""
-        return datetime.date.today().isoformat() + "-" + "-".join(re.findall(r"[a-z0-9]+", text.lower().replace("'", ""))[:5])
+        """The name a thread, experiment or parked item gets: the first words of its title, no date."""
+        return "-".join(re.findall(r"[a-z0-9]+", text.lower().replace("'", ""))[:5])
     def state(self): return json.loads((self.d / "work/state.json").read_text())
     def blocked(self, out): return out and out.get("decision") == "block"
     def deny(self, path):
@@ -388,6 +388,60 @@ class Flow(unittest.TestCase):
         self.assertEqual([p.name for p in (self.d / "work").rglob("*-SPEC.md")], [])    # none left to be a node in the graph
         self.assertEqual((code / f"{T}-SPEC.txt").read_text(), "old copy\n")
         self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")
+
+    def test_names_are_the_title_without_a_date_and_never_clash(self):
+        self.prompt("/yo-talk-to-me pricing rules"); self.hook("stop")
+        self.assertEqual(self.state()["thread"], "pricing-rules")
+        self.assertNotRegex(self.state()["thread"], r"\d{4}-\d{2}-\d{2}")
+        self.assertIn(datetime.date.today().isoformat(), (self.d / "work/talk-to-me/pricing-rules/pricing-rules.md").read_text())  # the date is in the header
+        self.prompt("/yo-park-it spec: pricing rules")                                # same title, another kind: -2
+        self.assertTrue((self.d / "work/park/pricing-rules-2.md").exists())
+        for title, expect in (("spec", "spec-2"), ("README", "readme-2"), ("c 001", "c-001-2"), ("Runbook", "runbook-2")):
+            self.prompt(f"/yo-park-it spec: {title}"); self.assertTrue((self.d / f"work/park/{expect}.md").exists(), expect)
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+        self.run_cl("index"); idx = (self.d / "work/INDEX.txt").read_text()
+        self.assertIn("[[pricing-rules]]", idx)
+
+    def test_update_drops_the_date_from_existing_names_and_rewrites_links(self):
+        w = self.d / "work"
+        def thread(name, extra=""):
+            (w / f"talk-to-me/{name}/code").mkdir(parents=True)
+            (w / f"talk-to-me/{name}/{name}.md").write_text(f"---\nid: {name}\ntype: thread\nstatus: closed\ndate: 2026-12-09\ntitle: t\n---\n# t\n{extra}")
+            (w / f"talk-to-me/{name}/code/{name}-SPEC.txt").write_text("scratch\n")
+        thread("2026-12-09-pricing"); thread("2026-12-08-pricing"); thread("2026-12-09-readme")   # a clash, and a reserved name
+        (w / "try/2026-12-09-cache").mkdir(parents=True)
+        (w / "try/2026-12-09-cache/2026-12-09-cache.md").write_text("---\nid: 2026-12-09-cache\ntype: experiment\nstatus: concluded\ndate: 2026-12-09\n---\n# x\n")
+        (w / "try/2026-12-09-cache/2026-12-09-cache-result.md").write_text("learned\n")
+        (w / "try/2026-12-09-tree/tree").mkdir(parents=True)                                       # a git worktree: left alone
+        (w / "try/2026-12-09-tree/2026-12-09-tree.md").write_text("---\nid: 2026-12-09-tree\ntype: experiment\nstatus: running\ndate: 2026-12-09\n---\n# x\n")
+        (w / "park/2026-12-09-dark-mode.md").write_text("---\nid: 2026-12-09-dark-mode\ntype: parked\nstatus: open\ndate: 2026-12-09\n---\ntext\n")
+        (w / "changes/C-001.md").write_text("---\nid: C-001\ntype: change\nstatus: approved\ndate: 2026-12-09\nfrom: \"[[2026-12-09-pricing]]\"\n---\n# C\nsee [[2026-12-08-pricing]], [[2026-12-09-cache-result]], [[2026-12-09-dark-mode|dark]] and [[2026-12-09-tree]]\n")
+        st = self.state(); st["thread"] = "2026-12-09-pricing"; st["current"] = {"cmd": "yo-talk-to-me", "id": "2026-12-09-pricing", "awaiting": False}
+        (w / "state.json").write_text(json.dumps(st))
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+        out = self.run_cl("migrate")
+        self.assertIn("2026-12-08-pricing -> pricing", out)   # the older one keeps the plain name
+        self.assertIn("2026-12-09-pricing -> pricing-2", out)
+        self.assertTrue((w / "talk-to-me/pricing/pricing.md").exists() and (w / "talk-to-me/pricing/code/pricing-SPEC.txt").exists())
+        self.assertIn("id: pricing\n", (w / "talk-to-me/pricing/pricing.md").read_text())
+        self.assertTrue((w / "talk-to-me/pricing-2/pricing-2.md").exists() and (w / "talk-to-me/pricing-2/code/pricing-2-SPEC.txt").exists())
+        self.assertTrue((w / "talk-to-me/readme-2/readme-2.md").exists())                       # a reserved name
+        self.assertTrue((w / "try/cache/cache.md").exists() and (w / "try/cache/cache-result.md").exists())
+        self.assertTrue((w / "park/dark-mode.md").exists())
+        self.assertTrue((w / "try/2026-12-09-tree").exists())                                  # worktree experiment untouched
+        c = (w / "changes/C-001.md").read_text()
+        for link in ('from: "[[pricing-2]]"', "see [[pricing]],", "[[cache-result]]", "[[dark-mode|dark]]", "[[2026-12-09-tree]]"):
+            self.assertIn(link, c)
+        self.assertEqual(self.state()["thread"], "pricing-2"); self.assertEqual(self.state()["current"]["id"], "pricing-2")
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+        self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")                  # idempotent
+
+    def test_index_lists_newest_first_by_the_date_in_the_header(self):
+        w = self.d / "work"
+        for name, d in (("zeta", "2026-01-01"), ("alpha", "2026-03-01"), ("mid", "2026-02-01")):
+            (w / f"park/{name}.md").write_text(f"---\nid: {name}\ntype: parked\nstatus: open\ndate: {d}\ntitle: {name}\n---\nx\n")
+        self.run_cl("index"); idx = (w / "INDEX.txt").read_text()
+        self.assertLess(idx.index("[[alpha]]"), idx.index("[[mid]]")); self.assertLess(idx.index("[[mid]]"), idx.index("[[zeta]]"))
 
     def test_template_files_have_distinct_names(self):
         names = [f.name for f in (REPO / "template").rglob("*.md")]

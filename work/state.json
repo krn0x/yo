@@ -10,12 +10,8 @@
   },
   "proposal": null,
   "to_build": [],
-  "candidate": "B-003",
-  "live": "V-001",
+  "candidate": null,
+  "live": "V-002",
   "thread": "T-003",
-  "current": {
-    "cmd": "ship-it",
-    "id": "V-002",
-    "awaiting": false
-  }
+  "current": null
 }

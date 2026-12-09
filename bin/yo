@@ -555,7 +555,7 @@ def banner(text, width=64):
     """The yo mark on the left, a vertical line, the message on the right."""
     lines = []
     for para in text.split("\n"):
-        lines += textwrap.wrap(para, width) or [""]
+        lines += textwrap.wrap(para, width, break_on_hyphens=False) or [""]
     rows = max(len(lines), len(MARK))
     return "\n".join(f"{(MARK[i] if i < len(MARK) else ''):<{len(MARK[0])}} │ {lines[i] if i < len(lines) else ''}".rstrip()
                      for i in range(rows))

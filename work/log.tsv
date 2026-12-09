@@ -106,3 +106,7 @@
 2026-12-09T19:29:36	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-talk-to-me	2026-12-09-tell-me-what-the-yo	accepted	/yo tell me what the yo line above "auto mode on" summarises even, and whether t
 2026-12-09T19:31:12	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-build	C-014	accepted	/yo-build fix: make the status line show only what's waiting.
 2026-12-09T19:32:22	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-ship	C-014	accepted	/yo-ship
+2026-12-09T19:34:24	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-talk-to-me	2026-12-09-are-we-done-have-we	accepted	/yo are we done? have we built the ultimate yo for those who want to work with o
+2026-12-09T19:35:53	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-propose	2026-12-09-are-we-done-have-we	accepted	/yo-propose the section 13 correction. the obsidian graph still looks too busy. 
+2026-12-09T19:36:39	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-build	-	rejected	/yo-build
+2026-12-09T19:37:02	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-build	-	rejected	/yo-build

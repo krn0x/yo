@@ -7,23 +7,24 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 14
+    "C": 15
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-015"
+  ],
   "candidate": null,
   "live": "C-014",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "8b76bee543a937d824e4819c14b3fc2e02ee3547",
+    "head": "78e196583f7a4566717847c75a354522bc1d1cc3",
     "dirty": {
-      "work/INDEX.txt": "2ef6d232b811e40cd121d5203e04dddae7207774",
-      "work/log.tsv": "f29412175521fa12597fb0021130058c05a305a4",
-      "work/state.json": "8e53340e7343631785a36602663497a150a1e65f",
-      "work/changes/C-014.md": "cb855d2a676a0827b99c6606897030ad95198d85",
-      "work/talk-to-me/2026-12-09-tell-me-what-the-yo/2026-12-09-tell-me-what-the-yo.md": "2120ad8d405405b5e3f6366320d80ab7b1d040e0"
+      "work/INDEX.txt": "ead7e21504c5d28797cd720f4bbcafd78b7887e5",
+      "work/log.tsv": "248febf444bac7277b1d35b2350131a40f41714a",
+      "work/state.json": "7b43ebb176cba762c4c6af9384e530bb08f66280",
+      "work/talk-to-me/2026-12-09-are-we-done-have-we/2026-12-09-are-we-done-have-we.md": "dbd98e02e9f2ea6316af6defe6f29d19b770e807"
     }
   },
   "audit": null,

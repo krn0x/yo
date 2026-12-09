@@ -17,6 +17,7 @@ Replies the hook gives without a model call (`/park`, `/approved`, `/talk-to-me 
 While `/build`, `/try` or `/ship-it` runs, only `/park` is accepted; answer its questions with `/<cmd> reply: ...` or `/<cmd> abort`.
 
 ## The wiki
+`SPEC.md` ends with an Approvals list: one `[[P-n]]` line per approved proposal, added to each proposal's diff by `scripts/clauder diff`, so the spec has edges to its decisions in the graph.
 `work/INDEX.md` lists every item with status and backlinks. Items are `[[T-007]]`-style wikilinks (works in Obsidian). `scripts/clauder show|links|check`.
 
 ## What is enforced

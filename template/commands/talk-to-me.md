@@ -10,6 +10,7 @@ The hook opened or continued a thread; its ID and file are in the `[clauder]` co
 - Keep the thread note small, linking `[[ID]]`s you mention.
 - To propose a spec change: copy `SPEC.md` into the thread's `code/`, edit the copy, then run
   `scripts/clauder new P --from <T> --title "<intent, one line>"` and `scripts/clauder diff <P> <edited copy>`.
+  `diff` also adds this proposal's `- [[P-n]] <intent>` line to the Approvals list in `SPEC.md`; do not add it yourself.
   A new proposal withdraws the previous one. Edit the proposal file only to refine the intent line.
 - Never edit `SPEC.md`, `src/` or `tests/`. Never build.
 - If nothing changes, say so. The human closes the thread with `/talk-to-me close`.

@@ -1,19 +1,21 @@
 {
   "counters": {
-    "T": 3,
+    "T": 4,
     "P": 3,
-    "Q": 4,
+    "Q": 6,
     "X": 0,
-    "B": 3,
-    "V": 2,
+    "B": 4,
+    "V": 3,
     "K": 0
   },
   "proposal": null,
-  "to_build": [
-    "P-003"
-  ],
-  "candidate": null,
+  "to_build": [],
+  "candidate": "B-004",
   "live": "V-002",
-  "thread": null,
-  "current": null
+  "thread": "T-004",
+  "current": {
+    "cmd": "ship-it",
+    "id": "V-003",
+    "awaiting": false
+  }
 }

@@ -64,6 +64,30 @@ def links_in(text):
     return LINK_RE.findall(text)
 
 
+APPROVALS_RE = re.compile(r"^## (?:\d+\.\s+)?Approvals[ \t]*$", re.M)
+APPROVALS_INTRO = ("Every approved proposal adds one line to this list, so `SPEC.md` links to the proposals behind it. "
+                   "The line is part of the proposal's diff (added by `scripts/clauder diff`). "
+                   "The reason for the change stays in the proposal file.")
+
+
+def add_approval(text, pid, title):
+    """Return spec text with a `- [[P-n]] title` line in its Approvals section (created if absent)."""
+    text += "" if text.endswith("\n") else "\n"
+    line = f"- {L(pid)} {oneline(title, 200)}"
+    m = APPROVALS_RE.search(text)
+    if not m:
+        return text.rstrip("\n") + f"\n\n## Approvals\n\n{APPROVALS_INTRO}\n\n{line}\n"
+    nxt = re.compile(r"^## ", re.M).search(text, m.end())
+    end = nxt.start() if nxt else len(text)
+    sect = text[m.end():end]
+    if L(pid) in sect:
+        return text
+    body = sect.rstrip("\n")
+    if not re.search(r"^- ", sect, re.M):
+        body += "\n"
+    return text[:m.end()] + body + "\n" + line + "\n" + ("\n" if nxt else "") + text[end:]
+
+
 def quote(t):
     return "\n".join(("> " + l) if l else ">" for l in t.strip().splitlines())
 
@@ -854,11 +878,12 @@ def main(argv):
         for lst in (spec, newl):
             if lst and not lst[-1].endswith("\n"):
                 lst[-1] += "\n"
-        d = "".join(difflib.unified_diff(spec, newl, "a/SPEC.md", "b/SPEC.md"))
-        if not d:
+        if spec == newl:
             die("no difference from SPEC.md")
         p = item_path(root, pid)
         meta, body = read_fm(p)
+        newl = add_approval("".join(newl), pid, meta.get("title", pid)).splitlines(True)
+        d = "".join(difflib.unified_diff(spec, newl, "a/SPEC.md", "b/SPEC.md"))
         fence = f"```diff\n{d}```"
         body = DIFF_RE.sub(lambda m: fence, body, count=1) if DIFF_RE.search(body) else body + f"\n## Diff\n{fence}\n"
         write_fm(p, meta, body)

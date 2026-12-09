@@ -156,7 +156,8 @@ class Flow(unittest.TestCase):
         self.assertEqual(body.count("```diff"), 1)  # rewrite replaced the block, no duplicate
         self.hook("stop")
         o = self.prompt("/approved"); self.assertIn("Approved P-001", o["reason"])
-        self.assertTrue((self.d / "SPEC.md").read_text().endswith("more\n"))
+        spec = (self.d / "SPEC.md").read_text()
+        self.assertIn("\nmore\n", spec); self.assertIn("[[P-001]]", spec)  # change applied, approval linked
 
     def test_update_removes_stale_ship_command(self):
         stale = self.d / ".claude/commands/ship.md"
@@ -167,6 +168,35 @@ class Flow(unittest.TestCase):
         user = self.d / ".claude/commands/ship.md"; user.write_text("my own /ship")
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)
         self.assertTrue(user.exists())  # not clauder's file: left alone
+
+    def test_diff_adds_approval_line_to_spec(self):
+        def propose(n, title, extra):
+            self.prompt(f"/talk-to-me {title}")
+            self.run_cl("new", "P", "--from", "T-001", "--title", title)
+            new = self.d / f"n{n}.md"; new.write_text((self.d / "SPEC.md").read_text() + extra)
+            self.run_cl("diff", f"P-00{n}", str(new)); self.run_cl("diff", f"P-00{n}", str(new))  # idempotent
+            self.hook("stop")
+            body = (self.d / f"work/proposals/P-00{n}.md").read_text()
+            self.assertEqual(body.count(f"+- [[P-00{n}]] {title}"), 1)
+            self.assertTrue(self.prompt("/approved")["reason"].startswith("\u2713"))
+        propose(1, "first", "\nline one\n")
+        propose(2, "second", "\nline two\n")
+        spec = (self.d / "SPEC.md").read_text()
+        self.assertEqual(spec.count("[[P-001]]"), 1); self.assertEqual(spec.count("[[P-002]]"), 1)
+        self.assertLess(spec.index("[[P-001]]"), spec.index("[[P-002]]"))
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+        self.assertIn("[[SPEC]]", (self.d / "work/INDEX.md").read_text())
+
+    def test_diff_creates_approvals_section_and_rejects_empty_change(self):
+        (self.d / "SPEC.md").write_text("# Spec\n\ntext\n")
+        self.prompt("/talk-to-me x"); self.run_cl("new", "P", "--from", "T-001", "--title", "t")
+        same = self.d / "same.md"; same.write_text("# Spec\n\ntext\n")
+        r = subprocess.run([sys.executable, str(self.cl), "diff", "P-001", str(same)], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)  # a proposal with no real change is not made valid by its approval line
+        same.write_text("# Spec\n\ntext\nmore\n"); self.run_cl("diff", "P-001", str(same)); self.hook("stop")
+        self.prompt("/approved")
+        spec = (self.d / "SPEC.md").read_text()
+        self.assertIn("## Approvals", spec); self.assertIn("- [[P-001]] t", spec)
 
     def test_init_idempotent_and_merges(self):
         s = json.loads((self.d / ".claude/settings.json").read_text())

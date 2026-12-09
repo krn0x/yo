@@ -141,7 +141,15 @@ Legal moves depend only on what is pending:
 - All other commands are always legal while Yo is on. While it is off, nothing is enforced.
 - While Claude is running `/yo-build`, `/yo-try`, or `/yo-ship`, only `/yo-park-it` and `/yo-status` are accepted.
 
-Claude's replies carry no status line: the human reads state with `/yo-status` and the status line. The one exception is a warning: when Yo is OFF or the audit found files outside the allowlist, the reply says so in words.
+Every message the human sees from Yo carries the banner: a small lowercase `yo` mark on the left, a vertical line `│`, and the message to its right, wrapped to the width of the mark's column.
+
+```
+╷ ╷╭─╮ │ ✓ Approved. SPEC.md updated.
+╰─┤╰─╯ │ Next: /yo-build when you want it built.
+╰─╯    │
+```
+
+The hook draws it for every message it answers or refuses, including write denials. Claude draws it for its own replies, inside a code block so the columns line up (a rule in `CLAUDE.md`, so soft: the hook cannot rewrite a reply). Claude's replies carry no status line: the human reads state with `/yo-status` and the status line. The one exception is a warning: when Yo is OFF or the audit found files outside the allowlist, the reply says so in words.
 
 ## 8. Guardrails and enforcement
 
@@ -172,7 +180,7 @@ Hook responsibilities (mechanical, no model tokens): number and name assignment,
 
 Writes made through Bash are not path-gated; the post-turn audit finds them. Files the hooks manage (`state.json`, `log.tsv`, `INDEX.txt`) are exempt from the audit.
 
-Hook-answered replies: `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-status`, `/yo-exit` and `/yo-enter` are answered by the hook without a model call, and the hook also answers every rejection. Each such reply starts with `✓ ` (done) or `✗ ` (refused) and is written for a person: plain sentences, no colour codes, short lines. A refusal says what was not done, why in a few words, and the one thing to do next (a legal command, spelled out). A success says what was done and, where useful, the next command. Only when Yo is OFF or the audit has a warning, one `⚠` line is added. There is no pending-counts footer except in `/yo-status`. Claude Code shows every hook-answered message under its own "blocked by hook" label, so the leading mark is how the human tells success from failure.
+Hook-answered replies: `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-status`, `/yo-exit` and `/yo-enter` are answered by the hook without a model call, and the hook also answers every rejection. Each such reply is drawn with the banner (section 7) and starts with `✓ ` (done) or `✗ ` (refused) and is written for a person: plain sentences, no colour codes, short lines. A refusal says what was not done, why in a few words, and the one thing to do next (a legal command, spelled out). A success says what was done and, where useful, the next command. Only when Yo is OFF or the audit has a warning, one `⚠` line is added. There is no pending-counts footer except in `/yo-status`. Claude Code shows every hook-answered message under its own "blocked by hook" label, so the leading mark is how the human tells success from failure.
 
 Write denials (the tool hook refusing a write) follow the same rules instead of the bare `yo: …` line. They name the file, say what the active command may write, and say which command could write it, or that the file is hook-managed. Example: `✗ I held back a write to SPEC.md. While you're in /yo, only work/talk-to-me/commit/ may change. SPEC.md changes only when you type /yo-approved.` One shared function builds every refusal and denial message.
 
@@ -237,3 +245,4 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-019]] /yo is the only conversation command; remove /yo-talk-to-me and close
 - [[C-021]] Plain-language hook messages for blocks and denials; drop the pending footer fro
 - [[C-023]] Add a vertical mermaid flow diagram to the spec; status line says talking during
+- [[C-024]] Show the lowercase yo banner with a vertical line on every message

@@ -7,22 +7,24 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 23
+    "C": 24
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-024"
+  ],
   "candidate": null,
   "live": "C-023",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "7ef03345acbf72787fb3c12c5cf6f91bcc489b6c",
+    "head": "7912b1c6ae5fed2ef1ac813b6f5cb6abac664686",
     "dirty": {
-      "work/INDEX.txt": "db6667cef30982a1d25412d310e42cb119aedd8c",
-      "work/changes/C-023.md": "cef7fe2b2725e9057c914a9390096e94ed5dcc56",
-      "work/log.tsv": "9cec6051c07ff0a033391721e497cf106a3d207a",
-      "work/state.json": "61940d4b6fe2230a94591e168ff0c03a262f1e13"
+      "work/INDEX.txt": "6e71d721c2bef333cdf2690746ff195510319cf7",
+      "work/log.tsv": "6f643c7dc4e743eb0a7229426050b34a8d56951f",
+      "work/state.json": "347df414965467e87bddc14b43376e31391438cb",
+      "work/talk-to-me/every-interaction-with-the-human/every-interaction-with-the-human.md": "425721f55b1d1fff99b12a872ba740931442b319"
     }
   },
   "audit": null,

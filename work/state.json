@@ -4,16 +4,19 @@
     "P": 4,
     "Q": 6,
     "X": 0,
-    "B": 4,
-    "V": 3,
+    "B": 5,
+    "V": 4,
     "K": 0
   },
   "proposal": null,
-  "to_build": [
-    "P-004"
-  ],
-  "candidate": null,
+  "to_build": [],
+  "candidate": "B-005",
   "live": "V-003",
   "thread": null,
-  "current": null
+  "current": {
+    "cmd": "ship-it",
+    "id": "V-004",
+    "awaiting": false
+  },
+  "off": null
 }

@@ -7,6 +7,7 @@ handler, index generator and link checker. Humans can run every subcommand.
 """
 import datetime
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -24,7 +25,7 @@ INITIAL = {"T": "open", "P": "proposed", "Q": "open", "X": "running",
            "B": "building", "V": "shipping", "K": "open"}
 SECTIONS = {"T": "Threads", "P": "Proposals", "Q": "Questions", "X": "Experiments",
             "B": "Builds", "V": "Versions", "K": "Parked"}
-CMDS = ["talk-to-me", "tell-me", "approved", "build", "try", "ship-it", "park"]
+CMDS = ["talk-to-me", "tell-me", "approved", "build", "try", "ship-it", "park", "clauder-exit", "clauder-enter"]
 BUILTIN = set("""clear help model compact config status cost context init memory resume exit
 quit login logout agents mcp permissions hooks doctor bug feedback rewind export vim
 terminal-setup ide add-dir release-notes todos usage plugin skills statusline fast theme
@@ -37,7 +38,7 @@ LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.md", "work/config.json",
                ".claude/", "scripts/clauder")
 DEFAULT_STATE = {"counters": {k: 0 for k in KINDS}, "proposal": None, "to_build": [],
-                 "candidate": None, "live": None, "thread": None, "current": None}
+                 "candidate": None, "live": None, "thread": None, "current": None, "off": None}
 
 
 def die(msg, code=1):
@@ -222,10 +223,17 @@ def legal(st):
     n.append("/build" if st["to_build"] else "/build fix:")
     if st["candidate"]:
         n.append("/ship-it")
-    return n
+    return n + ["/clauder-exit"]
+
+
+def spec_sha(root):
+    p = Path(root) / "SPEC.md"
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else ""
 
 
 def footer(st):
+    if st.get("off"):
+        return "clauder is OFF (nothing is enforced) · next: /clauder-enter"
     return (f"Pending: proposal {1 if st['proposal'] else 0}/1 · to build {len(st['to_build'])} · "
             f"candidate {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st))}")
 
@@ -421,6 +429,30 @@ def on_prompt(root, data):
     sid = data.get("session_id")
     st = load(root)
     m = re.match(r"/(?:clauder:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
+    esc = m.group(1) if m and m.group(1) in ("clauder-exit", "clauder-enter") else None
+    if st.get("off"):  # escape hatch: only /clauder-enter is ours; everything else goes to Claude unchanged
+        if esc == "clauder-enter":
+            changed = spec_sha(root) != st["off"].get("spec_sha")
+            st["off"] = None
+            save(root, st)
+            log(root, sid, esc, None, "on, spec changed while off" if changed else "on", prompt)
+            warn = (" Warning: SPEC.md changed while clauder was off. Propose it with /talk-to-me or revert it "
+                    "(git checkout SPEC.md).") if changed else ""
+            return block(st, f"clauder is ON.{warn}", ok=True)
+        if esc == "clauder-exit":
+            return block(st, "clauder is already off. /clauder-enter to return.")
+        return None
+    if esc == "clauder-enter":
+        return block(st, "clauder is already on.")
+    if esc == "clauder-exit":
+        cur = st["current"]
+        if cur:
+            log(root, sid, esc, None, "rejected", prompt)
+            return block(st, f"/{cur['cmd']} {cur['id']} is still going. Finish it or `/{cur['cmd']} abort` first.")
+        st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
+        save(root, st)
+        log(root, sid, esc, None, "off", prompt)
+        return block(st, "clauder is OFF. Messages go to Claude unchanged and nothing is enforced. /clauder-enter to return.", ok=True)
     if not m:
         log(root, sid, "-", None, "rejected", prompt)
         return block(st, "Every message must start with one command: " + " ".join("/" + c for c in CMDS))
@@ -621,6 +653,8 @@ def last_assistant_text(data):
 
 def on_stop(root, data):
     st = load(root)
+    if st.get("off"):
+        return
     cur = st["current"]
     if not cur:
         return
@@ -640,6 +674,8 @@ def on_stop(root, data):
 
 def on_pretool(root, data):
     st = load(root)
+    if st.get("off"):
+        return None  # the permission rules in settings.json still protect state.json, .claude/ and scripts/clauder
     ti = data.get("tool_input") or {}
     path = ti.get("file_path") or ti.get("notebook_path")
     if not path:
@@ -700,6 +736,9 @@ def cmd_statusline():
         print("")
         return
     st = load(root)
+    if st.get("off"):
+        print("clauder │ OFF │ /clauder-enter to return")
+        return
     cur = st["current"]
     mode = f"{cur['cmd']} {cur['id']}{' (waiting)' if cur.get('awaiting') else ''}" if cur else "idle"
     print(f"clauder │ {mode} │ thread {st['thread'] or '-'} │ proposal {st['proposal'] or '-'} │ "

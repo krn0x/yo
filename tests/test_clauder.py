@@ -198,6 +198,44 @@ class Flow(unittest.TestCase):
         spec = (self.d / "SPEC.md").read_text()
         self.assertIn("## Approvals", spec); self.assertIn("- [[P-001]] t", spec)
 
+    def test_escape_hatch_off_and_on(self):
+        log = lambda: (self.d / "work/log.tsv").read_text().splitlines()
+        # exit is refused while a command is running
+        self.prompt("/try an idea")
+        o = self.prompt("/clauder-exit"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIsNone(self.state()["off"])
+        self.hook("stop"); self.assertTrue(self.prompt("/clauder-exit")["reason"].startswith("\u2717 "))
+        self.prompt("/try abort")
+        # exit
+        o = self.prompt("/clauder-exit"); self.assertTrue(o["reason"].startswith("\u2713 clauder is OFF"))
+        self.assertIn("OFF", o["reason"].splitlines()[-1]); self.assertIsNotNone(self.state()["off"])
+        n = len(log())
+        # while off: everything passes, nothing is blocked, nothing is logged
+        for text in ("hello", "/build", "/approved", "/whatever", "/park spec: x"):
+            self.assertIsNone(self.prompt(text), text)
+        self.assertFalse(self.deny("SPEC.md")); self.assertFalse(self.deny("src/a.py"))
+        self.hook("stop"); self.assertEqual(len(log()), n)
+        self.assertEqual(self.run_cl("status").strip().split()[:3], ["clauder", "is", "OFF"])
+        sl = subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
+                            capture_output=True, text=True).stdout
+        self.assertIn("OFF", sl)
+        self.assertTrue(self.prompt("/clauder-exit")["reason"].startswith("\u2717 clauder is already off"))
+        # off survives a new process (it is in state.json), the spec changes while off
+        (self.d / "SPEC.md").write_text((self.d / "SPEC.md").read_text() + "\nsneaky\n")
+        o = self.prompt("/clauder-enter"); self.assertTrue(o["reason"].startswith("\u2713 clauder is ON"))
+        self.assertIn("SPEC.md changed", o["reason"]); self.assertIsNone(self.state()["off"])
+        self.assertEqual(len(log()), n + 1)
+        self.assertTrue(self.blocked(self.prompt("hello")))  # enforcement is back
+        self.assertTrue(self.prompt("/clauder-enter")["reason"].startswith("\u2717 clauder is already on"))
+        self.assertTrue(self.deny("SPEC.md"))
+        # a round trip with no spec change gives no warning
+        self.prompt("/clauder-exit"); o = self.prompt("/clauder-enter")
+        self.assertNotIn("changed", o["reason"])
+        self.assertTrue(any("clauder-exit" in l for l in log()) and any("clauder-enter" in l for l in log()))
+
+    def test_old_state_without_off_still_loads(self):
+        s = self.state(); s.pop("off", None); (self.d / "work/state.json").write_text(json.dumps(s))
+        self.assertIn("Pending:", self.run_cl("status"))
+
     def test_init_idempotent_and_merges(self):
         s = json.loads((self.d / ".claude/settings.json").read_text())
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)

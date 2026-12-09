@@ -14,6 +14,8 @@ claude                       # start a session; every message must begin with a 
 `/talk-to-me` discuss, may propose · `/tell-me` one answer · `/approved P-n` apply proposal to SPEC.md (hook, no model) · `/build` · `/try` · `/ship-it V-n` · `/park kind: text` (hook, no model). `/talk-to-me close` closes a thread.
 Replies the hook gives without a model call (`/park`, `/approved`, `/talk-to-me close`, every rejection) start with `✓` (done) or `✗` (rejected). Claude Code labels all of them "blocked by hook"; the mark tells you which it was.
 
+`/clauder-exit` turns clauder off so you can use regular Claude Code in the same folder; `/clauder-enter` turns it back on and warns if `SPEC.md` changed meanwhile. Both are answered by the hook, and the off state survives new sessions.
+
 While `/build`, `/try` or `/ship-it` runs, only `/park` is accepted; answer its questions with `/<cmd> reply: ...` or `/<cmd> abort`.
 
 ## The wiki

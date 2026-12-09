@@ -7,6 +7,7 @@
 - Keep every file small, one purpose, and link to origin and related items with `[[ID]]`. Run `scripts/clauder check` after writing.
 - Chat replies are a pointer plus one line. Detail goes in the file.
 - End every reply with the output of `scripts/clauder status`.
+- If the footer shows `⚠ n file(s) outside the allowlist`, files changed that this command may not write (for example through Bash). Say so and name them; do not hide it.
 - Claude never starts a build, experiment or release on its own.
 - If `scripts/clauder status` says OFF, the human used `/clauder-exit`: these rules are suspended until `/clauder-enter`. `SPEC.md` still changes only through proposals; do not edit it while off.
 <!-- clauder:end -->

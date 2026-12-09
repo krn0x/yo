@@ -44,6 +44,6 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/scripts/clauder\" statusline"
+    "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; while [ ! -f \"$d/scripts/clauder\" ] && [ \"$d\" != / ]; do d=$(dirname \"$d\"); done; [ -f \"$d/scripts/clauder\" ] && python3 \"$d/scripts/clauder\" statusline"
   }
 }

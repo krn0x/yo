@@ -518,6 +518,14 @@ def ship_done(root, st, vid, rollback_of=None):
     save(root, st)
 
 
+def close_open_thread(root, st):
+    """Starting a build, experiment or release means the human moved on: the open thread closes by itself."""
+    t = st["thread"]
+    if t:
+        set_meta(root, t, status="closed", outcome="no change, moved on")
+        st["thread"] = None
+
+
 def retired_versions(root):
     v = [i for i in all_items(root) if kind_of(root, i) in ("V", "C") and status_of(root, i) == "retired"]
     return sorted(v, key=lambda i: (i[0] != "V", i))   # old versions first, then changes by number
@@ -759,6 +767,7 @@ def on_prompt(root, data):
         if "## Build" not in bp.read_text():
             with open(bp, "a") as f:
                 f.write("\n## Build\n")
+        close_open_thread(root, st)
         st["current"] = {"cmd": name, "id": b, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -776,6 +785,7 @@ def on_prompt(root, data):
         links = refs_to_links(root, x, find_refs(root, args), name)
         if links:
             set_meta(root, x, **{"from": " ".join(links)})
+        close_open_thread(root, st)
         st["current"] = {"cmd": name, "id": x, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -803,6 +813,7 @@ def on_prompt(root, data):
         if "## Ship" not in rec.read_text():
             with open(rec, "a") as f:
                 f.write("\n## Ship\n")
+        close_open_thread(root, st)
         st["current"] = {"cmd": name, "id": v, "awaiting": False}
         begin_turn(root, st)
         save(root, st)

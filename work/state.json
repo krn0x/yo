@@ -10,34 +10,19 @@
     "C": 9
   },
   "proposal": null,
-  "to_build": [
-    "C-009"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "V-008",
+  "live": "C-009",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "d46744c9f6a69055b59af6ae65b5ddea3342aabb",
+    "head": "3ee0f7f89e849b89b1905e476bea5f30563e5c23",
     "dirty": {
-      ".claude/agents/yo-teller.md": "b90919d0f70852b33957b26daa3b97b8d4f984b4",
-      ".claude/commands/yo-approved.md": "877d1b5defb34683c6a4c99d39cbf09beec4b573",
-      ".claude/commands/yo-build.md": "c35a40166e6fee3ca880d0cd13197213d78a1d0d",
-      ".claude/commands/yo-park-it.md": "4f8f6e907a1c371b1442278f99d6a3fd8dd9694d",
-      ".claude/commands/yo-propose.md": "7ec4acf8fa46560cb0189e9e91f353440a86f39f",
-      ".claude/commands/yo-ship.md": "ab978096a475a3a8e853ec637371e1058b7b0349",
-      ".claude/commands/yo-talk-to-me.md": "23126549b4e129965f92752ccef4951a7d49f0e4",
-      ".claude/commands/yo-tell-me.md": "b9ad100de245e7cb7285441789022a9c3ee01c61",
-      ".claude/commands/yo-try.md": "18f82562d8dccd261f3e013a6f1bba6c000ad13b",
-      ".claude/commands/yo.md": "d57c935962fcc9e347b97621300c82bca44a7683",
-      "CLAUDE.md": "857e18e777b53187ab05db48a071a9a0d81e5c16",
-      "scripts/yo": "25d389b22f356066f28ed8e59a0beeace200b69e",
-      "work/INDEX.md": "a967f8447bf0ec7a80fc0438304d788444462e46",
-      "work/log.tsv": "d982abd955acbe88e15a6ec6f71f1775a5d4ecf8",
-      "work/state.json": "2308c5ee7b6695df5f4ff641921a6c457923ee3f",
-      "work/changes/.gitkeep": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
-      "work/talk-to-me/2026-12-09-in-obsidian-i-see-every/2026-12-09-in-obsidian-i-see-every.md": "a30847c9e4e0e4d4730d7baa92c909c0474a1658"
+      "work/INDEX.md": "7d479ab86fd7d745a046e51ce1dc9c5465317b4c",
+      "work/changes/C-009.md": "6ceb64e066286a3e9406ef27c1eb6b1c9100c45f",
+      "work/log.tsv": "bc55e016dcb02430a67b7921b1c4c4e5c854545e",
+      "work/state.json": "fd3a8caa37d67c85333f08b103164b5f240584e4"
     }
   },
   "audit": null,

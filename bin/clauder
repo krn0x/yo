@@ -54,6 +54,13 @@ def L(i):
     return f"[[{i}]]"
 
 
+def links_in(text):
+    """Wikilinks outside code fences and inline code (those are examples, not references)."""
+    text = re.sub(r"```.*?```", "", text, flags=re.S)
+    text = re.sub(r"`[^`\n]*`", "", text)
+    return LINK_RE.findall(text)
+
+
 def quote(t):
     return "\n".join(("> " + l) if l else ">" for l in t.strip().splitlines())
 
@@ -228,7 +235,7 @@ def backlinks(root):
                     break
         if not src:
             continue
-        for tgt in LINK_RE.findall(f.read_text()):
+        for tgt in links_in(f.read_text()):
             if tgt.strip() != src:
                 back.setdefault(tgt.strip(), set()).add(src)
     return back
@@ -272,7 +279,7 @@ def check(root):
     for f in files:
         if not f.exists() or "/code/" in f.as_posix() or "/tree/" in f.as_posix():
             continue
-        for tgt in set(LINK_RE.findall(f.read_text())):
+        for tgt in set(links_in(f.read_text())):
             tgt = tgt.strip()
             if tgt in ("SPEC", "RUNBOOK", "INDEX"):
                 continue
@@ -806,7 +813,7 @@ def main(argv):
             print(f"\n(also in {p.parent.relative_to(root)}: {', '.join(sorted(sibs))})")
     elif c == "links":
         p = item_path(root, a[0])
-        out = sorted(set(LINK_RE.findall(p.read_text()))) if p and p.exists() else []
+        out = sorted(set(links_in(p.read_text()))) if p and p.exists() else []
         print("links to:   " + " ".join(L(x) for x in out))
         print("linked from: " + " ".join(L(x) for x in sorted(backlinks(root).get(a[0], ()))))
     elif c == "get":

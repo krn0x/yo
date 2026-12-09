@@ -1,6 +1,6 @@
 # clauder
 
-A command-driven workflow for Claude Code plus a wikilinked work log of everything you do with Claude. No wrapper: you keep using `claude`. Spec: [workflow-spec.md](workflow-spec.md).
+A command-driven workflow for Claude Code plus a wikilinked work log of everything you do with Claude. No wrapper: you keep using `claude`. Spec: [SPEC.md](SPEC.md).
 
 ## Use it in any project
 ```

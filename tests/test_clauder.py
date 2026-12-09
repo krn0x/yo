@@ -119,6 +119,10 @@ class Flow(unittest.TestCase):
         r = subprocess.run([sys.executable, str(self.cl), "check"], cwd=self.d, capture_output=True, text=True)
         self.assertEqual(r.returncode, 1); self.assertIn("P-099", r.stdout)
 
+    def test_links_in_code_spans_ignored(self):
+        (self.d / "SPEC.md").write_text("example `[[T-777]]` and\n```\n[[P-888]]\n```\n")
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+
     def test_init_idempotent_and_merges(self):
         s = json.loads((self.d / ".claude/settings.json").read_text())
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)

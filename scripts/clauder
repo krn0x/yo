@@ -1,0 +1,890 @@
+#!/usr/bin/env python3
+"""clauder: a command-driven workflow and wikilinked work log for Claude Code.
+
+One stdlib-only file. In the clauder repo it is the installer (`clauder init DIR`).
+Copied into a project as scripts/clauder it is the ID assigner, state keeper, hook
+handler, index generator and link checker. Humans can run every subcommand.
+"""
+import datetime
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+KINDS = {"T": "thread", "P": "proposal", "Q": "question", "X": "experiment",
+         "B": "build", "V": "version", "K": "parked"}
+DIRS = {"T": "talk-to-me", "P": "proposals", "Q": "tell-me", "X": "try",
+        "B": "build", "V": "ship", "K": "park"}
+INITIAL = {"T": "open", "P": "proposed", "Q": "open", "X": "running",
+           "B": "building", "V": "shipping", "K": "open"}
+SECTIONS = {"T": "Threads", "P": "Proposals", "Q": "Questions", "X": "Experiments",
+            "B": "Builds", "V": "Versions", "K": "Parked"}
+CMDS = ["talk-to-me", "tell-me", "approved", "build", "try", "ship", "park"]
+BUILTIN = set("""clear help model compact config status cost context init memory resume exit
+quit login logout agents mcp permissions hooks doctor bug feedback rewind export vim
+terminal-setup ide add-dir release-notes todos usage plugin skills statusline fast theme
+output-style pr-comments privacy-settings upgrade bashes""".split())
+ID_RE = re.compile(r"\b([TPQXBVK])-(\d{3,})\b")
+LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
+ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.md", "work/config.json",
+               ".claude/", "scripts/clauder")
+DEFAULT_STATE = {"counters": {k: 0 for k in KINDS}, "proposal": None, "to_build": [],
+                 "candidate": None, "live": None, "thread": None, "current": None}
+
+
+def die(msg, code=1):
+    print(f"clauder: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def today():
+    return datetime.date.today().isoformat()
+
+
+def oneline(t, n=80):
+    return re.sub(r"\s+", " ", t).strip()[:n]
+
+
+def L(i):
+    return f"[[{i}]]"
+
+
+def links_in(text):
+    """Wikilinks outside code fences and inline code (those are examples, not references)."""
+    text = re.sub(r"```.*?```", "", text, flags=re.S)
+    text = re.sub(r"`[^`\n]*`", "", text)
+    return LINK_RE.findall(text)
+
+
+def quote(t):
+    return "\n".join(("> " + l) if l else ">" for l in t.strip().splitlines())
+
+
+# ---------------------------------------------------------------- files / state
+
+def find_root(start):
+    p = Path(start).resolve()
+    for d in [p, *p.parents]:
+        if (d / "work" / "state.json").exists():
+            return d
+    return None
+
+
+def item_path(root, i):
+    m = ID_RE.fullmatch(i)
+    if not m:
+        return None
+    t = m.group(1)
+    base = Path(root) / "work" / DIRS[t]
+    return base / i / f"{i}.md" if t in "TQX" else base / f"{i}.md"
+
+
+def read_fm(p):
+    t = Path(p).read_text()
+    m = re.match(r"---\n(.*?)\n---\n?(.*)", t, re.S)
+    if not m:
+        return {}, t
+    meta = {}
+    for line in m.group(1).splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            meta[k.strip()] = v.strip()
+    return meta, m.group(2)
+
+
+def write_fm(p, meta, body):
+    fm = "\n".join(f"{k}: {v}" for k, v in meta.items())
+    Path(p).write_text(f"---\n{fm}\n---\n{body}")
+
+
+def load(root):
+    st = json.loads((Path(root) / "work" / "state.json").read_text())
+    for k, v in DEFAULT_STATE.items():
+        st.setdefault(k, json.loads(json.dumps(v)))
+    return st
+
+
+def save(root, st):
+    p = Path(root) / "work" / "state.json"
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, indent=2) + "\n")
+    os.replace(tmp, p)
+    make_index(root)
+
+
+def config(root):
+    p = Path(root) / "work" / "config.json"
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return {}
+
+
+def log(root, session, cmd, i, result, text):
+    line = "\t".join([datetime.datetime.now().isoformat(timespec="seconds"), session or "-",
+                      cmd, i or "-", result, oneline(text).replace("\t", " ")])
+    with open(Path(root) / "work" / "log.tsv", "a") as f:
+        f.write(line + "\n")
+
+
+def mk(root, st, typ, title, extra=None, body=""):
+    """Assign the next ID of a type and write its skeleton. Caller saves state."""
+    st["counters"][typ] += 1
+    i = f"{typ}-{st['counters'][typ]:03d}"
+    p = item_path(root, i)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    meta = {"id": i, "type": KINDS[typ], "status": INITIAL[typ], "date": today(),
+            "title": oneline(title) or i}
+    meta.update(extra or {})
+    write_fm(p, meta, f"# {i} {meta['title']}\n\n{body}")
+    if typ == "Q":
+        (p.parent / "evidence").mkdir(exist_ok=True)
+    return i
+
+
+def refs_to_links(root, new_id, refs, cmd):
+    """Link referenced K/Q items to a new item and mark them promoted."""
+    links = []
+    for r in refs:
+        p = item_path(root, r)
+        if not p or not p.exists() or r == new_id:
+            continue
+        meta, body = read_fm(p)
+        if r[0] == "K":
+            meta["status"], meta["promoted to"] = "promoted", L(new_id)
+        elif r[0] == "Q" and cmd == "talk-to-me":
+            meta["status"] = f"led to {L(new_id)}"
+        else:
+            continue
+        write_fm(p, meta, body)
+        links.append(L(r))
+    return links
+
+
+def set_meta(root, i, **kv):
+    p = item_path(root, i)
+    if not p or not p.exists():
+        die(f"no such item {i}")
+    meta, body = read_fm(p)
+    meta.update({k.replace("_", " "): v for k, v in kv.items()})
+    write_fm(p, meta, body)
+
+
+def status_of(root, i):
+    p = item_path(root, i)
+    return read_fm(p)[0].get("status", "?") if p and p.exists() else "missing"
+
+
+# ---------------------------------------------------------------- status footer
+
+def legal(st):
+    cur = st["current"]
+    if cur:
+        n = ["/park"]
+        if cur.get("awaiting"):
+            n += [f"/{cur['cmd']} reply:", f"/{cur['cmd']} abort"]
+        return n
+    n = ["/talk-to-me", "/tell-me", "/try", "/park"]
+    if st["proposal"]:
+        n.append("/approved")
+    n.append("/build" if st["to_build"] else "/build fix:")
+    if st["candidate"]:
+        n.append("/ship")
+    return n
+
+
+def footer(st):
+    return (f"Pending: proposal {1 if st['proposal'] else 0}/1 · to build {len(st['to_build'])} · "
+            f"candidate {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st))}")
+
+
+# ---------------------------------------------------------------- index / check
+
+def all_items(root):
+    out = []
+    for t, d in DIRS.items():
+        base = Path(root) / "work" / d
+        if not base.exists():
+            continue
+        for p in sorted(base.iterdir()):
+            m = ID_RE.match(p.stem if p.is_file() else p.name)
+            if m and m.group(1) == t:
+                i = f"{t}-{m.group(2)}"
+                f = item_path(root, i)
+                if f.exists():
+                    out.append(i)
+    return out
+
+
+def backlinks(root):
+    back = {}
+    files = list((Path(root) / "work").rglob("*.md")) + [Path(root) / "SPEC.md"]
+    for f in files:
+        if not f.exists() or f.name == "INDEX.md" or "/code/" in f.as_posix() or "/tree/" in f.as_posix():
+            continue
+        src = "SPEC" if f.name == "SPEC.md" else None
+        if not src:
+            for part in [f.stem, f.parent.name]:
+                if ID_RE.fullmatch(part):
+                    src = part
+                    break
+        if not src:
+            continue
+        for tgt in links_in(f.read_text()):
+            if tgt.strip() != src:
+                back.setdefault(tgt.strip(), set()).add(src)
+    return back
+
+
+def make_index(root):
+    root = Path(root)
+    st = json.loads((root / "work" / "state.json").read_text())
+    st.setdefault("current", None)
+    back = backlinks(root)
+    lines = ["# Index", "", "_Generated by `scripts/clauder index`. Do not edit._", "",
+             f"`{footer({**DEFAULT_STATE, **st})}`", ""]
+    items = all_items(root)
+    for t, name in SECTIONS.items():
+        rows = sorted([i for i in items if i[0] == t], reverse=True)
+        if not rows:
+            continue
+        lines += [f"## {name}", "", "| ID | Status | Date | Title | Linked from |", "|---|---|---|---|---|"]
+        for i in rows:
+            m, _ = read_fm(item_path(root, i))
+            frm = " ".join(L(s) for s in sorted(back.get(i, ())))
+            lines.append(f"| {L(i)} | {m.get('status', '?')} | {m.get('date', '')} | {m.get('title', '')} | {frm} |")
+        lines.append("")
+    (root / "work" / "INDEX.md").write_text("\n".join(lines))
+
+
+def check(root):
+    root = Path(root)
+    problems = []
+    for i in all_items(root):
+        meta, _ = read_fm(item_path(root, i))
+        for k in ("id", "type", "status", "date"):
+            if k not in meta:
+                problems.append(f"{i}: missing header '{k}'")
+        if meta.get("id") not in (None, i):
+            problems.append(f"{i}: header id is {meta.get('id')}")
+        origin = {"P": "from", "B": "builds", "V": "ships"}.get(i[0])
+        if origin and origin not in meta and not (i[0] == "B" and "fixes" in meta):
+            problems.append(f"{i}: missing origin '{origin}'")
+    files = list((root / "work").rglob("*.md")) + [root / "SPEC.md"]
+    for f in files:
+        if not f.exists() or "/code/" in f.as_posix() or "/tree/" in f.as_posix():
+            continue
+        for tgt in set(links_in(f.read_text())):
+            tgt = tgt.strip()
+            if tgt in ("SPEC", "RUNBOOK", "INDEX"):
+                continue
+            p = item_path(root, tgt)
+            if not p or not p.exists():
+                problems.append(f"{f.relative_to(root)}: broken link [[{tgt}]]")
+    return problems
+
+
+# ---------------------------------------------------------------- state transitions
+
+def git(root, *a):
+    return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
+
+
+def do_approve(root, st, pid):
+    p = item_path(root, pid)
+    meta, body = read_fm(p)
+    m = re.search(r"```diff\n(.*?)```", body, re.S)
+    if not m or not m.group(1).strip():
+        return False, f"{pid} has no diff block. Ask in /talk-to-me to add one."
+    diff = m.group(1)
+    diff += "" if diff.endswith("\n") else "\n"
+    targets = set(re.findall(r"^\+\+\+ (?:b/)?(\S+)", diff, re.M))
+    if targets != {"SPEC.md"}:
+        return False, f"{pid} diff must touch only SPEC.md (touches: {sorted(targets)})."
+    with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as f:
+        f.write(diff)
+    base = ["patch", "-p1", "-s", "--no-backup-if-mismatch", "-d", str(root), "-i", f.name]
+    dry = subprocess.run(base + ["--dry-run"], capture_output=True, text=True)
+    if dry.returncode:
+        os.unlink(f.name)
+        return False, f"{pid} diff does not apply to SPEC.md as it is now:\n{dry.stdout}{dry.stderr}".strip()
+    subprocess.run(base, check=True)
+    os.unlink(f.name)
+    meta["status"] = "approved"
+    write_fm(p, meta, body)
+    st["to_build"].append(pid)
+    if st["proposal"] == pid:
+        st["proposal"] = None
+    t = ID_RE.search(meta.get("from", ""))
+    if t and t.group(1) == "T" and item_path(root, t.group(0)).exists():
+        set_meta(root, t.group(0), status="closed", outcome=f"spec changed {L(pid)}")
+        if st["thread"] == t.group(0):
+            st["thread"] = None
+    save(root, st)
+    info = "SPEC.md updated."
+    if (Path(root) / ".git").exists():
+        git(root, "add", "SPEC.md", "work")
+        c = git(root, "commit", "-q", "-m", f"spec: {meta.get('title', pid)} ({pid})",
+                "-m", f"from: {meta.get('from', '')}".strip())
+        if c.returncode == 0:
+            h = git(root, "log", "-1", "--format=%h").stdout.strip()
+            stat = git(root, "show", "--stat", "--format=", "HEAD").stdout.strip()
+            info = f"Committed {h}.\n{stat}"
+        else:
+            info = f"SPEC.md updated but commit failed: {c.stderr.strip()}"
+    return True, info
+
+
+def build_done(root, st, bid, result):
+    meta, body = read_fm(item_path(root, bid))
+    if result == "pass":
+        old = st["candidate"]
+        if old and old != bid and item_path(root, old).exists():
+            set_meta(root, old, status="superseded")
+        meta["status"] = "built"
+        built = set(ID_RE.sub(lambda m: m.group(0), x) for x in re.findall(r"P-\d{3,}", meta.get("builds", "")))
+        st["to_build"] = [p for p in st["to_build"] if p not in built]
+        st["candidate"] = bid
+        if (Path(root) / ".git").exists():
+            c = git(root, "rev-parse", "--short", f"build/{bid}")
+            if c.returncode == 0:
+                meta["commit"] = c.stdout.strip()
+    else:
+        meta["status"] = "failed"
+    write_fm(item_path(root, bid), meta, body)
+    st["current"] = None
+    save(root, st)
+
+
+def ship_done(root, st, vid, rollback_of=None):
+    set_meta(root, vid, status="live")
+    old = st["live"]
+    if old and old != vid:
+        set_meta(root, old, status="rolled back" if rollback_of == old else "retired")
+    st["live"] = vid
+    if not rollback_of:
+        st["candidate"] = None
+    st["current"] = None
+    save(root, st)
+
+
+def retired_versions(root):
+    v = [i for i in all_items(root) if i[0] == "V" and status_of(root, i) == "retired"]
+    return sorted(v)
+
+
+# ---------------------------------------------------------------- hooks
+
+def block(st, msg):
+    return {"decision": "block", "reason": f"{msg}\n{footer(st)}"}
+
+
+def context(msg):
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": msg}}
+
+
+def on_prompt(root, data):
+    prompt = (data.get("prompt") or "").strip()
+    sid = data.get("session_id")
+    st = load(root)
+    m = re.match(r"/(?:clauder:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
+    if not m:
+        log(root, sid, "-", None, "rejected", prompt)
+        return block(st, "Every message must start with one command: " + " ".join("/" + c for c in CMDS))
+    name, args = m.group(1), m.group(2).strip()
+    if name not in CMDS:
+        if name in BUILTIN or name in config(root).get("passthrough", []):
+            return None
+        log(root, sid, name, None, "rejected", prompt)
+        return block(st, f"/{name} is not a clauder command. Use: " + " ".join("/" + c for c in CMDS))
+    ids = [m.group(0) for m in ID_RE.finditer(args)]
+    cur = st["current"]
+
+    def reject(msg):
+        log(root, sid, name, None, "rejected", prompt)
+        return block(st, msg)
+
+    # a long-running command owns the session
+    if cur and name != "park":
+        if name == cur["cmd"] and cur.get("awaiting") and re.match(r"(reply:|abort\b)", args):
+            i, p = cur["id"], item_path(root, cur["id"])
+            if args.startswith("abort"):
+                final = {"B": "failed", "X": "concluded"}.get(i[0])
+                if final:
+                    set_meta(root, i, status=final)
+                st["current"] = None
+                save(root, st)
+                log(root, sid, name, i, "aborted", prompt)
+                return block(st, f"Aborted {i}.")
+            with open(p, "a") as f:
+                f.write(f"\n## Human reply\n{quote(args[len('reply:'):])}\n")
+            cur["awaiting"] = False
+            save(root, st)
+            log(root, sid, name, i, "accepted", prompt)
+            return context(f"[clauder] Human reply under /{name} {i}; continue it. "
+                           f"Reply recorded in {p.relative_to(root)}. End with `scripts/clauder status`.")
+        if cur.get("awaiting"):
+            return reject(f"{cur['cmd']} {cur['id']} is waiting for you: `/{cur['cmd']} reply: ...` or "
+                          f"`/{cur['cmd']} abort`. Only /park otherwise.")
+        return reject(f"/{cur['cmd']} {cur['id']} is running. Only /park is accepted.")
+
+    if name == "park":
+        mm = re.match(r"(spec|try|defect)\s*:\s*(.+)", args, re.S)
+        if not mm:
+            return reject("Use: /park spec|try|defect: <text>")
+        k = mk(root, st, "K", mm.group(2), {"kind": mm.group(1)}, f"## Text\n{quote(mm.group(2))}\n")
+        save(root, st)
+        log(root, sid, name, k, "accepted", prompt)
+        return block(st, f"Parked {k} ({mm.group(1)}). No model call made.")
+
+    if name == "talk-to-me":
+        if re.fullmatch(r"close\b.*", args):
+            t = st["thread"]
+            if not t:
+                return reject("No open thread to close.")
+            prop = st["proposal"]
+            outcome = "no change, closed"
+            if prop and L(t) in read_fm(item_path(root, prop))[0].get("from", ""):
+                outcome = f"spec changed {L(prop)} proposed"
+            set_meta(root, t, status="closed", outcome=outcome)
+            st["thread"] = None
+            save(root, st)
+            log(root, sid, name, t, "closed", prompt)
+            return block(st, f"Closed {t}: {outcome}.")
+        t = st["thread"]
+        if t:
+            with open(item_path(root, t), "a") as f:
+                f.write(f"\n## Human\n{quote(args)}\n")
+            note = f"Continuing open thread {t}."
+        else:
+            t = mk(root, st, "T", args, {}, f"## Human\n{quote(args)}\n")
+            links = refs_to_links(root, t, ids, name)
+            if links:
+                set_meta(root, t, **{"from": " ".join(links)})
+            st["thread"] = t
+            note = f"Opened thread {t}."
+        st["current"] = {"cmd": name, "id": t, "awaiting": False}
+        save(root, st)
+        log(root, sid, name, t, "accepted", prompt)
+        return context(f"[clauder] {note} File: work/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
+                       f"May write: work/talk-to-me/{t}/, work/proposals/. Close with the human's `/talk-to-me close`. "
+                       f"End the reply with `scripts/clauder status`.")
+
+    if name == "tell-me":
+        if not args:
+            return reject("Use: /tell-me <one question>")
+        q = mk(root, st, "Q", args, {}, f"## Question\n{quote(args)}\n")
+        st["current"] = {"cmd": name, "id": q, "awaiting": False}
+        save(root, st)
+        log(root, sid, name, q, "accepted", prompt)
+        return context(f"[clauder] Question {q} recorded in work/tell-me/{q}/{q}.md. Your final message is saved "
+                       f"verbatim as {q}'s answer by a hook. May write only work/tell-me/{q}/evidence/. "
+                       f"If a spec change is implied say 'use /talk-to-me' and stop.")
+
+    if name == "approved":
+        prop = st["proposal"]
+        if not prop:
+            return reject("No live proposal. Use /talk-to-me to make one.")
+        named = ids[0] if ids else prop
+        if named != prop:
+            return reject(f"{named} is {status_of(root, named)}, not the live proposal. Live: {prop}.")
+        ok, info = do_approve(root, st, prop)
+        log(root, sid, name, prop, "approved" if ok else "failed", prompt)
+        if not ok:
+            return reject(info)
+        return block(st, f"Approved {prop}. {info}\nTo build it: /build. No model call made.")
+
+    if name == "build":
+        fix = re.match(r"fix\s*:\s*(.+)", args, re.S)
+        if fix:
+            extra = {"fixes": oneline(fix.group(1), 120)}
+        else:
+            picked = [i for i in ids if i[0] == "P"] or list(st["to_build"])
+            bad = [i for i in picked if i not in st["to_build"]]
+            if not picked or bad:
+                return reject("Nothing to build: " + (f"{bad} not approved/queued." if bad else
+                              "no approved delta. Use /build fix: <defect> or /approved first."))
+            extra = {"builds": " ".join(L(i) for i in picked)}
+        b = mk(root, st, "B", args or "build", {**extra, "branch": f"build/{{ID}}"}, f"## Human\n{quote(args)}\n" if args else "")
+        set_meta(root, b, branch=f"build/{b}")
+        links = refs_to_links(root, b, ids, name)
+        if links:
+            set_meta(root, b, **{"from": " ".join(links)})
+        st["current"] = {"cmd": name, "id": b, "awaiting": False}
+        save(root, st)
+        log(root, sid, name, b, "accepted", prompt)
+        what = extra.get("builds") or f"defect: {extra['fixes']} (cite the SPEC.md clause it violates in {b}.md; "\
+            "if none exists it is a spec gap: stop and say /talk-to-me)"
+        return context(f"[clauder] Build {b}. Input: {what}. Branch build/{b}: run `scripts/clauder branch {b}`. "
+                       f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
+                       f"the last release tag. If SPEC.md is ambiguous, stop and ask (reply goes through /talk-to-me, /approved). "
+                       f"May write: product files, work/build/{b}.md. Finish with `scripts/clauder build-done {b} pass|fail`.")
+
+    if name == "try":
+        if not args:
+            return reject("Use: /try <idea> or /try K-n")
+        x = mk(root, st, "X", args, {}, f"## Human\n{quote(args)}\n")
+        links = refs_to_links(root, x, ids, name)
+        if links:
+            set_meta(root, x, **{"from": " ".join(links)})
+        st["current"] = {"cmd": name, "id": x, "awaiting": False}
+        save(root, st)
+        log(root, sid, name, x, "accepted", prompt)
+        budget = config(root).get("try_budget", "30 minutes, one worktree")
+        return context(f"[clauder] Experiment {x}. First state the question, budget (default: {budget}) and kill "
+                       f"criterion in work/try/{x}/{x}.md. Work in a git worktree at work/try/{x}/tree. Stop at the budget. "
+                       f"Write work/try/{x}/result.md. Experiment code is never merged. If you need the human for a login "
+                       f"or a manual check, ask and stop; they answer with `/try reply:`. End with `scripts/clauder finish {x}`.")
+
+    if name == "ship":
+        nxt = f"V-{st['counters']['V'] + 1:03d}"
+        if args.strip() == "rollback":
+            r = retired_versions(root)
+            if not st["live"] or not r:
+                return reject("Nothing to roll back to.")
+            tgt = r[-1]
+            v = mk(root, st, "V", f"rollback to {tgt}", {"rolls back": L(st["live"]), "ships": read_fm(item_path(root, tgt))[0].get("ships", L(tgt))})
+            extra = f"Rollback: live {st['live']} -> state of {tgt}. Run `scripts/ship.sh rollback {v}`."
+        else:
+            if not st["candidate"] or status_of(root, st["candidate"]) != "built":
+                return reject("No tested candidate. Use /build first.")
+            if not ids or ids[0] != nxt:
+                return reject(f"Name the version so a stale build cannot ship: /ship {nxt} (candidate {st['candidate']}).")
+            v = mk(root, st, "V", f"ship {st['candidate']}", {"ships": L(st["candidate"])})
+            extra = f"Run `scripts/ship.sh {v}` after stating what ships: the spec delta since the last release tag."
+        st["current"] = {"cmd": name, "id": v, "awaiting": False}
+        save(root, st)
+        log(root, sid, name, v, "accepted", prompt)
+        return context(f"[clauder] Release {v}. {extra} Steps live in RUNBOOK.md. Record the spec delta, documents and "
+                       f"rollback notes in work/ship/{v}.md. May write: dist/ release/ reports/, work/ship/{v}.md. "
+                       f"The script marks it live; do not edit state.")
+    return None
+
+
+def last_assistant_text(data):
+    t = data.get("last_assistant_message")
+    if t:
+        return t
+    tp = data.get("transcript_path")
+    if not tp or not Path(tp).exists():
+        return ""
+    last = ""
+    for line in Path(tp).read_text().splitlines():
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        msg = e.get("message") or {}
+        if e.get("type") == "assistant" or msg.get("role") == "assistant":
+            c = msg.get("content")
+            if isinstance(c, str):
+                last = c
+            elif isinstance(c, list):
+                txt = "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+                if txt.strip():
+                    last = txt
+    return last
+
+
+def on_stop(root, data):
+    st = load(root)
+    cur = st["current"]
+    if not cur:
+        return
+    if cur["cmd"] == "tell-me":
+        q = cur["id"]
+        ans = last_assistant_text(data)
+        (item_path(root, q).parent / "answer.md").write_text(f"---\nid: {q}\ntype: answer\nanswers: {L(q)}\n---\n# Answer to {L(q)}\n\n{ans}\n")
+        if status_of(root, q) == "open":
+            set_meta(root, q, status="closed")
+        st["current"] = None
+    elif cur["cmd"] in ("talk-to-me", "approved"):
+        st["current"] = None
+    else:
+        cur["awaiting"] = True
+    save(root, st)
+
+
+def on_pretool(root, data):
+    st = load(root)
+    ti = data.get("tool_input") or {}
+    path = ti.get("file_path") or ti.get("notebook_path")
+    if not path:
+        return None
+    p = Path(path)
+    p = (Path(data.get("cwd") or root) / p) if not p.is_absolute() else p
+    try:
+        rel = p.resolve().relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        return None  # outside the project
+
+    def deny(why):
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": f"clauder: {why}"}}
+    for a in ALWAYS_DENY:
+        if rel == a or (a.endswith("/") and rel.startswith(a)):
+            return deny(f"{rel} is hook-managed or protected.")
+    cur = st["current"]
+    if not cur:
+        return deny(f"no clauder command is active, so writes to {rel} are not allowed. Start with a command.")
+    c, i = cur["cmd"], cur["id"]
+    if c == "talk-to-me":
+        ok = rel.startswith(f"work/talk-to-me/{i}/") or rel.startswith("work/proposals/")
+    elif c == "tell-me":
+        ok = rel.startswith(f"work/tell-me/{i}/")
+    elif c == "try":
+        ok = rel.startswith(f"work/try/{i}/")
+    elif c == "build":
+        ok = rel == f"work/build/{i}.md" or not (rel == "SPEC.md" or rel.startswith(("work/", "archive/")))
+    elif c == "ship":
+        ok = rel == f"work/ship/{i}.md" or rel.startswith(("dist/", "release/", "reports/"))
+    else:
+        ok = False
+    return None if ok else deny(f"/{c} {i} may not write {rel}.")
+
+
+def cmd_hook(ev):
+    try:
+        data = json.load(sys.stdin)
+    except Exception:
+        data = {}
+    root = find_root(data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    if not root:
+        return
+    out = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop}[ev](root, data)
+    if out:
+        print(json.dumps(out))
+
+
+def cmd_statusline():
+    try:
+        data = json.load(sys.stdin)
+    except Exception:
+        data = {}
+    d = (data.get("workspace") or {}).get("current_dir") or data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
+    root = find_root(d)
+    if not root:
+        print("")
+        return
+    st = load(root)
+    cur = st["current"]
+    mode = f"{cur['cmd']} {cur['id']}{' (waiting)' if cur.get('awaiting') else ''}" if cur else "idle"
+    print(f"clauder │ {mode} │ thread {st['thread'] or '-'} │ proposal {st['proposal'] or '-'} │ "
+          f"build {len(st['to_build'])} │ candidate {st['candidate'] or '-'} │ live {st['live'] or '-'}")
+
+
+# ---------------------------------------------------------------- init
+
+HOOKS = [("UserPromptSubmit", None, "prompt"),
+         ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "pretool"),
+         ("Stop", None, "stop")]
+DENY = ["Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.md)", "Edit(/work/config.json)",
+        "Edit(/.claude/**)", "Edit(/scripts/clauder)"]
+BEGIN, END = "<!-- clauder:begin (managed block; refresh with `clauder init --update`) -->", "<!-- clauder:end -->"
+
+
+def merge_settings(path):
+    s = json.loads(path.read_text()) if path.exists() else {}
+    hooks = s.setdefault("hooks", {})
+    for event, matcher, arg in HOOKS:
+        cmd = f'python3 "$CLAUDE_PROJECT_DIR/scripts/clauder" hook {arg}'
+        groups = hooks.setdefault(event, [])
+        found = False
+        for g in groups:
+            for h in g.get("hooks", []):
+                if "scripts/clauder" in h.get("command", "") and f"hook {arg}" in h["command"]:
+                    h["command"], found = cmd, True
+        if not found:
+            g = {"hooks": [{"type": "command", "command": cmd}]}
+            if matcher:
+                g["matcher"] = matcher
+            groups.append(g)
+    deny = s.setdefault("permissions", {}).setdefault("deny", [])
+    deny += [d for d in DENY if d not in deny]
+    note = ""
+    if "statusLine" not in s:
+        s["statusLine"] = {"type": "command", "command": 'python3 "${CLAUDE_PROJECT_DIR:-.}/scripts/clauder" statusline'}
+    elif "scripts/clauder" not in json.dumps(s["statusLine"]):
+        note = "existing statusLine kept; add `scripts/clauder statusline` to it if you want clauder's"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(s, indent=2) + "\n")
+    return note
+
+
+def cmd_init(args):
+    update = "--update" in args
+    rest = [a for a in args if not a.startswith("--")]
+    proj = Path(rest[0] if rest else ".").resolve()
+    tpl = Path(__file__).resolve().parent.parent / "template"
+    if not tpl.exists():
+        die("template/ not found: run init from the clauder repo (clauder/bin/clauder init DIR)")
+    if not proj.is_dir():
+        die(f"{proj} is not a directory")
+    (proj / "scripts").mkdir(exist_ok=True)
+    shutil.copy2(__file__, proj / "scripts" / "clauder")
+    (proj / "scripts" / "clauder").chmod(0o755)
+    for sub in ("commands", "agents"):
+        (proj / ".claude" / sub).mkdir(parents=True, exist_ok=True)
+        for f in (tpl / sub).glob("*.md"):
+            shutil.copy2(f, proj / ".claude" / sub / f.name)
+    for name in ("RUNBOOK.md", "SPEC.md", "scripts/ship.sh"):
+        dst = proj / name
+        if not dst.exists():
+            shutil.copy2(tpl / name, dst)
+            if name.endswith(".sh"):
+                dst.chmod(0o755)
+    for d in DIRS.values():
+        (proj / "work" / d).mkdir(parents=True, exist_ok=True)
+        (proj / "work" / d / ".gitkeep").touch()
+    (proj / "archive").mkdir(exist_ok=True)
+    sj = proj / "work" / "state.json"
+    if not sj.exists():
+        sj.write_text(json.dumps(DEFAULT_STATE, indent=2) + "\n")
+        (proj / "work" / "log.tsv").touch()
+        (proj / "work" / "config.json").write_text(json.dumps({"try_budget": "30 minutes, one worktree", "passthrough": []}, indent=2) + "\n")
+    note = merge_settings(proj / ".claude" / "settings.json")
+    block_txt = f"{BEGIN}\n{(tpl / 'CLAUDE.md').read_text().strip()}\n{END}\n"
+    cm = proj / "CLAUDE.md"
+    cur = cm.read_text() if cm.exists() else ""
+    if BEGIN in cur:
+        cur = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", lambda m: block_txt, cur, flags=re.S)
+    else:
+        cur = (cur.rstrip() + "\n\n" if cur.strip() else "") + block_txt
+    cm.write_text(cur)
+    gi = proj / ".gitignore"
+    have = gi.read_text() if gi.exists() else ""
+    add = [l for l in ("work/talk-to-me/*/code/", "work/try/*/tree/") if l not in have]
+    if add:
+        gi.write_text(have + ("\n" if have and not have.endswith("\n") else "") + "\n".join(add) + "\n")
+    make_index(proj)
+    print(f"clauder {'updated' if update else 'installed'} in {proj}")
+    print("  commands: " + " ".join("/" + c for c in CMDS))
+    if note:
+        print("  note: " + note)
+    print("  Start a new Claude Code session in that folder. Every message must now start with a command.")
+
+
+# ---------------------------------------------------------------- CLI
+
+def need_root():
+    r = find_root(os.getcwd())
+    if not r:
+        die("not in a clauder project (no work/state.json). Run `clauder init`.")
+    return r
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
+              "build-done ship-done finish hook statusline")
+        return
+    c, a = argv[0], argv[1:]
+    if c == "init":
+        return cmd_init(a)
+    if c == "hook":
+        return cmd_hook(a[0])
+    if c == "statusline":
+        return cmd_statusline()
+    root = need_root()
+    st = load(root)
+    if c == "status":
+        print(footer(st))
+    elif c == "index":
+        make_index(root)
+        print("work/INDEX.md regenerated")
+    elif c == "check":
+        pr = check(root)
+        print("\n".join(pr) if pr else "ok")
+        sys.exit(1 if pr else 0)
+    elif c == "path":
+        print(item_path(root, a[0]).relative_to(root))
+    elif c == "show":
+        p = item_path(root, a[0])
+        if not p or not p.exists():
+            die(f"no such item {a[0]}")
+        print(p.read_text())
+        sibs = [f.name for f in p.parent.iterdir() if f != p] if p.parent.name == a[0] else []
+        if sibs:
+            print(f"\n(also in {p.parent.relative_to(root)}: {', '.join(sorted(sibs))})")
+    elif c == "links":
+        p = item_path(root, a[0])
+        out = sorted(set(links_in(p.read_text()))) if p and p.exists() else []
+        print("links to:   " + " ".join(L(x) for x in out))
+        print("linked from: " + " ".join(L(x) for x in sorted(backlinks(root).get(a[0], ()))))
+    elif c == "get":
+        key = a[0]
+        if key == "rollback-target":
+            r = retired_versions(root)
+            print(r[-1] if r else "")
+        else:
+            v = st.get(key)
+            print(json.dumps(v) if isinstance(v, (list, dict)) else (v or ""))
+    elif c == "new":
+        if not a or a[0] != "P":
+            die("only `new P --from T-n --title ...` is available; other IDs are assigned by hooks")
+        opts = dict(zip(a[1::2], a[2::2]))
+        t = opts.get("--from") or st["thread"]
+        if not t or not item_path(root, t) or not item_path(root, t).exists():
+            die("--from <open thread> required")
+        if st["proposal"]:
+            set_meta(root, st["proposal"], status="withdrawn")
+        title = opts.get("--title", "")
+        p = mk(root, st, "P", title, {"from": L(t)},
+               f"Intent: {oneline(title)}\n\n## Diff\n```diff\n```\n")
+        st["proposal"] = p
+        save(root, st)
+        print(f"{p} {item_path(root, p).relative_to(root)}")
+    elif c == "diff":
+        pid, new = a[0], Path(a[1])
+        spec = (root / "SPEC.md").read_text().splitlines(True)
+        newl = new.read_text().splitlines(True)
+        for lst in (spec, newl):
+            if lst and not lst[-1].endswith("\n"):
+                lst[-1] += "\n"
+        d = "".join(difflib.unified_diff(spec, newl, "a/SPEC.md", "b/SPEC.md"))
+        if not d:
+            die("no difference from SPEC.md")
+        p = item_path(root, pid)
+        meta, body = read_fm(p)
+        fence = f"```diff\n{d}```"
+        body = re.sub(r"```diff\n.*?```", lambda m: fence, body, flags=re.S) if "```diff" in body else body + f"\n## Diff\n{fence}\n"
+        write_fm(p, meta, body)
+        make_index(root)
+        print(f"{pid}: diff written ({d.count(chr(10))} lines)")
+    elif c == "set":
+        set_meta(root, a[0], **dict(kv.split("=", 1) for kv in a[1:]))
+        make_index(root)
+    elif c == "approve":
+        ok, info = do_approve(root, st, a[0])
+        print(info)
+        sys.exit(0 if ok else 1)
+    elif c == "branch":
+        if (root / ".git").exists():
+            r = git(root, "checkout", "-b", f"build/{a[0]}")
+            print(r.stdout + r.stderr, end="")
+            sys.exit(r.returncode)
+        print("no git repository: skipping branch")
+    elif c == "build-done":
+        build_done(root, st, a[0], a[1])
+        print(footer(load(root)))
+    elif c == "ship-done":
+        ship_done(root, st, a[0], a[a.index("--rollback-of") + 1] if "--rollback-of" in a else None)
+        print(footer(load(root)))
+    elif c == "finish":
+        i = a[0] if a else (st["current"] or {}).get("id")
+        if i and i[0] == "X":
+            set_meta(root, i, status="concluded")
+        st["current"] = None
+        save(root, st)
+        print(footer(st))
+    else:
+        die(f"unknown subcommand {c}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

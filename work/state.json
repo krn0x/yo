@@ -1,0 +1,17 @@
+{
+  "counters": {
+    "T": 0,
+    "P": 0,
+    "Q": 0,
+    "X": 0,
+    "B": 0,
+    "V": 0,
+    "K": 0
+  },
+  "proposal": null,
+  "to_build": [],
+  "candidate": null,
+  "live": null,
+  "thread": null,
+  "current": null
+}

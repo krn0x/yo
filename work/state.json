@@ -4,26 +4,25 @@
     "P": 7,
     "Q": 6,
     "X": 0,
-    "B": 8,
-    "V": 7,
+    "B": 9,
+    "V": 8,
     "K": 0
   },
   "proposal": null,
-  "to_build": [
-    "P-007"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "V-007",
+  "live": "V-008",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "e54edf66b3b678de59c395517aad0c16cb268f0c",
+    "head": "006e939b750ca0d4132cdd4bf89e55213e65a24d",
     "dirty": {
-      "work/INDEX.md": "e5770bc324193ade942df85ec77d2fadcb5ed2b6",
-      "work/log.tsv": "1c966275f745aa8e5170775f215a3cd2f6e625c8",
-      "work/state.json": "7dd7b2cee8b4e5b3bd9de88dd4e2326b4e526dc1",
-      "work/talk-to-me/T-007/T-007.md": "92f22739250f18fc59ab4c307a0b894893336f36"
+      "work/INDEX.md": "f6cdc5ee1dc6e50a409a74de65916f4172183858",
+      "work/log.tsv": "618b442ab09c5fddd9e24693eb0587ac3114b887",
+      "work/state.json": "ed760182b4ac7af46bfde8311be966325fa62400",
+      "work/build/B-009.md": "9ef017942d6a08bea0662d9b23b49454287e6751",
+      "work/ship/V-008.md": "1b3f704b3dd45754924afc59e765f7205a26f4bb"
     }
   },
   "audit": null,

@@ -1101,6 +1101,9 @@ def cmd_init(args):
         die("template/ not found: run init from the yo repo (yo/bin/yo init DIR)")
     if not proj.is_dir():
         die(f"{proj} is not a directory")
+    # An update commits what it changed, but only from a clean tree, so the human's own work is never swept in.
+    in_git = (proj / ".git").exists() or git(proj, "rev-parse", "--git-dir").returncode == 0
+    was_clean = in_git and git(proj, "status", "--porcelain").stdout.strip() == ""
     (proj / "scripts").mkdir(exist_ok=True)
     shutil.copy2(__file__, proj / "scripts" / "yo")
     (proj / "scripts" / "yo").chmod(0o755)
@@ -1160,6 +1163,15 @@ def cmd_init(args):
     if moved:
         print(f"  migrated {len(moved)} file(s) to the current names and header quoting (see `scripts/yo migrate`)")
     print("  commands: " + " ".join("/" + c for c in CMDS) + " (and /yo)")
+    if update and in_git:
+        if not was_clean:
+            print("  not committed: the git tree had uncommitted changes before this update, so nothing was committed")
+        elif git(proj, "status", "--porcelain").stdout.strip():
+            git(proj, "add", "-A")
+            c = git(proj, "commit", "-q", "-m", "update: yo init --update")
+            print("  committed: update: yo init --update" if c.returncode == 0 else f"  commit failed: {c.stderr.strip()}")
+        else:
+            print("  nothing changed, nothing to commit")
     if note:
         print("  note: " + note)
     print("  Start a new Claude Code session in that folder. Every message must now start with a command.")

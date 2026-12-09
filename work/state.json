@@ -1,7 +1,7 @@
 {
   "counters": {
     "T": 6,
-    "P": 5,
+    "P": 6,
     "Q": 6,
     "X": 0,
     "B": 6,
@@ -9,16 +9,20 @@
     "K": 0
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "P-006"
+  ],
   "candidate": null,
   "live": "V-005",
-  "thread": "T-006",
+  "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "6126cbf6b30057a6342d8624cd07a59327549b31",
+    "head": "b53efd8ab70cff6b01a0320548456219f7bb1d76",
     "dirty": {
-      "work/ship/V-005.md": "693d08e3bc4c84681f7d966509cbe9c63120b9d1"
+      "work/log.tsv": "f0d04fb2b605b92250d10270676bc0ec67375252",
+      "work/state.json": "45f5a449a24c817774bbc4b501dfdcd7fc7d6498",
+      "work/talk-to-me/T-006/T-006.md": "3e9b1d0f9ab13ead7ee637132e9b304fa99fe5d0"
     }
   },
   "audit": null,

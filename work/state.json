@@ -7,22 +7,28 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 9
+    "C": 10
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-010"
+  ],
   "candidate": null,
   "live": "C-009",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "3ee0f7f89e849b89b1905e476bea5f30563e5c23",
+    "head": "572ad2dc8bd4aa746dd49eac5eb73b9e8e4b05a0",
     "dirty": {
-      "work/INDEX.md": "7d479ab86fd7d745a046e51ce1dc9c5465317b4c",
-      "work/changes/C-009.md": "6ceb64e066286a3e9406ef27c1eb6b1c9100c45f",
-      "work/log.tsv": "bc55e016dcb02430a67b7921b1c4c4e5c854545e",
-      "work/state.json": "fd3a8caa37d67c85333f08b103164b5f240584e4"
+      ".claude/settings.json": "dfb967bd3e8c8e968c5c8321eb1296ef1dfb26ea",
+      "CLAUDE.md": "5f30a7b6fe1d2c49b36da4ff77af3114eca41c75",
+      "scripts/yo": "7d0eb4e7b28f5e4e50ac6aa4a083b3a8d0e7a9d9",
+      "work/INDEX.md": "gone",
+      "work/log.tsv": "da9e8ab5cea49c05f6ec3fd670b0835979e112f4",
+      "work/state.json": "6a5ae1ee39f2381a299e44b78c91fa5dade99f7a",
+      "work/INDEX.txt": "968a26cfd3ba2ccc853d20c605b8268769d52278",
+      "work/talk-to-me/2026-12-09-move-all-answers-inside-the/2026-12-09-move-all-answers-inside-the.md": "ff9cea9a3f2cb2b5225f310063c1880a214271cf"
     }
   },
   "audit": null,

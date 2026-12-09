@@ -7,32 +7,25 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 21
+    "C": 23
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-023"
+  ],
   "candidate": null,
   "live": "C-021",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "96aa2530a2f63993c7a5b93784b43ceac10f3b95",
+    "head": "1823c190068a8dd1f4b3f1aa603de1a378bfbd32",
     "dirty": {
-      ".claude/commands/yo-propose.md": "bccdd49df60d39ee383be0fa8d22393a05f992b5",
-      ".claude/commands/yo.md": "762662829db044c28493a9fe84d030fb2dc21e78",
-      "CLAUDE.md": "6481508f493529d5271e1c355a2269a2f0c4f255",
-      "README.md": "fcf204aba398668e618e714c677070a641b22d3a",
-      "bin/yo": "f8d26f9437f3ced63e1672ebf647e9fbea9aa307",
-      "scripts/yo": "f8d26f9437f3ced63e1672ebf647e9fbea9aa307",
-      "template/CLAUDE.template.md": "3e8871e6a94652c4823c55cd2f9f6ddbf332534d",
-      "template/commands/yo-propose.md": "bccdd49df60d39ee383be0fa8d22393a05f992b5",
-      "template/commands/yo.md": "762662829db044c28493a9fe84d030fb2dc21e78",
-      "tests/test_yo.py": "8c2cf2c1b91b493601cebc7c88246a2fe27f44d0",
-      "work/INDEX.txt": "2a28199550ac2fba5e188429721833f50e96088f",
-      "work/changes/C-021.md": "66726a357b030744036a9cececb1644bbeae0dc6",
-      "work/log.tsv": "6f38e52ae5add23d7dd867ee198ed596d523e905",
-      "work/state.json": "03ef5be2f7c44b80cfdde35fcf9ec88881d8ebd8"
+      "work/INDEX.txt": "430ab5dee42d69a67ec82abaa68a23d74f4c7177",
+      "work/log.tsv": "b355df40e353db4cf4ede54e6c408c87da459049",
+      "work/state.json": "f4da7006ffb8e316a2a7d704950943af03435b27",
+      "work/changes/C-022.md": "ed15556e387a9c649efa9e1fc2df8fed189bc51e",
+      "work/talk-to-me/how-are-we-doing/how-are-we-doing.md": "0f50e32adb802f01caa7727d10bfe9f26368a481"
     }
   },
   "audit": null,

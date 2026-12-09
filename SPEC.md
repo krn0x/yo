@@ -101,10 +101,25 @@ Rules per command:
 - **`/yo-park-it`.** Kinds are `spec` (an idea for a spec change), `try` (an experiment idea), `defect` (product does not match spec). The parking lot is never read unless the human asks. A parked item can be promoted by giving its title or name: `/yo-try dark mode`, `/yo dark mode`, `/yo-build fix: dark mode`.
 - **Running commands.** While `/yo-build`, `/yo-try` or `/yo-ship` runs, only `/yo-park-it` and `/yo-status` are accepted. When it stops to ask the human something, the human answers with `/<command> reply: <text>`, or ends it with `/<command> abort`.
 - **`/yo-status`.** The hook prints the open thread, the live proposal, the to-build queue, the candidate, the live version, whether Yo is off, and any audit warning. No model call. Always legal, also while a command runs.
+- **Status line.** The line above the input shows `yo │ <mode> │ ...`. While `/yo` runs the mode reads `talking` (never `yo` twice); while another command runs it shows that command's name and change number, and `(waiting for you)` when it has asked a question. When nothing runs it reads `idle` with what is waiting, then the live change. When Yo is off it reads `OFF`.
 - **Old names.** The commands before the rename (`/talk-to-me`, `/tell-me`, `/approved`, `/build`, `/try`, `/ship-it`, `/park`, `/clauder-exit`, `/clauder-enter`) and the retired `/yo-talk-to-me` and `/yo-tell-me` are not accepted. The hook answers each with a `✗` that names the command to use (`/yo-talk-to-me` and `/yo-tell-me` answer "use /yo").
 - **`/yo-exit`, `/yo-enter`.** The hook answers both without a model call. While off, any message goes to Claude unchanged, the hook blocks no write, and only the exit and enter lines are written to `log.tsv`. The permission rules still protect `state.json`, `.claude/` and `scripts/yo`. At exit the hook stores a hash of `SPEC.md`; at enter it reports if the spec changed while off, and that change then goes through `/yo` or is reverted. Off lives in `state.json`, so it survives `/clear` and new sessions. The status line and `/yo-status` show OFF.
 
 ## 7. State machine
+
+The whole flow at a glance. Every arrow is a command the human types; the hook checks each one before Claude sees it.
+
+```mermaid
+flowchart TB
+    H([Human message]) --> K{Hook:<br/>starts with a<br/>legal command?}
+    K -- no --> X[Blocked with a<br/>plain-language reply]
+    K -- yes --> T["/yo<br/>thread"]
+    T -- /yo-propose --> P["Proposal<br/>C-n"]
+    P -- /yo-approved --> S[("SPEC.md<br/>updated")]
+    P -- /yo-rejected --> T
+    S -- /yo-build --> C["Candidate<br/>C-n, tests pass"]
+    C -- /yo-ship --> L(["Live<br/>C-n = version"])
+```
 
 State is three queues, held in `state.json`:
 
@@ -221,3 +236,4 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-017]] Name threads, experiments and parked items by title, without the date; existing
 - [[C-019]] /yo is the only conversation command; remove /yo-talk-to-me and close
 - [[C-021]] Plain-language hook messages for blocks and denials; drop the pending footer fro
+- [[C-023]] Add a vertical mermaid flow diagram to the spec; status line says talking during

@@ -158,3 +158,14 @@
 2026-12-09T20:31:48	30908b25-47a0-4c99-8d58-24b214c75c17	yo	-	rejected	/yo yes
 2026-12-09T20:31:59	30908b25-47a0-4c99-8d58-24b214c75c17	yo-ship	-	rejected	/yo-ship yes
 2026-12-09T20:32:12	30908b25-47a0-4c99-8d58-24b214c75c17	yo-ship	C-021	accepted	/yo-ship reply: yes
+2026-12-09T20:33:04	30908b25-47a0-4c99-8d58-24b214c75c17	yo-status	-	accepted	/yo-status
+2026-12-09T20:33:13	30908b25-47a0-4c99-8d58-24b214c75c17	-	-	rejected	hello
+2026-12-09T20:33:46	30908b25-47a0-4c99-8d58-24b214c75c17	yo	how-are-we-doing	accepted	/yo how are we doing?
+2026-12-09T20:34:33	30908b25-47a0-4c99-8d58-24b214c75c17	yo-propose	how-are-we-doing	accepted	/yo-propose a change to the SPEC where you add a decent minimal mermaid diagram 
+2026-12-09T20:36:19	30908b25-47a0-4c99-8d58-24b214c75c17	yo	how-are-we-doing	accepted	/yo show me the actual mermaid chart in C-022
+2026-12-09T20:36:36	30908b25-47a0-4c99-8d58-24b214c75c17	-	-	rejected	yo i need to see it visually
+2026-12-09T20:36:39	30908b25-47a0-4c99-8d58-24b214c75c17	yo	how-are-we-doing	accepted	/yo i need to see it visually
+2026-12-09T20:37:04	30908b25-47a0-4c99-8d58-24b214c75c17	yo	how-are-we-doing	accepted	/yo i need to see it inside obsidian not in any html
+2026-12-09T20:38:16	30908b25-47a0-4c99-8d58-24b214c75c17	yo	how-are-we-doing	accepted	/yo it doesn't render because of the +s on every line i think
+2026-12-09T20:38:55	30908b25-47a0-4c99-8d58-24b214c75c17	yo	how-are-we-doing	accepted	/yo make it vertical
+2026-12-09T20:42:22	30908b25-47a0-4c99-8d58-24b214c75c17	yo-propose	how-are-we-doing	accepted	/yo-propose the above. also, the footer line above "auto mode on" shows "yo | yo

@@ -7,22 +7,25 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 25
+    "C": 26
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-026"
+  ],
   "candidate": null,
   "live": "C-025",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "e824023721d2d816e60318e50b9196ab004399ac",
+    "head": "0e453f12a3e78ee68f6eeaefb986ad65f16c182a",
     "dirty": {
-      "work/INDEX.txt": "09a903399bce5657f1b4786b75efe8d27e44f64d",
-      "work/changes/C-025.md": "d2e2af98def2e99c2efa5c2e5d40bebfe9941d92",
-      "work/log.tsv": "5b119a6a93fa9aebaa73f81555d6b515c5f24b82",
-      "work/state.json": "3275bc699506bc02972139bd231166e2b12f8626"
+      "work/INDEX.txt": "10a9a228abafbe36675d2a38782b8f8b5178aeec",
+      "work/log.tsv": "c8b916afa9e78179f74ea628634d167fb137ef36",
+      "work/state.json": "8c910f7266c4a27a73bc9ed400738a8f08806d50",
+      "work/changes/C-026.md": "6a3025ab3465aa4624fa568775215ea151bba133",
+      "work/talk-to-me/thread/thread.md": "8d615f9bcd955c4564a980a3946ebf5d521ddcfd"
     }
   },
   "audit": null,

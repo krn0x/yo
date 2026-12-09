@@ -7,22 +7,25 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 17
+    "C": 19
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-019"
+  ],
   "candidate": null,
   "live": "C-017",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "35968a32d0760aab1c728c9a70921008933b8aab",
+    "head": "f18b586b7f07b421ff89ae8e282dc43998f56c0b",
     "dirty": {
-      "work/INDEX.txt": "3bf6a72142e0c94bc9bd80c12795d2e007af54a0",
-      "work/changes/C-017.md": "40ff0c48cb7dea844262cbd07f3ba09b391672a1",
-      "work/log.tsv": "5fbff322a5d55fa6e3a9d5b05d7a6befb3403fad",
-      "work/state.json": "b07c8d2fd3014a5f2c53942096f67ae687d2e750"
+      "work/INDEX.txt": "fb924e4d9475de36b23f85ae24dfe130d86bb359",
+      "work/log.tsv": "64cb2e05a3e1df0050e17972acd2f1b4c52ed901",
+      "work/state.json": "94b2f1183ade973a8c1054b74d3e867afaa01f12",
+      "work/changes/C-018.md": "b655c4efd2bd93bf6951579d09f7ab96437e07a9",
+      "work/talk-to-me/whats-the-dif-b-w/whats-the-dif-b-w.md": "df10d1d8f584c618ca70b4176b6d6ac1144627fb"
     }
   },
   "audit": null,

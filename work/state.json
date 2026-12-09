@@ -7,24 +7,24 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 12
+    "C": 13
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-013"
+  ],
   "candidate": null,
   "live": "C-012",
-  "thread": "2026-12-09-commit-the-update-changes-3",
-  "current": {
-    "cmd": "yo-talk-to-me",
-    "id": "2026-12-09-commit-the-update-changes-3",
-    "awaiting": false
-  },
+  "thread": null,
+  "current": null,
   "off": null,
   "baseline": {
-    "head": "685b7e2c5c26d5c8d928eaf3633b019a0566885c",
+    "head": "baf968119a0ce5ff8ad49981cb3e0dc7f3d674db",
     "dirty": {
-      "scripts/yo": "571d7c3d60c16c7b30ae9654b5aa19323a61c196",
-      "work/talk-to-me/2026-12-09-commit-the-update-changes-3/2026-12-09-commit-the-update-changes-3.md": "c7cebef0a55a03b38de3005d3fcdc594350dd59c"
+      "work/INDEX.txt": "eb6d94875179e0b6b470110a8fb59b0dd370015c",
+      "work/log.tsv": "36d142e3a49dc1ba585f9f443733be7348e560f3",
+      "work/state.json": "609b76ac1ae06156205d33401ce375c5c4e35346",
+      "work/talk-to-me/2026-12-09-commit-the-update-changes-3/2026-12-09-commit-the-update-changes-3.md": "7ff3728b5de55bbad29171b83d96b2e3a9b9f248"
     }
   },
   "audit": null,

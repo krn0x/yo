@@ -95,7 +95,9 @@ class Flow(unittest.TestCase):
         # tell-me captures the answer verbatim
         self.prompt("/tell-me what is live?")
         self.hook("stop", last_assistant_message="V-001 is live.")
-        self.assertIn("V-001 is live.", (self.d / "work/tell-me/Q-001/answer.md").read_text())
+        self.assertIn("V-001 is live.", (self.d / "work/tell-me/Q-001/A-001.md").read_text())
+        self.assertEqual(self.run_cl("path", "A-001").strip(), "work/tell-me/Q-001/A-001.md")
+        self.assertIn("answers: \"[[Q-001]]\"", (self.d / "work/tell-me/Q-001/A-001.md").read_text())
         self.assertIsNone(self.state()["current"])
         # try + abort
         self.prompt("/try a new idea"); self.hook("stop")
@@ -235,6 +237,150 @@ class Flow(unittest.TestCase):
     def test_old_state_without_off_still_loads(self):
         s = self.state(); s.pop("off", None); (self.d / "work/state.json").write_text(json.dumps(s))
         self.assertIn("Pending:", self.run_cl("status"))
+
+    # ---- B-006: file names, header quoting, migration
+
+    def test_headers_quote_links_and_colons(self):
+        self.prompt("/talk-to-me topic: with a colon")
+        self.run_cl("new", "P", "--from", "T-001", "--title", "Combined: a, b")
+        raw = (self.d / "work/proposals/P-001.md").read_text()
+        self.assertIn('from: "[[T-001]]"', raw); self.assertIn('title: "Combined: a, b"', raw)
+        self.assertIn('title: "topic: with a colon"', (self.d / "work/talk-to-me/T-001/T-001.md").read_text())
+        self.assertEqual(self.run_cl("check").strip(), "ok")  # quoted links still resolve
+        self.assertIn("[[T-001]]", self.run_cl("links", "P-001"))
+
+    def test_migrate_old_layout_and_idempotent(self):
+        w = self.d / "work"
+        (w / "tell-me/Q-001").mkdir(); (w / "try/X-001").mkdir(); (w / "talk-to-me/T-001/code").mkdir(parents=True)
+        (w / "tell-me/Q-001/Q-001.md").write_text("---\nid: Q-001\ntype: question\nstatus: closed\ndate: 2026-01-01\n---\n# Q\n")
+        (w / "tell-me/Q-001/answer.md").write_text("---\nid: Q-001\ntype: answer\nanswers: [[Q-001]]\n---\n# Answer\n\nyes\n")
+        (w / "try/X-001/X-001.md").write_text("---\nid: X-001\ntype: experiment\nstatus: concluded\ndate: 2026-01-01\nfrom: [[K-009]]\n---\n# X\n")
+        (w / "try/X-001/result.md").write_text("learned\n"); (w / "talk-to-me/T-001/code/SPEC.md").write_text("draft\n")
+        (w / "park/K-009.md").write_text("---\nid: K-009\ntype: parked\nstatus: open\ndate: 2026-01-01\n---\nx\n")
+        out = self.run_cl("migrate")
+        self.assertIn("answer.md -> A-001.md", out); self.assertIn("X-001-result.md", out); self.assertIn("T-001-SPEC.md", out)
+        self.assertTrue((w / "tell-me/Q-001/A-001.md").exists()); self.assertFalse((w / "tell-me/Q-001/answer.md").exists())
+        self.assertIn("yes", (w / "tell-me/Q-001/A-001.md").read_text())
+        self.assertIn('from: "[[K-009]]"', (w / "try/X-001/X-001.md").read_text())
+        self.assertTrue((w / "try/X-001/X-001-result.md").exists() and (w / "talk-to-me/T-001/code/T-001-SPEC.md").exists())
+        self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+
+    def test_template_files_have_distinct_names(self):
+        names = [f.name for f in (REPO / "template").rglob("*.md")]
+        self.assertEqual(len(names), len(set(names)))
+        for taken in ("SPEC.md", "RUNBOOK.md", "CLAUDE.md", "README.md"):
+            self.assertNotIn(taken, names)
+        self.assertTrue((self.d / "SPEC.md").exists() and (self.d / "RUNBOOK.md").exists())  # init still installs them
+
+    # ---- B-006: post-turn audit
+
+    def test_audit_flags_writes_outside_the_allowlist(self):
+        (self.d / "NOTES.txt").write_text("dirty before the turn\n")
+        self.prompt("/talk-to-me an idea")
+        (self.d / "SPEC.md").write_text((self.d / "SPEC.md").read_text() + "\nsneaky\n")   # as if by Bash
+        (self.d / "src").mkdir(); (self.d / "src/a.py").write_text("x=1\n")
+        with open(self.d / "work/talk-to-me/T-001/T-001.md", "a") as f: f.write("allowed note\n")
+        self.hook("stop")
+        self.assertEqual(self.state()["audit"]["files"], ["SPEC.md", "src/a.py"])
+        v = [l.split("\t") for l in (self.d / "work/log.tsv").read_text().splitlines() if "\tviolation\t" in l]
+        self.assertEqual([x[-1] for x in v], ["SPEC.md", "src/a.py"])
+        self.assertIn("\u26a0 2 file(s) outside the allowlist", self.run_cl("status"))
+        self.assertIn("\u26a0 2 file(s)", self.prompt("/clauder-enter")["reason"])
+        # a clean turn clears the warning; earlier dirt is not flagged again
+        self.prompt("/tell-me anything"); self.hook("stop", last_assistant_message="ok")
+        self.assertIsNone(self.state()["audit"]); self.assertNotIn("\u26a0", self.run_cl("status"))
+
+    def test_audit_catches_a_commit_and_allows_product_in_build(self):
+        sh = lambda *a: subprocess.run(a, cwd=self.d, check=True, capture_output=True)
+        self.prompt("/talk-to-me change"); (self.d / "SPEC.md").write_text("changed and committed\n")
+        sh("git", "add", "SPEC.md"); sh("git", "commit", "-qm", "sneaky")
+        self.hook("stop")
+        self.assertEqual(self.state()["audit"]["files"], ["SPEC.md"])
+        self.prompt("/build fix: a defect"); self.run_cl("branch", "B-001")
+        (self.d / "src").mkdir(); (self.d / "src/ok.py").write_text("ok\n"); sh("git", "add", "-A"); sh("git", "commit", "-qm", "build")
+        self.hook("stop")
+        self.assertIsNone(self.state()["audit"])   # product files and commits are fine in a build
+        (self.d / "SPEC.md").write_text("build edits the spec\n"); self.hook("stop")
+        self.assertEqual(self.state()["audit"]["files"], ["SPEC.md"])
+
+    def test_audit_is_silent_when_off(self):
+        self.prompt("/clauder-exit"); (self.d / "SPEC.md").write_text("x\n"); self.hook("stop")
+        self.assertNotIn("violation", (self.d / "work/log.tsv").read_text())
+
+    # ---- B-006: ship script commits its state; rollback, in a real git repo
+
+    def test_ship_script_commits_state_and_rolls_back(self):
+        git = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
+        def release(n, fname):
+            self.prompt(f"/build fix: change {n}"); self.run_cl("branch", f"B-00{n}")
+            (self.d / fname).write_text(f"{n}\n"); git("add", "-A"); git("commit", "-qm", f"build {n}")
+            self.run_cl("build-done", f"B-00{n}", "pass"); git("add", "-A"); git("commit", "-qm", "record")
+            self.assertIn("V-00" + str(n), self.prompt(f"/ship-it V-00{n}")["hookSpecificOutput"]["additionalContext"])
+            git("add", "-A"); git("commit", "-qm", "open")
+            subprocess.run(["bash", "scripts/ship.sh", f"V-00{n}"], cwd=self.d, check=True, capture_output=True)
+            self.assertEqual(git("status", "--porcelain"), "")                       # the tree is clean
+            self.assertEqual(git("log", "-1", "--format=%s"), f"work: V-00{n} live")  # state committed by the script
+            self.assertEqual(len(git("rev-list", "--parents", "-1", f"V-00{n}").split()), 3)  # tag on the merge commit
+        release(1, "one.txt"); release(2, "two.txt")
+        self.assertEqual(self.state()["live"], "V-002")
+        self.assertIn("V-003", self.prompt("/ship-it rollback")["hookSpecificOutput"]["additionalContext"])
+        git("add", "-A"); git("commit", "-qm", "open rollback")
+        subprocess.run(["bash", "scripts/ship.sh", "rollback", "V-003"], cwd=self.d, check=True, capture_output=True)
+        self.assertEqual(git("status", "--porcelain"), "")
+        self.assertEqual(git("log", "-1", "--format=%s"), "work: V-003 live (rolls back V-002)")
+        self.assertFalse((self.d / "two.txt").exists()); self.assertTrue((self.d / "one.txt").exists())
+        self.assertEqual(self.state()["live"], "V-003")
+        self.assertIn("rolled back", (self.d / "work/ship/V-002.md").read_text())
+
+    # ---- B-006: live-check findings
+
+    def test_background_agent_result_is_not_rejected_and_replaces_the_interim_answer(self):
+        self.prompt("/tell-me what does it print?")
+        self.hook("stop", last_assistant_message="The agent is still reading; I have no result yet.")
+        a = self.d / "work/tell-me/Q-001/A-001.md"
+        self.assertIn("no result yet", a.read_text())
+        note = "<task-notification>\n<task-id>abc</task-id>\n<status>completed</status>\n</task-notification>"
+        self.assertIsNone(self.prompt(note))                       # passes through, not rejected
+        self.assertEqual(self.state()["current"]["cmd"], "tell-me")  # the same turn is reopened
+        self.hook("stop", last_assistant_message="It prints hello.")
+        self.assertIn("It prints hello.", a.read_text()); self.assertNotIn("no result yet", a.read_text())
+        self.assertIsNone(self.state()["current"])
+        self.assertNotIn("\trejected\t", (self.d / "work/log.tsv").read_text())
+        # after a human message the old turn is no longer reopened, and free text is still rejected
+        self.prompt("/talk-to-me x"); self.hook("stop")
+        self.assertIsNone(self.prompt(note)); self.assertEqual(self.state()["current"]["cmd"], "talk-to-me")
+        self.hook("stop"); self.assertTrue(self.blocked(self.prompt("hello")))
+        self.assertIsNone(self.state()["last_turn"])
+
+    def test_try_brief_has_a_skeleton_with_the_default_budget(self):
+        self.prompt("/try a tiny idea")
+        brief = (self.d / "work/try/X-001/X-001.md").read_text()
+        for h in ("## Question", "## Budget", "## Kill criterion", "30 minutes, one worktree"):
+            self.assertIn(h, brief)
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+
+    def test_notification_does_not_disturb_a_running_command(self):
+        self.prompt("/try an idea")
+        self.assertIsNone(self.prompt("<task-notification>x</task-notification>"))
+        self.assertEqual(self.state()["current"]["cmd"], "try")
+
+    def test_statusline_command_works_from_a_subfolder_without_the_env_var(self):
+        cmd = json.loads((self.d / ".claude/settings.json").read_text())["statusLine"]["command"]
+        sub = self.d / "src" / "deep"; sub.mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        for extra in ({}, {"CLAUDE_PROJECT_DIR": str(self.d)}):
+            r = subprocess.run(["bash", "-c", cmd], cwd=sub, env={**env, **extra}, capture_output=True, text=True,
+                               input=json.dumps({"workspace": {"current_dir": str(sub)}}))
+            self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("clauder \u2502 idle", r.stdout)
+        outside = Path(tempfile.mkdtemp())   # not a clauder project: prints nothing, no error
+        r = subprocess.run(["bash", "-c", cmd], cwd=outside, env=env, capture_output=True, text=True, input="{}")
+        self.assertEqual((r.stdout, r.stderr), ("", ""))
+        old = json.loads((self.d / ".claude/settings.json").read_text())
+        old["statusLine"]["command"] = 'python3 "${CLAUDE_PROJECT_DIR:-.}/scripts/clauder" statusline'
+        (self.d / ".claude/settings.json").write_text(json.dumps(old))
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)
+        self.assertEqual(json.loads((self.d / ".claude/settings.json").read_text())["statusLine"]["command"], cmd)  # old one refreshed
 
     def test_init_idempotent_and_merges(self):
         s = json.loads((self.d / ".claude/settings.json").read_text())

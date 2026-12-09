@@ -8,5 +8,5 @@ argument-hint: <P-n | fix: defect or K-n>
 2. For `fix:` cite the `SPEC.md` clause the product violates in `work/build/<B>.md`. No clause means a spec gap: stop and say "use /talk-to-me".
 3. If `SPEC.md` is ambiguous, stop and ask; the answer goes through `/talk-to-me` then `/approved`. The human can answer `/build reply: ...` only for non-spec matters.
 4. Build and test unattended. The next version is `SPEC.md` now versus `SPEC.md` at the last release tag.
-5. Write `work/build/<B>.md`: what was built, tests, result, links to `[[P-n]]`. Never edit `SPEC.md`.
+5. Write `work/build/<B>.md`: what was built, tests, result, links to the real IDs (for example `[[P-004]]`, never a placeholder). Never edit `SPEC.md`.
 6. Finish: `scripts/clauder build-done <B> pass` (tests green) or `fail`. Never ship.

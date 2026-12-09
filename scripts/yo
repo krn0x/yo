@@ -5,6 +5,7 @@ One stdlib-only file. In the yo repo it is the installer (`yo init DIR`).
 Copied into a project as scripts/yo it is the ID assigner, state keeper, hook
 handler, index generator and link checker. Humans can run every subcommand.
 """
+import textwrap
 import datetime
 import difflib
 import hashlib
@@ -547,6 +548,19 @@ def retired_versions(root):
 
 # ---------------------------------------------------------------- hooks
 
+MARK = ["╷ ╷╭─╮", "╰─┤╰─╯", "╰─╯   "]   # a small lowercase "yo"
+
+
+def banner(text, width=64):
+    """The yo mark on the left, a vertical line, the message on the right."""
+    lines = []
+    for para in text.split("\n"):
+        lines += textwrap.wrap(para, width, break_on_hyphens=False) or [""]
+    rows = max(len(lines), len(MARK))
+    return "\n".join(f"{(MARK[i] if i < len(MARK) else ''):<{len(MARK[0])}} │ {lines[i] if i < len(lines) else ''}".rstrip()
+                     for i in range(rows))
+
+
 def warn_line(st):
     """One line, only when something needs the human's eye: Yo is off, or the audit found stray files."""
     if st.get("off"):
@@ -562,7 +576,7 @@ def block(st, msg, ok=False):
     w = warn_line(st)
     if "OFF" in msg:
         w = ""   # the message itself already says so
-    return {"decision": "block", "reason": f"{'✓' if ok else '✗'} {msg}" + (f"\n{w}" if w else "")}
+    return {"decision": "block", "reason": banner(f"{'✓' if ok else '✗'} {msg}" + (f"\n{w}" if w else ""))}
 
 
 CMD_LIST = ("/yo to talk, /yo-propose to draft a change, /yo-status to see where things stand "
@@ -952,7 +966,7 @@ def on_pretool(root, data):
     def deny(why):
         w = warn_line(st)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                       "permissionDecisionReason": f"✗ {why}" + (f"\n{w}" if w else "")}}
+                                       "permissionDecisionReason": banner(f"✗ {why}" + (f"\n{w}" if w else ""))}}
     if protected(rel):
         extra = " It changes only when you type /yo-approved." if rel == "SPEC.md" else ""
         return deny(f"I held back a write to {rel}: the hook manages that file.{extra}")
@@ -998,7 +1012,8 @@ def cmd_statusline():
     live = f"live {st['live'] or '-'}"
     if cur:
         num = f" {cur['id']}" if ID_RE.fullmatch(cur["id"]) else ""
-        print(f"yo │ {cur['cmd']}{num}{' (waiting for you)' if cur.get('awaiting') else ''} │ {live}")
+        mode = "talking" if cur["cmd"] == "yo" else f"{cur['cmd']}{num}"   # never "yo │ yo"
+        print(f"yo │ {mode}{' (waiting for you)' if cur.get('awaiting') else ''} │ {live}")
         return
     queued = [c for c in st["to_build"]]
     if st["proposal"]:

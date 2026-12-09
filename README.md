@@ -8,7 +8,7 @@ A command-driven workflow for Claude Code plus a wikilinked work log of everythi
 cd your-project && yo init     # installs commands, hooks, scripts, work/ wiki
 claude                       # start a session; every message must begin with a command
 ```
-`yo init --update` refreshes managed files. Nothing runs in projects without `work/state.json`.
+`yo init --update` refreshes managed files and, in a git repository whose tree was clean, commits them as `update: yo init --update` (with uncommitted work present it commits nothing and says so). Nothing runs in projects without `work/state.json`.
 
 ## Commands
 `/yo-talk-to-me` (or `/yo`) discuss the spec, no proposals · `/yo-propose [notes]` Claude drafts one proposal from the thread · `/yo-rejected [reason]` reject the live proposal, thread stays open (hook, no model) · `/yo-approved` apply the live proposal to SPEC.md (hook, no model) · `/yo-build` (the approved change, or `fix: defect`) · `/yo-try` · `/yo-ship` (the candidate; `rollback` reverts) · `/yo-park-it kind: text` (hook, no model) · `/yo-status` the state (hook, no model). A thread closes by itself when a change is approved or a build, try or ship starts (`/yo-talk-to-me close` still works but is never needed). Ask a question with `/yo` too: there is no separate command for it (`/yo-tell-me` is retired; its old question-and-answer pairs are merged into one `work/qna/QNA-n.md` each by `yo init --update`). No command takes a number.

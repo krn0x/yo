@@ -359,6 +359,29 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-build fix: something"); out = line()
         self.assertIn("yo-build C-001", out); self.assertIn("thread -", out)   # a change number is short, so it stays
 
+    def test_update_commits_what_it_changed_only_from_a_clean_tree(self):
+        git = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
+        update = lambda: subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True, text=True).stdout
+        managed = self.d / ".claude/commands/yo-ship.md"
+        # clean tree, a managed file is out of date: the update fixes it and commits it, and only it
+        managed.write_text("stale\n"); git("add", "-A"); git("commit", "-qm", "stale")
+        n = int(git("rev-list", "--count", "HEAD"))
+        out = update()
+        self.assertIn("committed: update: yo init --update", out)
+        self.assertEqual(int(git("rev-list", "--count", "HEAD")), n + 1); self.assertEqual(git("status", "--porcelain"), "")
+        self.assertEqual(git("log", "-1", "--format=%s"), "update: yo init --update")
+        self.assertEqual(git("show", "--name-only", "--format=", "HEAD"), ".claude/commands/yo-ship.md")
+        # nothing changed: no empty commit
+        self.assertIn("nothing changed", update()); self.assertEqual(int(git("rev-list", "--count", "HEAD")), n + 1)
+        # a dirty tree: nothing is committed and the human's file is left alone
+        managed.write_text("stale again\n"); git("add", "-A"); git("commit", "-qm", "stale again")
+        mine = self.d / "mine.txt"; mine.write_text("my own work\n")
+        n = int(git("rev-list", "--count", "HEAD"))
+        out = update()
+        self.assertIn("not committed", out); self.assertEqual(int(git("rev-list", "--count", "HEAD")), n)
+        self.assertEqual(mine.read_text(), "my own work\n")
+        self.assertIn("?? mine.txt", git("status", "--porcelain")); self.assertIn(".claude/commands/yo-ship.md", git("status", "--porcelain"))
+
     def test_template_files_have_distinct_names(self):
         names = [f.name for f in (REPO / "template").rglob("*.md")]
         self.assertEqual(len(names), len(set(names)))

@@ -74,20 +74,20 @@ A change is the one thing that is numbered. It carries one number, `C-n`, from t
 
 Every command is addressed to Claude. Built-in commands (`/clear`, `/help`, `/model`) pass through unchanged. The `yo-` prefix keeps these names from clashing with Claude Code's own commands, which has a `/ship` of its own.
 
-| Command | Precondition | Claude does | Claude writes | Ends in |
-|---|---|---|---|---|
-| `/yo-talk-to-me` | None | Discusses; reads freely; may prototype in scratch | The thread folder | Open until an approval or `/yo-talk-to-me close` ends it |
-| `/yo-propose [notes]` | An open thread | Drafts one proposal from the thread | `C-n.md`, the thread folder | Live proposal; the thread stays open |
-| `/yo-rejected [reason]` | A live proposal | Nothing: the hook rejects it and stores the reason | The change's status | Proposal slot empty; the thread stays open |
-| `/yo-tell-me` | None | Answers one question; may run code with no side effects | The question folder | Closed; if a spec change is implied, says "use /yo-talk-to-me" and stops |
-| `/yo-approved` | A live proposal | Nothing: the hook applies exactly that diff to `SPEC.md` and commits | Nothing (the hook writes `SPEC.md` and the change's status) | Delta added to the to-build queue; asks whether to `/yo-build` |
-| `/yo-build [fix: …]` | An approved change, or a named defect | Restates what it will build, then builds and tests unattended | Product on branch `build/C-n`, build record in `C-n.md` | Candidate pending |
-| `/yo-try <idea or parked item>` | None | States question, budget, kill criterion; works in its own worktree; stops at the budget | The experiment folder | Result reported; human continues with `/yo-talk-to-me` or closes |
-| `/yo-ship [rollback]` | A tested candidate | States what ships (spec delta since last release); runs ship scripts; merges; tags | Ship record in `C-n.md`, tags, deploy outputs | Candidate cleared; version live |
-| `/yo-park-it <kind>: …` | None | Appends the text verbatim | The parked item's file | Nothing |
-| `/yo-status` | None | Nothing: the hook prints the state | Nothing | State shown; always legal |
-| `/yo-exit` | No command running | Nothing: the hook turns Yo off | `state.json`, `log.tsv` | Off, until `/yo-enter` |
-| `/yo-enter` | Yo is off | Nothing: the hook turns Yo on and reports any `SPEC.md` change made while off | `state.json`, `log.tsv` | On |
+| Command                         | Precondition                          | Claude does                                                                             | Claude writes                                               | Ends in                                                                  |
+| ------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `/yo-talk-to-me`                | None                                  | Discusses; reads freely; may prototype in scratch                                       | The thread folder                                           | Open until an approval or `/yo-talk-to-me close` ends it                 |
+| `/yo-propose [notes]`           | An open thread                        | Drafts one proposal from the thread                                                     | `C-n.md`, the thread folder                                 | Live proposal; the thread stays open                                     |
+| `/yo-rejected [reason]`         | A live proposal                       | Nothing: the hook rejects it and stores the reason                                      | The change's status                                         | Proposal slot empty; the thread stays open                               |
+| `/yo-tell-me`                   | None                                  | Answers one question; may run code with no side effects                                 | The question folder                                         | Closed; if a spec change is implied, says "use /yo-talk-to-me" and stops |
+| `/yo-approved`                  | A live proposal                       | Nothing: the hook applies exactly that diff to `SPEC.md` and commits                    | Nothing (the hook writes `SPEC.md` and the change's status) | Delta added to the to-build queue; asks whether to `/yo-build`           |
+| `/yo-build [fix: …]`            | An approved change, or a named defect | Restates what it will build, then builds and tests unattended                           | Product on branch `build/C-n`, build record in `C-n.md`     | Candidate pending                                                        |
+| `/yo-try <idea or parked item>` | None                                  | States question, budget, kill criterion; works in its own worktree; stops at the budget | The experiment folder                                       | Result reported; human continues with `/yo-talk-to-me` or closes         |
+| `/yo-ship [rollback]`           | A tested candidate                    | States what ships (spec delta since last release); runs ship scripts; merges; tags      | Ship record in `C-n.md`, tags, deploy outputs               | Candidate cleared; version live                                          |
+| `/yo-park-it <kind>: …`         | None                                  | Appends the text verbatim                                                               | The parked item's file                                      | Nothing                                                                  |
+| `/yo-status`                    | None                                  | Nothing: the hook prints the state                                                      | Nothing                                                     | State shown; always legal                                                |
+| `/yo-exit`                      | No command running                    | Nothing: the hook turns Yo off                                                          | `state.json`, `log.tsv`                                     | Off, until `/yo-enter`                                                   |
+| `/yo-enter`                     | Yo is off                             | Nothing: the hook turns Yo on and reports any `SPEC.md` change made while off           | `state.json`, `log.tsv`                                     | On                                                                       |
 
 Rules per command:
 

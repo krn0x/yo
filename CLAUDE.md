@@ -6,8 +6,7 @@
 - Numbers (`C-n`, one per change) and names (the title) come from scripts and hooks. Never invent one. Create proposals only with `scripts/yo new C`, and only under `/yo-propose`. In chat say "the proposal" or "the candidate", not an ID; the human types no numbers.
 - Keep every file small, one purpose, and link to origin and related items with `[[name]]`. Run `scripts/yo check` after writing.
 - Chat replies are a pointer plus one line. Detail goes in the file.
-- End every reply with the output of `scripts/yo status`.
-- If the footer shows `⚠ n file(s) outside the allowlist`, files changed that this command may not write (for example through Bash). Say so and name them; do not hide it.
+- If a hook message or `/yo-status` shows `⚠ n file(s) outside the allowlist`, files changed that this command may not write (for example through Bash). Say so and name them; do not hide it.
 - Claude never starts a build, experiment or release on its own.
 - If `scripts/yo status` says OFF, the human used `/yo-exit`: these rules are suspended until `/yo-enter`. `SPEC.md` still changes only through proposals; do not edit it while off.
 <!-- yo:end -->

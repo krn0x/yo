@@ -10,4 +10,4 @@ The hook opened or continued a thread; its name and file are in the `[yo]` conte
 - Keep the thread note small, linking `[[name]]`s you mention.
 - Never write a proposal here: the human says `/yo-propose` when it is time. Never edit `SPEC.md`, `src/` or `tests/`. Never build.
 - If nothing changes, say so. The thread closes by itself when a change is approved or a build, try or ship starts; the human need not close it.
-- Reply: the file pointer plus one line. Then `scripts/yo status`.
+- Reply: the file pointer plus one line.

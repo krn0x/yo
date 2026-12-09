@@ -27,3 +27,5 @@
 2026-12-09T15:57:17	fd109410-a436-4956-a006-fd8f99cefa23	build	B-003	accepted	/build
 2026-12-09T16:00:16	fd109410-a436-4956-a006-fd8f99cefa23	ship-it	-	rejected	/ship-it
 2026-12-09T16:00:35	fd109410-a436-4956-a006-fd8f99cefa23	ship-it	V-002	accepted	/ship-it V-002
+2026-12-09T16:13:20	fd109410-a436-4956-a006-fd8f99cefa23	tell-me	Q-004	accepted	/tell-me are you even updating SPEC.md? We made so many changes I thought.
+2026-12-09T16:15:34	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-003	accepted	/talk-to-me You need to link all approvals in the SPEC.md via wikilinks. I don't

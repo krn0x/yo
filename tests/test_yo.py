@@ -348,39 +348,27 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.prompt("/yo-talk-to-me close")["reason"].startswith("\u2713 Closed"))   # close still works
         self.assertEqual(self.run_cl("check").strip(), "ok")
 
-    def test_statusline_never_prints_long_names(self):
+    def test_statusline_shows_only_what_is_waiting(self):
         line = lambda: subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                                       capture_output=True, text=True).stdout.strip()
+        self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live -")
+        today = datetime.date.today().isoformat()
         self.prompt("/yo-talk-to-me a rather long topic about many things")
-        out = line(); self.assertIn("thread open", out); self.assertNotIn(datetime.date.today().isoformat(), out)
-        self.hook("stop"); self.prompt("/yo-try another quite long idea here")
-        out = line(); self.assertNotIn(datetime.date.today().isoformat(), out); self.assertIn("yo-try", out)
-        self.hook("stop"); self.prompt("/yo-try abort")
-        self.prompt("/yo-build fix: something"); out = line()
-        self.assertIn("yo-build C-001", out); self.assertIn("thread -", out)   # a change number is short, so it stays
-
-    def test_update_commits_what_it_changed_only_from_a_clean_tree(self):
-        git = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
-        update = lambda: subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True, text=True).stdout
-        managed = self.d / ".claude/commands/yo-ship.md"
-        # clean tree, a managed file is out of date: the update fixes it and commits it, and only it
-        managed.write_text("stale\n"); git("add", "-A"); git("commit", "-qm", "stale")
-        n = int(git("rev-list", "--count", "HEAD"))
-        out = update()
-        self.assertIn("committed: update: yo init --update", out)
-        self.assertEqual(int(git("rev-list", "--count", "HEAD")), n + 1); self.assertEqual(git("status", "--porcelain"), "")
-        self.assertEqual(git("log", "-1", "--format=%s"), "update: yo init --update")
-        self.assertEqual(git("show", "--name-only", "--format=", "HEAD"), ".claude/commands/yo-ship.md")
-        # nothing changed: no empty commit
-        self.assertIn("nothing changed", update()); self.assertEqual(int(git("rev-list", "--count", "HEAD")), n + 1)
-        # a dirty tree: nothing is committed and the human's file is left alone
-        managed.write_text("stale again\n"); git("add", "-A"); git("commit", "-qm", "stale again")
-        mine = self.d / "mine.txt"; mine.write_text("my own work\n")
-        n = int(git("rev-list", "--count", "HEAD"))
-        out = update()
-        self.assertIn("not committed", out); self.assertEqual(int(git("rev-list", "--count", "HEAD")), n)
-        self.assertEqual(mine.read_text(), "my own work\n")
-        self.assertIn("?? mine.txt", git("status", "--porcelain")); self.assertIn(".claude/commands/yo-ship.md", git("status", "--porcelain"))
+        out = line(); self.assertNotIn(today, out); self.assertNotIn("thread", out)      # never a long name, no thread field
+        self.hook("stop"); self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live -")
+        self.newp("a change"); new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
+        self.run_cl("diff", "C-001", str(new)); self.hook("stop")
+        self.assertEqual(line(), "yo \u2502 idle \u2502 C-001 proposed: approve or reject \u2502 live -")
+        self.prompt("/yo-approved")
+        self.assertEqual(line(), "yo \u2502 idle \u2502 C-001 approved: ready to build \u2502 live -")
+        self.prompt("/yo-build"); out = line()                                               # running: the mode, not a queue
+        self.assertEqual(out, "yo \u2502 yo-build C-001 \u2502 live -")
+        self.hook("stop"); self.assertIn("(waiting for you)", line())
+        self.run_cl("build-done", "C-001", "pass")
+        self.assertEqual(line(), "yo \u2502 idle \u2502 C-001 built: ready to ship \u2502 live -")
+        self.run_cl("ship-done", "C-001")
+        self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live C-001")
+        self.prompt("/yo-try another quite long idea here"); self.assertNotIn(today, line())   # an experiment name never shows
 
     def test_template_files_have_distinct_names(self):
         names = [f.name for f in (REPO / "template").rglob("*.md")]

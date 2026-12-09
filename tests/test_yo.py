@@ -1,5 +1,5 @@
 """End-to-end: install into a temp git project and drive the hooks like Claude Code does."""
-import datetime, json, os, re, subprocess, sys, tempfile, unittest
+import datetime, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -75,6 +75,21 @@ class Flow(unittest.TestCase):
         self.assertTrue(all(l.startswith("       \u2502") or "\u2502" in l for l in raw))
         d = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / "SPEC.md")})
         self.assertTrue(d["hookSpecificOutput"]["raw"].startswith(MARK[0]))
+
+    def test_self_update_pulls_the_checkout_and_says_what_to_do_next(self):
+        home = Path(tempfile.mkdtemp()) / "yohome"
+        (home / "bin").mkdir(parents=True); (home / "template").mkdir()
+        shutil.copy(self.cl, home / "bin/yo")
+        def sh(*a, cwd=home): return subprocess.run(a, cwd=cwd, capture_output=True, text=True)
+        sh("git", "init", "-q"); sh("git", "-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+        r = sh(sys.executable, str(home / "bin/yo"), "self-update", cwd=self.d)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("no git remote", r.stderr)      # nothing to pull from
+        up = home.parent / "upstream"; sh("git", "clone", "-q", "--bare", str(home), str(up), cwd=home.parent)
+        sh("git", "remote", "add", "origin", str(up)); sh("git", "fetch", "-q", "origin"); sh("git", "branch", "-q", "-u", "origin/" + sh("git", "branch", "--show-current").stdout.strip())
+        r = sh(sys.executable, str(home / "bin/yo"), "self-update", cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("yo init --update", r.stdout)
+        r = sh(sys.executable, str(self.cl), "self-update", cwd=self.d)                     # a project's copy has no template/
+        self.assertNotEqual(r.returncode, 0); self.assertIn("not a Yo checkout", r.stderr)
 
     def test_full_loop(self):
         # free text and unknown commands are rejected; builtins pass

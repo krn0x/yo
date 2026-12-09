@@ -60,7 +60,7 @@ ID_RE = re.compile(r"\b([CTPQXBVKA])-(\d{3,})\b")
 NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
 NAME_FIND = re.compile(r"\b\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*\b")
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
-ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.md", "work/config.json",
+ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md", "work/config.json",
                ".claude/", "scripts/yo")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
@@ -407,7 +407,10 @@ def make_index(root):
             frm = " ".join(L(s) for s in sorted(back.get(i, ())))
             lines.append(f"| {L(i)} | {m.get('status', '?')} | {m.get('date', '')} | {m.get('title', '')} | {frm} |")
         lines.append("")
-    (root / "work" / "INDEX.md").write_text("\n".join(lines))
+    (root / "work" / "INDEX.txt").write_text("\n".join(lines))
+    old = root / "work" / "INDEX.md"   # the index was Markdown, which made it a node linked to everything in Obsidian
+    if old.exists():
+        old.unlink()
 
 
 def check(root):
@@ -902,7 +905,7 @@ def cmd_allows(c, i, rel):
 
 # ---- post-turn audit: finds writes the tool hook cannot see, such as Bash
 
-EXEMPT = ("work/state.json", "work/log.tsv", "work/INDEX.md")  # written by the hooks themselves
+EXEMPT = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md")  # written by the hooks themselves
 
 
 def snapshot(root):
@@ -1049,7 +1052,7 @@ def migrate(root):
 HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "pretool"),
          ("Stop", None, "stop")]
-DENY = ["Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.md)", "Edit(/work/config.json)",
+DENY = ["Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)", "Edit(/work/INDEX.md)", "Edit(/work/config.json)",
         "Edit(/.claude/**)", "Edit(/scripts/yo)"]
 OLD_DENY = ["Edit(/scripts/clauder)"]
 # Finds scripts/yo from CLAUDE_PROJECT_DIR or the current directory upwards, so it works from any subfolder.
@@ -1188,7 +1191,7 @@ def main(argv):
         print(footer(st))
     elif c == "index":
         make_index(root)
-        print("work/INDEX.md regenerated")
+        print("work/INDEX.txt regenerated")
     elif c == "migrate":
         print("\n".join(migrate(root)) or "nothing to migrate")
     elif c == "check":

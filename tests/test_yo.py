@@ -123,7 +123,7 @@ class Flow(unittest.TestCase):
         self.assertIsNone(self.state()["current"])
         # wiki integrity and index: one number for the change, names for everything else
         self.assertEqual(self.run_cl("check").strip(), "ok")
-        idx = (self.d / "work/INDEX.md").read_text()
+        idx = (self.d / "work/INDEX.txt").read_text()
         for i in ("[[C-001]]", "[[C-002]]", f"[[{T}]]", f"[[{q}]]", f"[[{k}]]"):
             self.assertIn(i, idx)
         for old in ("[[P-", "[[B-", "[[V-"):
@@ -207,7 +207,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(spec.count("[[C-001]]"), 1); self.assertEqual(spec.count("[[C-002]]"), 1)
         self.assertLess(spec.index("[[C-001]]"), spec.index("[[C-002]]"))
         self.assertEqual(self.run_cl("check").strip(), "ok")
-        self.assertIn("[[SPEC]]", (self.d / "work/INDEX.md").read_text())
+        self.assertIn("[[SPEC]]", (self.d / "work/INDEX.txt").read_text())
 
     def test_diff_creates_approvals_section_and_rejects_empty_change(self):
         (self.d / "SPEC.md").write_text("# Spec\n\ntext\n")
@@ -298,7 +298,7 @@ class Flow(unittest.TestCase):
         s = self.state(); s["counters"] = {"T": 3, "P": 7, "Q": 0, "X": 0, "B": 9, "V": 7, "K": 0}; s["live"] = "V-007"
         (w / "state.json").write_text(json.dumps(s))
         self.assertEqual(self.run_cl("check").strip(), "ok")          # old records still resolve
-        self.run_cl("index"); self.assertIn("[[V-007]]", (w / "INDEX.md").read_text())
+        self.run_cl("index"); self.assertIn("[[V-007]]", (w / "INDEX.txt").read_text())
         self.prompt("/yo-talk-to-me next idea"); self.newp("first numbered change")
         self.assertEqual(self.state()["proposal"], "C-008")           # continues after V-007, never repeats a tag
         self.hook("stop"); new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
@@ -306,6 +306,15 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-build"); self.run_cl("build-done", "C-008", "pass"); self.run_cl("ship-done", "C-008")
         self.assertIn("status: retired", (w / "ship/V-007.md").read_text())   # the old live version is retired
         self.assertEqual(self.state()["live"], "C-008"); self.assertEqual(self.run_cl("get", "rollback-target").strip(), "V-007")
+
+    def test_index_is_plain_text_and_the_old_markdown_index_is_removed(self):
+        old = self.d / "work/INDEX.md"; old.write_text("old index\n")
+        self.run_cl("index")
+        self.assertFalse(old.exists()); self.assertTrue((self.d / "work/INDEX.txt").exists())
+        self.assertEqual([p for p in (self.d / "work").rglob("INDEX.md")], [])
+        self.assertTrue(self.deny("work/INDEX.txt"))              # hook-managed, like state.json
+        self.prompt("/yo-talk-to-me x"); self.hook("stop")
+        self.assertIsNone(self.state()["audit"])                  # writing the index is never a violation
 
     def test_template_files_have_distinct_names(self):
         names = [f.name for f in (REPO / "template").rglob("*.md")]

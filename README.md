@@ -21,7 +21,7 @@ While `/yo-build`, `/yo-try` or `/yo-ship` runs, only `/yo-park-it` and `/yo-sta
 
 ## The wiki
 `SPEC.md` ends with an Approvals list: one `[[C-n]]` line per approved proposal, added to each proposal's diff by `scripts/yo diff`, so the spec has edges to its decisions in the graph.
-`work/INDEX.md` lists every item with status and backlinks. A change has one number, `[[C-012]]`, from proposal to release (that number is also its tag); threads, questions, experiments and parked items are named by date and title, such as `[[2026-12-09-pricing]]`. Records from before this scheme (`P-`, `B-`, `V-`, `T-`...) stay as history. Wikilinks work in Obsidian. `scripts/yo show|links|check`.
+`work/INDEX.txt` lists every item with status and backlinks. It is plain text on purpose: a Markdown index would link to every item and swamp Obsidian's graph. A change has one number, `[[C-012]]`, from proposal to release (that number is also its tag); threads, questions, experiments and parked items are named by date and title, such as `[[2026-12-09-pricing]]`. Records from before this scheme (`P-`, `B-`, `V-`, `T-`...) stay as history. Wikilinks work in Obsidian. `scripts/yo show|links|check`.
 
 ## What is enforced
 Hooks: reject non-commands and illegal moves, assign numbers and names, record text verbatim, capture answers (saved as `<question>-answer.md`), block writes outside the command's allowlist. Bash writes are not path-gated, so a post-turn audit compares each turn's changed files with the allowlist, logs `violation` lines in `work/log.tsv` and shows `⚠ n file(s)` in the footer. It detects and does not revert.

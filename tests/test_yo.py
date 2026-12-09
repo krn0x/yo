@@ -348,6 +348,17 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.prompt("/yo-talk-to-me close")["reason"].startswith("\u2713 Closed"))   # close still works
         self.assertEqual(self.run_cl("check").strip(), "ok")
 
+    def test_statusline_never_prints_long_names(self):
+        line = lambda: subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
+                                      capture_output=True, text=True).stdout.strip()
+        self.prompt("/yo-talk-to-me a rather long topic about many things")
+        out = line(); self.assertIn("thread open", out); self.assertNotIn(datetime.date.today().isoformat(), out)
+        self.hook("stop"); self.prompt("/yo-try another quite long idea here")
+        out = line(); self.assertNotIn(datetime.date.today().isoformat(), out); self.assertIn("yo-try", out)
+        self.hook("stop"); self.prompt("/yo-try abort")
+        self.prompt("/yo-build fix: something"); out = line()
+        self.assertIn("yo-build C-001", out); self.assertIn("thread -", out)   # a change number is short, so it stays
+
     def test_template_files_have_distinct_names(self):
         names = [f.name for f in (REPO / "template").rglob("*.md")]
         self.assertEqual(len(names), len(set(names)))

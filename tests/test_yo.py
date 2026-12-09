@@ -43,6 +43,17 @@ class Flow(unittest.TestCase):
         o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / path)})
         return bool(o and o["hookSpecificOutput"]["permissionDecision"] == "deny")
 
+    def test_write_denials_are_plain_and_say_what_is_allowed(self):
+        def why(path):
+            o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / path)})
+            return o["hookSpecificOutput"]["permissionDecisionReason"]
+        r = why("SPEC.md")                                         # no command active
+        self.assertTrue(r.startswith("\u2717 I held back a write to SPEC.md")); self.assertIn("/yo", r)
+        self.prompt("/yo x"); t = self.state()["thread"]
+        r = why("SPEC.md")
+        self.assertIn("only work/talk-to-me/%s/ may change" % t, r); self.assertIn("/yo-approved", r)
+        self.assertIn("hook manages", why("work/state.json")); self.assertNotIn("Pending:", r)
+
     def test_full_loop(self):
         # free text and unknown commands are rejected; builtins pass
         self.assertTrue(self.blocked(self.prompt("hello")))
@@ -52,9 +63,9 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.blocked(self.prompt("/yo-approved")))
         self.assertTrue(self.blocked(self.prompt("/yo-build")))
         self.assertTrue(self.blocked(self.prompt("/yo-ship")))
-        o = self.prompt("/ship"); self.assertTrue(self.blocked(o)); self.assertIn("use /yo-ship", o["reason"])
-        o = self.prompt("/yo-propose"); self.assertTrue(self.blocked(o)); self.assertIn("No open thread", o["reason"])
-        o = self.prompt("/yo-rejected"); self.assertTrue(self.blocked(o)); self.assertIn("No live proposal", o["reason"])
+        o = self.prompt("/ship"); self.assertTrue(self.blocked(o)); self.assertIn("Type /yo-ship", o["reason"])
+        o = self.prompt("/yo-propose"); self.assertTrue(self.blocked(o)); self.assertIn("no thread is open", o["reason"])
+        o = self.prompt("/yo-rejected"); self.assertTrue(self.blocked(o)); self.assertIn("no live proposal", o["reason"])
         # park: hook alone, named by date and title
         k = self.nm("dark mode")
         o = self.prompt("/yo-park-it spec: dark mode"); self.assertTrue(self.blocked(o)); self.assertIn(k, o["reason"])
@@ -110,7 +121,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.state()["live"], "C-002"); self.assertIsNone(self.state()["candidate"])
         self.assertEqual(self.run_cl("get", "live").strip(), "C-002")
         # /yo-tell-me is retired: the hook says where to ask instead, and opens nothing
-        o = self.prompt("/yo-tell-me what is live?"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn("use /yo", o["reason"])
+        o = self.prompt("/yo-tell-me what is live?"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn("Type /yo", o["reason"])
         self.assertIsNone(self.state()["current"]); self.assertNotIn("yo-tell-me", self.run_cl("status"))
         # try + abort
         self.prompt("/yo-try a new idea"); self.hook("stop")
@@ -130,10 +141,10 @@ class Flow(unittest.TestCase):
         for text in ("hello", "/whatever", "/yo-approved", "/yo-build", "/yo-ship", "/yo-park-it junk", "/yo-talk-to-me close"):
             r = self.prompt(text)["reason"]
             self.assertTrue(r.startswith("\u2717 "), (text, r))
-            self.assertIn("Pending:", r.splitlines()[-1])
+            self.assertNotIn("Pending:", r)
         self.assertTrue(self.prompt("/yo-park-it spec: x")["reason"].startswith("\u2713 "))
         self.prompt("/yo a topic"); self.hook("stop")
-        o = self.prompt("/yo-talk-to-me close"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn("retired: use /yo", o["reason"])
+        o = self.prompt("/yo-talk-to-me close"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn("is retired. Type /yo", o["reason"])
 
     def test_approve_reply_is_marked_done(self):
         self.prompt("/yo change")
@@ -141,7 +152,7 @@ class Flow(unittest.TestCase):
         new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(new)); self.hook("stop")
         self.assertTrue(self.prompt("/yo-approved")["reason"].startswith("\u2713 Approved C-001"))
-        self.assertTrue(self.prompt("/yo-approved")["reason"].startswith("\u2717 No live proposal"))
+        self.assertTrue(self.prompt("/yo-approved")["reason"].startswith("\u2717 Nothing to approve"))
         self.prompt("/yo-build"); self.hook("stop")
         self.assertTrue(self.prompt("/yo-build abort")["reason"].startswith("\u2713 Aborted C-001"))
         self.assertEqual(self.state()["to_build"], ["C-001"])   # still queued, can be retried
@@ -481,7 +492,7 @@ class Flow(unittest.TestCase):
         v = [l.split("\t") for l in (self.d / "work/log.tsv").read_text().splitlines() if "\tviolation\t" in l]
         self.assertEqual([x[-1] for x in v], ["SPEC.md", "src/a.py"])
         self.assertIn("\u26a0 2 file(s) outside the allowlist", self.run_cl("status"))
-        self.assertIn("\u26a0 2 file(s)", self.prompt("/yo-enter")["reason"])
+        self.assertIn("\u26a0 2 files", self.prompt("/yo-enter")["reason"])
         # a clean turn clears the warning; earlier dirt is not flagged again
         self.prompt("/yo anything"); self.hook("stop")
         self.assertIsNone(self.state()["audit"]); self.assertNotIn("\u26a0", self.run_cl("status"))
@@ -601,7 +612,7 @@ class Flow(unittest.TestCase):
         for old, new in (("talk-to-me", "yo"), ("yo-talk-to-me", "yo"), ("tell-me", "yo"), ("yo-tell-me", "yo"), ("approved", "yo-approved"),
                          ("build", "yo-build"), ("try", "yo-try"), ("ship-it", "yo-ship"), ("park", "yo-park-it"),
                          ("clauder-exit", "yo-exit"), ("clauder-enter", "yo-enter")):
-            o = self.prompt(f"/{old} x"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn(f"use /{new}", o["reason"])
+            o = self.prompt(f"/{old} x"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn(f"Type /{new}", o["reason"])
         self.assertEqual(len([p for p in (self.d / "work/talk-to-me").iterdir() if p.name != ".gitkeep"]), 1)  # nothing was opened by an old name
 
     def test_talk_is_discussion_only_and_propose_needs_a_thread(self):

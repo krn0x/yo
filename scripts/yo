@@ -547,9 +547,26 @@ def retired_versions(root):
 
 # ---------------------------------------------------------------- hooks
 
+def warn_line(st):
+    """One line, only when something needs the human's eye: Yo is off, or the audit found stray files."""
+    if st.get("off"):
+        return "⚠ Yo is OFF: nothing is enforced. /yo-enter turns it back on."
+    if st.get("audit"):
+        n = len(st["audit"]["files"])
+        return f"⚠ {n} file{'s' if n != 1 else ''} changed outside what the last command may write. See /yo-status."
+    return ""
+
+
 def block(st, msg, ok=False):
-    """A reply the hook gives without a model call: starts with a done or rejected mark."""
-    return {"decision": "block", "reason": f"{'✓' if ok else '✗'} {msg}\n{footer(st)}"}
+    """A reply the hook gives without a model call: a done or refused mark, then plain sentences."""
+    w = warn_line(st)
+    if "OFF" in msg:
+        w = ""   # the message itself already says so
+    return {"decision": "block", "reason": f"{'✓' if ok else '✗'} {msg}" + (f"\n{w}" if w else "")}
+
+
+CMD_LIST = ("/yo to talk, /yo-propose to draft a change, /yo-status to see where things stand "
+            "(also /yo-approved, /yo-rejected, /yo-build, /yo-try, /yo-ship, /yo-park-it)")
 
 
 def context(msg):
@@ -592,9 +609,9 @@ def on_prompt(root, data):
                     "or revert it (git checkout SPEC.md).") if changed else ""
             return block(st, f"Yo is ON.{warn}", ok=True)
         if esc == "yo-exit":
-            return block(st, "Yo is already off. /yo-enter to return.")
+            return block(st, "Yo is already off. Type /yo-enter to turn it back on.")
         if name == "clauder-enter":
-            return block(st, "/clauder-enter was renamed: use /yo-enter.")
+            return block(st, "/clauder-enter has a new name. Type /yo-enter instead.")
         return None
     if prompt.startswith("<task-notification>"):
         # Not a human message: Claude Code reports a finished background task (a sub-agent). Let it through.
@@ -610,29 +627,29 @@ def on_prompt(root, data):
         st["last_turn"] = None
         save(root, st)
     if esc == "yo-enter":
-        return block(st, "Yo is already on.")
+        return block(st, "Yo is already on. Nothing to do.")
     if esc == "yo-exit":
         cur = st["current"]
         if cur:
             log(root, sid, esc, None, "rejected", prompt)
-            return block(st, f"/{cur['cmd']} {cur['id']} is still going. Finish it or `/{cur['cmd']} abort` first.")
+            return block(st, f"I didn't turn Yo off: /{cur['cmd']} {cur['id']} is still running. Let it finish, or type `/{cur['cmd']} abort` to stop it.")
         st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
         save(root, st)
         log(root, sid, esc, None, "off", prompt)
-        return block(st, "Yo is OFF. Messages go to Claude unchanged and nothing is enforced. /yo-enter to return.", ok=True)
+        return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo-enter to turn it back on.", ok=True)
     if not m:
         log(root, sid, "-", None, "rejected", prompt)
-        return block(st, "Every message must start with one command: " + " ".join("/" + c for c in CMDS) + " (or /yo)")
+        return block(st, "I didn't run that: a message has to start with a command. Begin with " + CMD_LIST + ".")
     args = m.group(2).strip()
     if name not in CMDS:
         if name in OLD:
             log(root, sid, name, None, "rejected", prompt)
             why = "is retired" if name in RETIRED else "was renamed"
-            return block(st, f"/{name} {why}: use /{OLD[name]}" + (" (ask the question there)." if name == "yo-tell-me" else "."))
+            return block(st, f"/{name} {why}. Type /{OLD[name]} instead" + (" and ask your question there." if name == "yo-tell-me" else "."))
         if name in BUILTIN or name in config(root).get("passthrough", []):
             return None
         log(root, sid, name, None, "rejected", prompt)
-        return block(st, f"/{name} is not a Yo command. Use: " + " ".join("/" + c for c in CMDS) + " (or /yo)")
+        return block(st, f"/{name} isn't a Yo command, so I didn't run it. Try " + CMD_LIST + ".")
     cur = st["current"]
 
     def reject(msg):
@@ -662,20 +679,21 @@ def on_prompt(root, data):
             save(root, st)
             log(root, sid, name, i, "accepted", prompt)
             return context(f"[yo] Human reply under /{name} {i}; continue it. "
-                           f"Reply recorded in {p.relative_to(root)}. End with `scripts/yo status`.")
+                           f"Reply recorded in {p.relative_to(root)}. Do not print a status line.")
         if cur.get("awaiting"):
-            return reject(f"{cur['cmd']} {cur['id']} is waiting for you: `/{cur['cmd']} reply: ...` or "
-                          f"`/{cur['cmd']} abort`. Only /yo-park-it and /yo-status otherwise.")
-        return reject(f"/{cur['cmd']} {cur['id']} is running. Only /yo-park-it and /yo-status are accepted.")
+            return reject(f"/{cur['cmd']} {cur['id']} is waiting for your answer. Type `/{cur['cmd']} reply: <your answer>` "
+                          f"or `/{cur['cmd']} abort`. Only /yo-park-it and /yo-status work meanwhile.")
+        return reject(f"/{name} didn't run: /{cur['cmd']} {cur['id']} is still working. "
+                      f"/yo-park-it and /yo-status work meanwhile; `/{cur['cmd']} abort` stops it.")
 
     if name == "yo-park-it":
         mm = re.match(r"(spec|try|defect)\s*:\s*(.+)", args, re.S)
         if not mm:
-            return reject("Use: /yo-park-it spec|try|defect: <text>")
+            return reject("Nothing parked: say what kind it is. Type /yo-park-it spec: <text>, /yo-park-it try: <text> or /yo-park-it defect: <text>.")
         k = mk(root, st, "K", mm.group(2), {"kind": mm.group(1)}, f"## Text\n{quote(mm.group(2))}\n")
         save(root, st)
         log(root, sid, name, k, "accepted", prompt)
-        return block(st, f"Parked {k} ({mm.group(1)}). No model call made.", ok=True)
+        return block(st, f"Parked {k} ({mm.group(1)}). Nothing else ran.", ok=True)
 
     if name == "yo":
         t = st["thread"]
@@ -697,12 +715,12 @@ def on_prompt(root, data):
         return context(f"[yo] {note} File: work/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only: write no proposal (the human uses /yo-propose for that). "
                        f"May write: work/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
-                       f"End the reply with `scripts/yo status`.")
+                       f"Do not end with a status line.")
 
     if name == "yo-propose":
         t = st["thread"]
         if not t:
-            return reject("No open thread. Start one with /yo.")
+            return reject("Nothing to propose from: no thread is open. Start one with /yo and say what you want.")
         if args:
             with open(item_path(root, t), "a") as f:
                 f.write(f"\n## Human (notes for the proposal)\n{quote(args)}\n")
@@ -715,12 +733,12 @@ def on_prompt(root, data):
                        f"`scripts/yo new C --from {t} --title \"<intent, one line>\"` and `scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
                        f"(a new one withdraws it). May write: work/talk-to-me/{t}/, work/changes/. Never edit SPEC.md. "
-                       f"End the reply with `scripts/yo status`.")
+                       f"Do not end with a status line.")
 
     if name == "yo-rejected":
         prop = st["proposal"]
         if not prop:
-            return reject("No live proposal to reject.")
+            return reject("Nothing to reject: there is no live proposal. /yo-propose makes one.")
         reason = args.strip()
         p = item_path(root, prop)
         meta, body = read_fm(p)
@@ -730,20 +748,20 @@ def on_prompt(root, data):
         save(root, st)
         log(root, sid, name, prop, "proposal rejected", prompt)
         t = st["thread"]
-        return block(st, f"Rejected {prop}. " + (f"Thread {t} stays open: revise it with /yo, then /yo-propose again."
-                                                 if t else "No thread is open."), ok=True)
+        return block(st, f"Rejected {prop}. " + ("The thread is still open: revise it with /yo, then /yo-propose again."
+                                                 if t else "No thread is open; /yo starts one."), ok=True)
 
     if name == "yo-approved":
         prop = st["proposal"]
         if not prop:
-            return reject("No live proposal. Use /yo-propose to make one.")
+            return reject("Nothing to approve: there is no live proposal. /yo-propose makes one.")
         if args:
-            return reject("/yo-approved takes no argument: it applies the one live proposal.")
+            return reject("/yo-approved takes no extra text: it applies the one live proposal. Type just /yo-approved.")
         ok, info = do_approve(root, st, prop)
         log(root, sid, name, prop, "approved" if ok else "failed", prompt)
         if not ok:
             return reject(info)
-        return block(st, f"Approved {prop}. {info}\nTo build it: /yo-build. No model call made.", ok=True)
+        return block(st, f"Approved {prop}. {info}\nNext: /yo-build when you want it built.", ok=True)
 
     if name == "yo-build":
         fix = re.match(r"fix\s*:\s*(.+)", args, re.S)
@@ -758,9 +776,9 @@ def on_prompt(root, data):
                     f"{b}.md; if none exists it is a spec gap: stop and say /yo)")
         else:
             if args:
-                return reject("/yo-build takes no number. Use /yo-build, or /yo-build fix: <defect>.")
+                return reject("/yo-build takes no number. Type /yo-build, or /yo-build fix: <defect>.")
             if not st["to_build"]:
-                return reject("Nothing to build: no approved change. Use /yo-build fix: <defect> or /yo-approved first.")
+                return reject("Nothing to build: no change has been approved. Type /yo-approved first, or /yo-build fix: <defect>.")
             b = st["to_build"][0]
             what = f"the approved change {L(b)} (its diff against SPEC.md is in the file)"
         set_meta(root, b, branch=f"build/{b}")
@@ -780,7 +798,7 @@ def on_prompt(root, data):
 
     if name == "yo-try":
         if not args:
-            return reject("Use: /yo-try <idea or parked item>")
+            return reject("Nothing to try: say what. Type /yo-try <idea or parked item>.")
         budget = config(root).get("try_budget", "30 minutes, one worktree")
         x = mk(root, st, "X", args, {}, f"## Question\n\n## Budget\n{budget}\n\n## Kill criterion\n\n## Human\n{quote(args)}\n")
         links = refs_to_links(root, x, find_refs(root, args), name)
@@ -800,14 +818,14 @@ def on_prompt(root, data):
         if args.strip() == "rollback":
             r = retired_versions(root)
             if not st["live"] or not r:
-                return reject("Nothing to roll back to.")
+                return reject("Nothing to roll back to: there is no earlier version.")
             tgt, v = r[-1], st["live"]
             extra = f"Rollback: live {v} goes back to {tgt}. Run `scripts/ship.sh rollback`."
         else:
             if args:
-                return reject("/yo-ship takes no number: it ships the one candidate. `/yo-ship rollback` reverts.")
+                return reject("/yo-ship takes no number: it ships the one candidate. Type /yo-ship, or /yo-ship rollback to go back.")
             if not st["candidate"] or status_of(root, st["candidate"]) != "built":
-                return reject("No tested candidate. Use /yo-build first.")
+                return reject("Nothing to ship: no build has passed its tests. Type /yo-build first.")
             v = st["candidate"]
             extra = "Run `scripts/ship.sh` after stating what ships: the spec delta since the last release tag."
         rec = item_path(root, v)
@@ -843,6 +861,15 @@ def on_stop(root, data):
 
 def protected(rel):
     return any(rel == a or (a.endswith("/") and rel.startswith(a)) for a in ALWAYS_DENY)
+
+
+def allowed_text(c, i):
+    """What a command may write, in words, for a write denial."""
+    return {"yo": f"only work/talk-to-me/{i}/ may change",
+            "yo-propose": f"only work/talk-to-me/{i}/ and work/changes/ may change",
+            "yo-try": f"only work/try/{i}/ may change",
+            "yo-build": f"only the product files and work/changes/{i}.md may change",
+            "yo-ship": f"only release files and work/changes/{i}.md may change"}.get(c, "nothing may be written")
 
 
 def cmd_allows(c, i, rel):
@@ -923,14 +950,19 @@ def on_pretool(root, data):
         return None  # outside the project
 
     def deny(why):
+        w = warn_line(st)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                       "permissionDecisionReason": f"yo: {why}"}}
+                                       "permissionDecisionReason": f"✗ {why}" + (f"\n{w}" if w else "")}}
     if protected(rel):
-        return deny(f"{rel} is hook-managed or protected.")
+        extra = " It changes only when you type /yo-approved." if rel == "SPEC.md" else ""
+        return deny(f"I held back a write to {rel}: the hook manages that file.{extra}")
     cur = st["current"]
     if not cur:
-        return deny(f"no Yo command is active, so writes to {rel} are not allowed. Start with a command.")
-    return None if cmd_allows(cur["cmd"], cur["id"], rel) else deny(f"/{cur['cmd']} {cur['id']} may not write {rel}.")
+        return deny(f"I held back a write to {rel}: no command is active. Start with /yo to talk or /yo-build to build, then ask again.")
+    if cmd_allows(cur["cmd"], cur["id"], rel):
+        return None
+    fix = " SPEC.md changes only when you type /yo-approved." if rel == "SPEC.md" else ""
+    return deny(f"I held back a write to {rel}. While you're in /{cur['cmd']}, {allowed_text(cur['cmd'], cur['id'])}.{fix}")
 
 
 def cmd_hook(ev):

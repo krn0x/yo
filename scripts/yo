@@ -960,12 +960,23 @@ def cmd_statusline():
         print("yo │ OFF │ /yo-enter to return")
         return
     cur = st["current"]
-    # Short on purpose: a thread, experiment or other named item is a long date-and-title name, so it is shown
-    # as `open` or left out; only change numbers (C-n) are printed. `/yo-status` has the full names.
-    num = f" {cur['id']}" if cur and ID_RE.fullmatch(cur["id"]) else ""
-    mode = f"{cur['cmd']}{num}{' (waiting)' if cur.get('awaiting') else ''}" if cur else "idle"
-    print(f"yo │ {mode} │ thread {'open' if st['thread'] else '-'} │ proposal {st['proposal'] or '-'} │ "
-          f"build {len(st['to_build'])} │ candidate {st['candidate'] or '-'} │ live {st['live'] or '-'}")
+    # Only what asks something of the human, plus the mode and the live change. The queues and the open thread stay
+    # in the reply footer and `/yo-status`. Only change numbers (C-n) are printed, never long date-and-title names.
+    live = f"live {st['live'] or '-'}"
+    if cur:
+        num = f" {cur['id']}" if ID_RE.fullmatch(cur["id"]) else ""
+        print(f"yo │ {cur['cmd']}{num}{' (waiting for you)' if cur.get('awaiting') else ''} │ {live}")
+        return
+    queued = [c for c in st["to_build"]]
+    if st["proposal"]:
+        waiting = f"{st['proposal']} proposed: approve or reject"
+    elif st["candidate"]:
+        waiting = f"{st['candidate']} built: ready to ship"
+    elif queued:
+        waiting = (f"{queued[0]} approved" if len(queued) == 1 else f"{len(queued)} changes approved") + ": ready to build"
+    else:
+        waiting = "nothing waiting"
+    print(f"yo │ idle │ {waiting} │ {live}")
 
 
 # ---------------------------------------------------------------- migrate

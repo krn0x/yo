@@ -10,21 +10,19 @@
     "C": 13
   },
   "proposal": null,
-  "to_build": [
-    "C-013"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "C-012",
+  "live": "C-013",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "baf968119a0ce5ff8ad49981cb3e0dc7f3d674db",
+    "head": "7e2f547a0f113a3d89c292d7fca5ddbfc38962e0",
     "dirty": {
-      "work/INDEX.txt": "eb6d94875179e0b6b470110a8fb59b0dd370015c",
-      "work/log.tsv": "36d142e3a49dc1ba585f9f443733be7348e560f3",
-      "work/state.json": "609b76ac1ae06156205d33401ce375c5c4e35346",
-      "work/talk-to-me/2026-12-09-commit-the-update-changes-3/2026-12-09-commit-the-update-changes-3.md": "7ff3728b5de55bbad29171b83d96b2e3a9b9f248"
+      "work/INDEX.txt": "522384df0e5677d2c1f0c378541d503c7e76960b",
+      "work/changes/C-013.md": "caf8055417cc2d48a575a29fc3321ab47671276e",
+      "work/log.tsv": "82f2d82939ec50556fa2c121a253245db91cb21d",
+      "work/state.json": "523c0513ac7dd1224443dc7a1af01ae1dfd6c2a6"
     }
   },
   "audit": null,

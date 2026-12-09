@@ -140,6 +140,8 @@ Write allowlist per command:
 
 Hook responsibilities (mechanical, no model tokens): ID assignment, file skeletons, recording the human's text verbatim, capturing Claude's final answer verbatim into `Q-n/answer.md`, updating `state.json`, regenerating `INDEX.md`. `/park` may be handled by the hook alone with no model call.
 
+Hook-answered replies: `/park`, `/approved` and `/talk-to-me close` are answered by the hook without a model call, and the hook also answers every rejection. Each such reply starts with `✓ ` (done) or `✗ ` (rejected), then the message, then the footer line. Claude Code shows every hook-answered message under its own "blocked by hook" label, so the leading mark is how the human tells success from failure.
+
 ## 9. Reading and cost
 
 - The human reads any record locally: `work/INDEX.md`, `work/proposals/P-n.md`, etc.

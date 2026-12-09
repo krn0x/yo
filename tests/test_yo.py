@@ -367,6 +367,7 @@ class Flow(unittest.TestCase):
         today = datetime.date.today().isoformat()
         self.prompt("/yo a rather long topic about many things")
         out = line(); self.assertNotIn(today, out); self.assertNotIn("thread", out)      # never a long name, no thread field
+        self.assertEqual(out, "yo \u2502 talking \u2502 live -")                              # never "yo \u2502 yo"
         self.hook("stop"); self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live -")
         self.newp("a change"); new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(new)); self.hook("stop")

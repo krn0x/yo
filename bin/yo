@@ -998,7 +998,8 @@ def cmd_statusline():
     live = f"live {st['live'] or '-'}"
     if cur:
         num = f" {cur['id']}" if ID_RE.fullmatch(cur["id"]) else ""
-        print(f"yo │ {cur['cmd']}{num}{' (waiting for you)' if cur.get('awaiting') else ''} │ {live}")
+        mode = "talking" if cur["cmd"] == "yo" else f"{cur['cmd']}{num}"   # never "yo │ yo"
+        print(f"yo │ {mode}{' (waiting for you)' if cur.get('awaiting') else ''} │ {live}")
         return
     queued = [c for c in st["to_build"]]
     if st["proposal"]:

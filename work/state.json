@@ -5,7 +5,7 @@
     "Q": 3,
     "X": 0,
     "B": 3,
-    "V": 1,
+    "V": 2,
     "K": 0
   },
   "proposal": null,
@@ -13,5 +13,9 @@
   "candidate": "B-003",
   "live": "V-001",
   "thread": "T-003",
-  "current": null
+  "current": {
+    "cmd": "ship-it",
+    "id": "V-002",
+    "awaiting": false
+  }
 }

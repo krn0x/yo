@@ -4,7 +4,7 @@
     "P": 3,
     "Q": 4,
     "X": 0,
-    "B": 3,
+    "B": 4,
     "V": 2,
     "K": 0
   },
@@ -15,5 +15,9 @@
   "candidate": null,
   "live": "V-002",
   "thread": null,
-  "current": null
+  "current": {
+    "cmd": "build",
+    "id": "B-004",
+    "awaiting": false
+  }
 }

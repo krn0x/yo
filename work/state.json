@@ -2,10 +2,10 @@
   "counters": {
     "T": 2,
     "P": 1,
-    "Q": 1,
+    "Q": 3,
     "X": 0,
     "B": 2,
-    "V": 0,
+    "V": 1,
     "K": 0
   },
   "proposal": null,
@@ -13,5 +13,9 @@
   "candidate": "B-002",
   "live": null,
   "thread": "T-002",
-  "current": null
+  "current": {
+    "cmd": "ship-it",
+    "id": "V-001",
+    "awaiting": false
+  }
 }

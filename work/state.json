@@ -7,48 +7,24 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 10
+    "C": 11
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-011"
+  ],
   "candidate": null,
   "live": "C-010",
-  "thread": "2026-12-09-commit-the-update-changes",
-  "current": {
-    "cmd": "yo-talk-to-me",
-    "id": "2026-12-09-commit-the-update-changes",
-    "awaiting": false
-  },
+  "thread": null,
+  "current": null,
   "off": null,
   "baseline": {
-    "head": "8d8a7a6a0fbdae2364cdc78d2bc359e0657c3121",
+    "head": "4f2fa0921100f2075b0d8ed655652fe929166944",
     "dirty": {
-      ".claude/agents/yo-teller.md": "gone",
-      ".claude/commands/yo-tell-me.md": "gone",
-      "CLAUDE.md": "c6af863d42cd4a00aa634a3f0ede5621036fda30",
-      "scripts/yo": "5f3054293ccc46b02d6de4a0efbfaf7f83c80a12",
-      "work/INDEX.txt": "5b67a29a7b85b875c3b0f595327813c833722ffc",
-      "work/talk-to-me/T-004/T-004.md": "c0e2ad0e94e96ff0bc92e6f35994a6f88f5277a1",
-      "work/tell-me/.gitkeep": "gone",
-      "work/tell-me/Q-001/A-001.md": "gone",
-      "work/tell-me/Q-001/Q-001.md": "gone",
-      "work/tell-me/Q-002/A-002.md": "gone",
-      "work/tell-me/Q-002/Q-002.md": "gone",
-      "work/tell-me/Q-003/A-003.md": "gone",
-      "work/tell-me/Q-003/Q-003.md": "gone",
-      "work/tell-me/Q-004/A-004.md": "gone",
-      "work/tell-me/Q-004/Q-004.md": "gone",
-      "work/tell-me/Q-005/A-005.md": "gone",
-      "work/tell-me/Q-005/Q-005.md": "gone",
-      "work/tell-me/Q-006/A-006.md": "gone",
-      "work/tell-me/Q-006/Q-006.md": "gone",
-      "work/qna/QNA-001.md": "254fcd33906e7f35550e996b6bf156728a0a9c44",
-      "work/qna/QNA-002.md": "3576a67a87949a8c06bfbba3db09470799e34c8e",
-      "work/qna/QNA-003.md": "794a6281405b047b0066e05ac8d7e6ce69510acf",
-      "work/qna/QNA-004.md": "34727a680e881692dd5567b2704d2dcf854f282e",
-      "work/qna/QNA-005.md": "1c1e25037960d6ea6983ef51e3f48992abcdf1ed",
-      "work/qna/QNA-006.md": "d347b4874d20e028d43470213e540f612738a4a8",
-      "work/talk-to-me/2026-12-09-commit-the-update-changes/2026-12-09-commit-the-update-changes.md": "277919722ff0c596428a26c0d8eeedbaa3db63b1"
+      "work/INDEX.txt": "76a62fd463c31f110f9bc5b4a7f07ccb338af519",
+      "work/log.tsv": "9877ac8ab58684ac89e1e75529957d61cb879c75",
+      "work/state.json": "1fb7867e0e13648eca14a1d00c89d155d53a0859",
+      "work/talk-to-me/2026-12-09-commit-the-update-changes/2026-12-09-commit-the-update-changes.md": "faf0320eed58a0a8f90bcf6824fcf9d9c62e7fb4"
     }
   },
   "audit": null,

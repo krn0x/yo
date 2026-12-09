@@ -19,20 +19,21 @@ from pathlib import Path
 
 # One number per change (C-n); threads, questions, experiments and parked items are named by date and title.
 # P, B and V (and numbered T, Q, X, K) are read as history from projects that used them.
-KINDS = {"C": "change", "T": "thread", "Q": "question", "X": "experiment", "K": "parked",
-         "P": "proposal", "B": "build", "V": "version"}
-DIR_KIND = {"changes": "C", "talk-to-me": "T", "tell-me": "Q", "try": "X", "park": "K",
+KINDS = {"C": "change", "T": "thread", "X": "experiment", "K": "parked", "QNA": "qna",
+         "Q": "question", "P": "proposal", "B": "build", "V": "version"}
+DIR_KIND = {"changes": "C", "talk-to-me": "T", "qna": "QNA", "tell-me": "Q", "try": "X", "park": "K",
             "proposals": "P", "build": "B", "ship": "V"}
 DIRS = {**{k: d for d, k in DIR_KIND.items()}, "A": "tell-me"}
-NEW_DIRS = ["changes", "talk-to-me", "tell-me", "try", "park"]
-INITIAL = {"C": "proposed", "T": "open", "Q": "open", "X": "running", "K": "open"}
-SECTIONS = {"C": "Changes", "T": "Threads", "Q": "Questions", "X": "Experiments", "K": "Parked",
+NEW_DIRS = ["changes", "talk-to-me", "try", "park"]
+INITIAL = {"C": "proposed", "T": "open", "X": "running", "K": "open"}
+SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked",
+            "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
             "P": "Proposals (before C-n)", "B": "Builds (before C-n)", "V": "Versions (before C-n)"}
-CMDS = ["yo-talk-to-me", "yo-propose", "yo-rejected", "yo-tell-me", "yo-approved", "yo-build", "yo-try", "yo-ship",
+CMDS = ["yo-talk-to-me", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-ship",
         "yo-park-it", "yo-status", "yo-exit", "yo-enter"]
 ALIAS = {"yo": "yo-talk-to-me"}
 # The commands before the rename. Not accepted; the hook names the new one.
-OLD = {"talk-to-me": "yo-talk-to-me", "tell-me": "yo-tell-me", "approved": "yo-approved", "build": "yo-build",
+OLD = {"talk-to-me": "yo-talk-to-me", "tell-me": "yo-talk-to-me", "yo-tell-me": "yo-talk-to-me", "approved": "yo-approved", "build": "yo-build",
        "try": "yo-try", "ship-it": "yo-ship", "ship": "yo-ship", "park": "yo-park-it",
        "clauder-exit": "yo-exit", "clauder-enter": "yo-enter"}
 # Old managed files and the description line that proves a file is ours, so a user's own command is never deleted.
@@ -47,6 +48,8 @@ OLD_FILES = {
     "commands/park.md": "Park an idea or defect verbatim (handled by a hook, no model call)",
     "commands/clauder-exit.md": "Turn clauder off and work as regular Claude Code (handled by a hook, no model call)",
     "commands/clauder-enter.md": "Turn clauder back on after /clauder-exit (handled by a hook, no model call)",
+    "commands/yo-tell-me.md": "Answer one question. No spec change, no build",
+    "agents/yo-teller.md": "Read-only investigator for /yo-tell-me. Finds facts in the code, SPEC.md and work/ wiki; changes nothing.",
     "agents/clauder-teller.md": "Read-only investigator for /tell-me. Finds facts in the code, SPEC.md and work/ wiki; changes nothing.",
 }
 BUILTIN = set("""clear help model compact config status cost context init memory resume exit
@@ -56,7 +59,7 @@ output-style pr-comments privacy-settings upgrade bashes""".split())
 # A diff block ends only at a fence in column 0: diff lines start with space, +, -, @ or \\,
 # so a context line that is itself a code fence cannot end it early.
 DIFF_RE = re.compile(r"^```diff\n(.*?)^```[ \t]*$", re.S | re.M)
-ID_RE = re.compile(r"\b([CTPQXBVKA])-(\d{3,})\b")
+ID_RE = re.compile(r"\b(QNA|[CTPQXBVKA])-(\d{3,})\b")
 NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
 NAME_FIND = re.compile(r"\b\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*\b")
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
@@ -132,10 +135,9 @@ def find_root(start):
 def named_path(root, n):
     """The file of a thread, question, experiment or parked item named by date and title."""
     w = Path(root) / "work"
-    cands = [w / "talk-to-me" / n / f"{n}.md", w / "tell-me" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md"]
-    for suf, d in (("-answer", "tell-me"), ("-result", "try")):
-        if n.endswith(suf):
-            cands.append(w / d / n[:-len(suf)] / f"{n}.md")
+    cands = [w / "talk-to-me" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md"]
+    if n.endswith("-result"):
+        cands.append(w / "try" / n[:-len("-result")] / f"{n}.md")
     return next((c for c in cands if c.exists()), w / "_missing" / f"{n}.md")
 
 
@@ -147,7 +149,7 @@ def item_path(root, i):
     base = Path(root) / "work" / DIRS[t]
     if t == "A":  # an old answer takes the number of its question and lives in the question's folder
         return base / f"Q-{m.group(2)}" / f"{i}.md"
-    return base / i / f"{i}.md" if t in "TQX" else base / f"{i}.md"
+    return base / i / f"{i}.md" if t in ("T", "Q", "X") else base / f"{i}.md"
 
 
 def kind_of(root, i):
@@ -168,7 +170,7 @@ def new_name(root, title):
     slug = "-".join(words(title)[:5])[:40].strip("-") or "item"
     base = f"{today()}-{slug}"
     n, name = 1, base
-    while item_path(root, name).exists() or any((Path(root) / "work" / d / name).exists() for d in ("talk-to-me", "tell-me", "try")):
+    while item_path(root, name).exists() or any((Path(root) / "work" / d / name).exists() for d in ("talk-to-me", "try")):
         n += 1
         name = f"{base}-{n}"
     return name
@@ -179,12 +181,6 @@ def new_path(root, typ, i):
     if typ == "C" or typ == "K":
         return base / f"{i}.md"
     return base / i / f"{i}.md"
-
-
-def answer_path(root, q):
-    m = re.fullmatch(r"Q-(\d{3,})", q)
-    d = Path(root) / "work" / "tell-me" / q
-    return d / (f"A-{m.group(1)}.md" if m else f"{q}-answer.md")
 
 
 def read_fm(p):
@@ -267,8 +263,6 @@ def mk(root, st, typ, title, extra=None, body=""):
             "title": oneline(title) or i}
     meta.update(extra or {})
     write_fm(p, meta, f"# {i + ' ' if typ == 'C' else ''}{meta['title']}\n\n{body}")
-    if typ == "Q":
-        (p.parent / "evidence").mkdir(exist_ok=True)
     return i
 
 
@@ -296,8 +290,6 @@ def refs_to_links(root, new_id, refs, cmd):
         k = kind_of(root, r)
         if k == "K":
             meta["status"], meta["promoted to"] = "promoted", L(new_id)
-        elif k == "Q" and cmd == "yo-talk-to-me":
-            meta["status"] = f"led to {L(new_id)}"
         else:
             continue
         write_fm(p, meta, body)
@@ -328,7 +320,7 @@ def legal(st):
         if cur.get("awaiting"):
             n += [f"/{cur['cmd']} reply:", f"/{cur['cmd']} abort"]
         return n
-    n = ["/yo-talk-to-me", "/yo-tell-me", "/yo-try", "/yo-park-it", "/yo-status"]
+    n = ["/yo-talk-to-me", "/yo-try", "/yo-park-it", "/yo-status"]
     if st["thread"]:
         n.append("/yo-propose")
     if st["proposal"]:
@@ -363,7 +355,7 @@ def all_items(root):
         for p in sorted(base.iterdir()):
             nm = p.stem if p.is_file() else p.name
             m = ID_RE.fullmatch(nm)
-            if (m and m.group(1) == t) or (t in "TQXK" and NAME_RE.fullmatch(nm)):
+            if (m and m.group(1) == t) or (t in ("T", "X", "K") and NAME_RE.fullmatch(nm)):
                 if item_path(root, nm).exists():
                     out.append(nm)
     return out
@@ -613,7 +605,8 @@ def on_prompt(root, data):
     if name not in CMDS:
         if name in OLD:
             log(root, sid, name, None, "rejected", prompt)
-            return block(st, f"/{name} was renamed: use /{OLD[name]}.")
+            why = "is retired" if name == "yo-tell-me" else "was renamed"
+            return block(st, f"/{name} {why}: use /{OLD[name]}" + (" (ask the question there)." if name == "yo-tell-me" else "."))
         if name in BUILTIN or name in config(root).get("passthrough", []):
             return None
         log(root, sid, name, None, "rejected", prompt)
@@ -731,18 +724,6 @@ def on_prompt(root, data):
         return block(st, f"Rejected {prop}. " + (f"Thread {t} stays open: revise it with /yo-talk-to-me, then /yo-propose again."
                                                  if t else "No thread is open."), ok=True)
 
-    if name == "yo-tell-me":
-        if not args:
-            return reject("Use: /yo-tell-me <one question>")
-        q = mk(root, st, "Q", args, {}, f"## Question\n{quote(args)}\n")
-        st["current"] = {"cmd": name, "id": q, "awaiting": False}
-        begin_turn(root, st)
-        save(root, st)
-        log(root, sid, name, q, "accepted", prompt)
-        return context(f"[yo] Question {q} recorded in work/tell-me/{q}/{q}.md. Your final message is saved "
-                       f"verbatim as the answer ({answer_path(root, q).name}) by a hook. May write only work/tell-me/{q}/evidence/. "
-                       f"If a spec change is implied say 'use /yo-talk-to-me' and stop.")
-
     if name == "yo-approved":
         prop = st["proposal"]
         if not prop:
@@ -832,31 +813,6 @@ def on_prompt(root, data):
     return None
 
 
-def last_assistant_text(data):
-    t = data.get("last_assistant_message")
-    if t:
-        return t
-    tp = data.get("transcript_path")
-    if not tp or not Path(tp).exists():
-        return ""
-    last = ""
-    for line in Path(tp).read_text().splitlines():
-        try:
-            e = json.loads(line)
-        except Exception:
-            continue
-        msg = e.get("message") or {}
-        if e.get("type") == "assistant" or msg.get("role") == "assistant":
-            c = msg.get("content")
-            if isinstance(c, str):
-                last = c
-            elif isinstance(c, list):
-                txt = "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
-                if txt.strip():
-                    last = txt
-    return last
-
-
 def on_stop(root, data):
     st = load(root)
     if st.get("off"):
@@ -865,16 +821,7 @@ def on_stop(root, data):
     if not cur:
         return
     audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
-    if cur["cmd"] == "yo-tell-me":
-        q = cur["id"]
-        ap = answer_path(root, q)
-        a = ap.stem
-        write_fm(ap, {"id": a, "type": "answer", "date": today(), "answers": L(q)},
-                 f"# {a}\n\nAnswer to {L(q)}.\n\n{last_assistant_text(data)}\n")
-        if status_of(root, q) == "open":
-            set_meta(root, q, status="closed")
-        st["current"], st["last_turn"] = None, {"cmd": "yo-tell-me", "id": q}
-    elif cur["cmd"] in ("yo-talk-to-me", "yo-propose"):
+    if cur["cmd"] in ("yo-talk-to-me", "yo-propose"):
         st["current"] = None
         st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
     else:
@@ -892,8 +839,6 @@ def cmd_allows(c, i, rel):
         return rel.startswith(f"work/talk-to-me/{i}/")
     if c == "yo-propose":
         return rel.startswith(f"work/talk-to-me/{i}/") or rel.startswith("work/changes/")
-    if c == "yo-tell-me":
-        return rel.startswith(f"work/tell-me/{i}/")
     if c == "yo-try":
         return rel.startswith(f"work/try/{i}/")
     if c == "yo-build":
@@ -1011,6 +956,48 @@ def cmd_statusline():
 
 # ---------------------------------------------------------------- migrate
 
+def migrate_qna(root):
+    """/yo-tell-me is retired: merge each old question and its answer into one work/qna/QNA-n.md, rewrite links."""
+    root, done = Path(root), []
+    work = root / "work"
+    old = work / "tell-me"
+    qs = sorted(old.glob("Q-*")) if old.exists() else []
+    for q in qs:
+        n = q.name[2:]
+        qf, af = q / f"{q.name}.md", q / f"A-{n}.md"
+        if not qf.exists():
+            continue
+        qm, qb = read_fm(qf)
+        ab = ""
+        if af.exists():
+            ab = read_fm(af)[1]
+            ab = re.sub(r"\A\s*# A-\d+\s*\n", "", ab).strip()
+        meta = {"id": f"QNA-{n}", "type": "qna", "status": "closed", "date": qm.get("date", today()),
+                "title": qm.get("title", f"QNA-{n}")}
+        meta.update({k: v for k, v in qm.items() if k not in ("id", "type", "status", "date", "title")})
+        qb = qb.lstrip("\n")
+        qb = re.sub(r"\A# Q-\d+", f"# QNA-{n}", qb) if qb.startswith("# Q-") else f"# QNA-{n} {meta['title']}\n\n{qb}"
+        (work / "qna").mkdir(exist_ok=True)
+        write_fm(work / "qna" / f"QNA-{n}.md", meta, qb.rstrip("\n") + f"\n\n## Answer\n{ab or '(no answer was recorded)'}\n")
+        ev = q / "evidence"
+        if ev.exists() and any(ev.iterdir()):
+            shutil.move(str(ev), str(work / "qna" / f"QNA-{n}-evidence"))
+        shutil.rmtree(q)
+        done.append(f"work/tell-me/{q.name} -> work/qna/QNA-{n}.md")
+    if done:
+        pat = re.compile(r"\[\[(?:Q|A)-(\d{3,})([|#][^\]]*)?\]\]")
+        for f in list(work.rglob("*.md")) + [root / "SPEC.md"]:
+            if not f.exists() or "/tree/" in f.as_posix():
+                continue
+            t = f.read_text()
+            new = pat.sub(lambda m: f"[[QNA-{m.group(1)}{m.group(2) or ''}]]", t)
+            if new != t:
+                f.write_text(new)
+    if old.exists() and not any(p for p in old.iterdir() if p.name != ".gitkeep"):
+        shutil.rmtree(old)
+    return done
+
+
 def migrate(root):
     """Bring an existing work/ log to the current file names and header quoting. Idempotent."""
     root, done = Path(root), []
@@ -1033,8 +1020,8 @@ def migrate(root):
         if old.exists() and not new.exists():
             old.rename(new)
             done.append(f"{old.relative_to(root)} -> {new.name}")
+    done += migrate_qna(root)
     files = [item_path(root, i) for i in all_items(root)]
-    files += [f for f in (work / "tell-me").glob("Q-*/A-*.md")]
     for f in files:
         text = f.read_text()
         if not text.startswith("---\n"):

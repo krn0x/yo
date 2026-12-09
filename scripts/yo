@@ -960,8 +960,11 @@ def cmd_statusline():
         print("yo │ OFF │ /yo-enter to return")
         return
     cur = st["current"]
-    mode = f"{cur['cmd']} {cur['id']}{' (waiting)' if cur.get('awaiting') else ''}" if cur else "idle"
-    print(f"yo │ {mode} │ thread {st['thread'] or '-'} │ proposal {st['proposal'] or '-'} │ "
+    # Short on purpose: a thread, experiment or other named item is a long date-and-title name, so it is shown
+    # as `open` or left out; only change numbers (C-n) are printed. `/yo-status` has the full names.
+    num = f" {cur['id']}" if cur and ID_RE.fullmatch(cur["id"]) else ""
+    mode = f"{cur['cmd']}{num}{' (waiting)' if cur.get('awaiting') else ''}" if cur else "idle"
+    print(f"yo │ {mode} │ thread {'open' if st['thread'] else '-'} │ proposal {st['proposal'] or '-'} │ "
           f"build {len(st['to_build'])} │ candidate {st['candidate'] or '-'} │ live {st['live'] or '-'}")
 
 

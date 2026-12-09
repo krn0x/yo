@@ -13,17 +13,18 @@
   "to_build": [],
   "candidate": null,
   "live": "C-012",
-  "thread": null,
-  "current": null,
+  "thread": "2026-12-09-commit-the-update-changes-3",
+  "current": {
+    "cmd": "yo-talk-to-me",
+    "id": "2026-12-09-commit-the-update-changes-3",
+    "awaiting": false
+  },
   "off": null,
   "baseline": {
-    "head": "30fd0fed89e1afdf2b5ae37d64e88d842fbe2197",
+    "head": "685b7e2c5c26d5c8d928eaf3633b019a0566885c",
     "dirty": {
-      "work/INDEX.txt": "d9b1be7066b5c386e7123ef1c12f788918c35b89",
-      "work/log.tsv": "bd945d8b06135149ac85845592cf65be5d90a1aa",
-      "work/state.json": "a3acf7d9b835be9e6fb36a3da2205ab5d8d86ed1",
-      "work/talk-to-me/2026-12-09-commit-the-update-changes-2/2026-12-09-commit-the-update-changes-2.md": "a9c4db51a43ea7c1494fe1677d53c54b59a5109a",
-      "work/changes/C-012.md": "163d44b60c4c6d5178f9700e7922e4083ce9d21f"
+      "scripts/yo": "571d7c3d60c16c7b30ae9654b5aa19323a61c196",
+      "work/talk-to-me/2026-12-09-commit-the-update-changes-3/2026-12-09-commit-the-update-changes-3.md": "c7cebef0a55a03b38de3005d3fcdc594350dd59c"
     }
   },
   "audit": null,

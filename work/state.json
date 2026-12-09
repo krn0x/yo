@@ -1,7 +1,7 @@
 {
   "counters": {
-    "T": 4,
-    "P": 4,
+    "T": 5,
+    "P": 5,
     "Q": 6,
     "X": 0,
     "B": 5,
@@ -9,7 +9,9 @@
     "K": 0
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "P-005"
+  ],
   "candidate": null,
   "live": "V-004",
   "thread": null,

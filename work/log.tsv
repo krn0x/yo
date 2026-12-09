@@ -44,3 +44,8 @@
 2026-12-09T16:43:49	fd109410-a436-4956-a006-fd8f99cefa23	approved	P-004	approved	/approved
 2026-12-09T16:44:04	fd109410-a436-4956-a006-fd8f99cefa23	build	B-005	accepted	/build
 2026-12-09T16:47:00	fd109410-a436-4956-a006-fd8f99cefa23	ship-it	V-004	accepted	/ship-it V-004
+2026-12-09T16:48:08	fd109410-a436-4956-a006-fd8f99cefa23	clauder-exit	-	off	/clauder-exit
+2026-12-09T17:45:19	fd109410-a436-4956-a006-fd8f99cefa23	clauder-enter	-	on	/clauder-enter
+2026-12-09T17:45:55	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-005	accepted	/talk-to-me draft the combined proposal
+2026-12-09T17:53:13	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-005	accepted	/talk-to-me Answer md's should be just A-n (the same n from the Q), preferably. 
+2026-12-09T17:55:28	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-005	accepted	/talk-to-me drop 7. an approval must close the thread it came from.

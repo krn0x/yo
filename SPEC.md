@@ -102,7 +102,7 @@ Rules per command:
 - **Running commands.** While `/yo-build`, `/yo-try` or `/yo-ship` runs, only `/yo-park-it` and `/yo-status` are accepted. When it stops to ask the human something, the human answers with `/<command> reply: <text>`, or ends it with `/<command> abort`.
 - **`/yo-status`.** The hook prints the open thread, the live proposal, the to-build queue, the candidate, the live version, whether Yo is off, and any audit warning. No model call. Always legal, also while a command runs.
 - **Old names.** The commands before the rename (`/talk-to-me`, `/tell-me`, `/approved`, `/build`, `/try`, `/ship-it`, `/park`, `/clauder-exit`, `/clauder-enter`) and the retired `/yo-talk-to-me` and `/yo-tell-me` are not accepted. The hook answers each with a `✗` that names the command to use (`/yo-talk-to-me` and `/yo-tell-me` answer "use /yo").
-- **`/yo-exit`, `/yo-enter`.** The hook answers both without a model call. While off, any message goes to Claude unchanged, the hook blocks no write, and only the exit and enter lines are written to `log.tsv`. The permission rules still protect `state.json`, `.claude/` and `scripts/yo`. At exit the hook stores a hash of `SPEC.md`; at enter it reports if the spec changed while off, and that change then goes through `/yo` or is reverted. Off lives in `state.json`, so it survives `/clear` and new sessions. The status line and the reply footer show OFF.
+- **`/yo-exit`, `/yo-enter`.** The hook answers both without a model call. While off, any message goes to Claude unchanged, the hook blocks no write, and only the exit and enter lines are written to `log.tsv`. The permission rules still protect `state.json`, `.claude/` and `scripts/yo`. At exit the hook stores a hash of `SPEC.md`; at enter it reports if the spec changed while off, and that change then goes through `/yo` or is reverted. Off lives in `state.json`, so it survives `/clear` and new sessions. The status line and `/yo-status` show OFF.
 
 ## 7. State machine
 
@@ -126,15 +126,14 @@ Legal moves depend only on what is pending:
 - All other commands are always legal while Yo is on. While it is off, nothing is enforced.
 - While Claude is running `/yo-build`, `/yo-try`, or `/yo-ship`, only `/yo-park-it` and `/yo-status` are accepted.
 
-Every Claude reply ends with one line:
-`Pending: proposal 0/1 · to build N · candidate 0/1 · next: <legal commands>`.
+Claude's replies carry no status line: the human reads state with `/yo-status` and the status line. The one exception is a warning: when Yo is OFF or the audit found files outside the allowlist, the reply says so in words.
 
 ## 8. Guardrails and enforcement
 
 | Layer | Mechanism | Strength |
 |---|---|---|
 | Rules | `CLAUDE.md` (short) and command files | Soft |
-| Visibility | Reply footer; custom status line showing the mode and pending queues | Soft |
+| Visibility | Custom status line showing the mode and pending queues | Soft |
 | Prompt hook | Rejects any message not starting with a command; rejects illegal moves; assigns IDs; writes the command verbatim into its record; appends to `log.tsv` | Hard |
 | Tool hook | Blocks writes outside the current command's allowlist (below) | Hard |
 | Permissions | `settings.json` deny rules mirroring the allowlist | Hard |
@@ -158,7 +157,9 @@ Hook responsibilities (mechanical, no model tokens): number and name assignment,
 
 Writes made through Bash are not path-gated; the post-turn audit finds them. Files the hooks manage (`state.json`, `log.tsv`, `INDEX.txt`) are exempt from the audit.
 
-Hook-answered replies: `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-status`, `/yo-exit` and `/yo-enter` are answered by the hook without a model call, and the hook also answers every rejection. Each such reply starts with `✓ ` (done) or `✗ ` (rejected), then the message, then the footer line. Claude Code shows every hook-answered message under its own "blocked by hook" label, so the leading mark is how the human tells success from failure.
+Hook-answered replies: `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-status`, `/yo-exit` and `/yo-enter` are answered by the hook without a model call, and the hook also answers every rejection. Each such reply starts with `✓ ` (done) or `✗ ` (refused) and is written for a person: plain sentences, no colour codes, short lines. A refusal says what was not done, why in a few words, and the one thing to do next (a legal command, spelled out). A success says what was done and, where useful, the next command. Only when Yo is OFF or the audit has a warning, one `⚠` line is added. There is no pending-counts footer except in `/yo-status`. Claude Code shows every hook-answered message under its own "blocked by hook" label, so the leading mark is how the human tells success from failure.
+
+Write denials (the tool hook refusing a write) follow the same rules instead of the bare `yo: …` line. They name the file, say what the active command may write, and say which command could write it, or that the file is hook-managed. Example: `✗ I held back a write to SPEC.md. While you're in /yo, only work/talk-to-me/commit/ may change. SPEC.md changes only when you type /yo-approved.` One shared function builds every refusal and denial message.
 
 ## 9. Reading and cost
 
@@ -188,7 +189,7 @@ Hook-answered replies: `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-statu
 
 1. Folder layout, `state.json`, and the ID-assigning script.
 2. `CLAUDE.md` and the command files.
-3. Reply footer and status line.
+3. Hook message wording and status line.
 4. Hooks (prompt and tool), each tested with a deliberate violation.
 5. `INDEX.txt` generation.
 6. Ship scripts and `RUNBOOK.md`.
@@ -219,3 +220,4 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-015]] Scratch spec copies are plain text (not graph nodes); correct section 13
 - [[C-017]] Name threads, experiments and parked items by title, without the date; existing
 - [[C-019]] /yo is the only conversation command; remove /yo-talk-to-me and close
+- [[C-021]] Plain-language hook messages for blocks and denials; drop the pending footer fro

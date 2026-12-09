@@ -60,8 +60,9 @@ output-style pr-comments privacy-settings upgrade bashes""".split())
 # so a context line that is itself a code fence cannot end it early.
 DIFF_RE = re.compile(r"^```diff\n(.*?)^```[ \t]*$", re.S | re.M)
 ID_RE = re.compile(r"\b(QNA|[CTPQXBVKA])-(\d{3,})\b")
-NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
-NAME_FIND = re.compile(r"\b\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*\b")
+NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")   # a thread, experiment or parked item is named by its title
+DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)")   # the earlier scheme: date and title
+RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats these as the same note as SPEC.md and the like
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md", "work/config.json",
                ".claude/", "scripts/yo")
@@ -166,11 +167,20 @@ def words(t):
     return re.findall(r"[a-z0-9]+", re.sub(r"['\u2019]", "", t.lower()))
 
 
+def name_taken(root, name):
+    """A name must be unique among all Markdown files, and Obsidian compares names without regard to case."""
+    root = Path(root)
+    if name in RESERVED or re.fullmatch(r"(?i)(qna|[ctpqxbvka])-\d+", name):
+        return True
+    if item_path(root, name).exists() or any((root / "work" / d / name).exists() for d in ("talk-to-me", "try")):
+        return True
+    return any(f.stem.lower() == name for f in root.glob("*.md"))
+
+
 def new_name(root, title):
-    slug = "-".join(words(title)[:5])[:40].strip("-") or "item"
-    base = f"{today()}-{slug}"
+    base = "-".join(words(title)[:5])[:40].strip("-") or "item"
     n, name = 1, base
-    while item_path(root, name).exists() or any((Path(root) / "work" / d / name).exists() for d in ("talk-to-me", "try")):
+    while name_taken(root, name):
         n += 1
         name = f"{base}-{n}"
     return name
@@ -267,14 +277,15 @@ def mk(root, st, typ, title, extra=None, body=""):
 
 
 def find_refs(root, text):
-    """Items a command's text points at: old IDs, names, and the title of an open parked item."""
-    refs = [m.group(0) for m in ID_RE.finditer(text)] + NAME_FIND.findall(text)
+    """Items a command's text points at: old IDs, `[[links]]`, and an open parked item named by its title."""
+    refs = [m.group(0) for m in ID_RE.finditer(text)]
+    refs += [t.strip() for t in LINK_RE.findall(text) if item_path(root, t.strip()) and item_path(root, t.strip()).exists()]
     w = words(text)
     if w:
         for i in all_items(root):
             if kind_of(root, i) == "K":
                 m, _ = read_fm(item_path(root, i))
-                if m.get("status") == "open" and words(m.get("title", "")) == w:
+                if m.get("status") == "open" and (words(m.get("title", "")) == w or i == "-".join(w)):
                     refs.append(i)
     return list(dict.fromkeys(refs))
 
@@ -390,9 +401,10 @@ def make_index(root):
              f"`{footer({**DEFAULT_STATE, **st})}`", ""]
     items = all_items(root)
     for t, name in SECTIONS.items():
-        rows = sorted([i for i in items if kind_of(root, i) == t], reverse=True)
+        rows = [i for i in items if kind_of(root, i) == t]
         if not rows:
             continue
+        rows.sort(key=lambda i: (read_fm(item_path(root, i))[0].get("date", ""), i), reverse=True)   # newest first
         lines += [f"## {name}", "", "| ID | Status | Date | Title | Linked from |", "|---|---|---|---|---|"]
         for i in rows:
             m, _ = read_fm(item_path(root, i))
@@ -981,6 +993,69 @@ def cmd_statusline():
 
 # ---------------------------------------------------------------- migrate
 
+def migrate_names(root):
+    """Drop the date from names: `2026-12-09-pricing` becomes `pricing` (folder, its own files, links, state)."""
+    root, done, mapping = Path(root), [], {}
+    work = root / "work"
+    cands = []
+    for d in ("talk-to-me", "try"):
+        if (work / d).exists():
+            cands += [p for p in sorted((work / d).iterdir()) if p.is_dir() and DATED_RE.fullmatch(p.name)]
+    if (work / "park").exists():
+        cands += [p for p in sorted((work / "park").glob("*.md")) if DATED_RE.fullmatch(p.stem)]
+    for p in cands:
+        old = p.name if p.is_dir() else p.stem
+        if p.is_dir() and (p / "tree").exists():
+            continue   # a git worktree records its own path: leave that experiment as it is
+        base = DATED_RE.fullmatch(old).group(2)
+        n, new = 1, base
+        while name_taken(root, new):
+            n += 1
+            new = f"{base}-{n}"
+        mapping[old] = new
+        if p.is_dir():
+            for f in sorted(p.rglob("*"), key=lambda f: -len(f.parts)):
+                if f.name.startswith(old):
+                    f.rename(f.with_name(new + f.name[len(old):]))
+            p.rename(p.with_name(new))
+            main = p.with_name(new) / f"{new}.md"
+        else:
+            p.rename(p.with_name(new + ".md"))
+            main = p.with_name(new + ".md")
+        if main.exists() and main.read_text().startswith("---\n"):
+            meta, body = read_fm(main)
+            if meta.get("id") == old:
+                meta["id"] = new
+                write_fm(main, meta, body)
+        done.append(f"{old} -> {new}")
+    if not mapping:
+        return done
+    def target(t):
+        t = t.strip()
+        for suffix in ("", "-result"):
+            if t.endswith(suffix) and t[:len(t) - len(suffix)] in mapping:
+                return mapping[t[:len(t) - len(suffix)]] + suffix
+        return None
+    pat = re.compile(r"\[\[([^\]|#]+)([|#][^\]]*)?\]\]")
+    for f in work.rglob("*.md"):
+        if "/tree/" in f.as_posix():
+            continue
+        t = f.read_text()
+        new_t = pat.sub(lambda m: f"[[{target(m.group(1)) or m.group(1)}{m.group(2) or ''}]]", t)
+        if new_t != t:
+            f.write_text(new_t)
+    sj = work / "state.json"
+    if sj.exists():
+        st = json.loads(sj.read_text())
+        if st.get("thread") in mapping:
+            st["thread"] = mapping[st["thread"]]
+        for k in ("current", "last_turn"):
+            if isinstance(st.get(k), dict) and st[k].get("id") in mapping:
+                st[k]["id"] = mapping[st[k]["id"]]
+        sj.write_text(json.dumps(st, indent=2) + "\n")
+    return done
+
+
 def migrate_qna(root):
     """/yo-tell-me is retired: merge each old question and its answer into one work/qna/QNA-n.md, rewrite links."""
     root, done = Path(root), []
@@ -1049,6 +1124,7 @@ def migrate(root):
                 old.rename(new)
                 done.append(f"{old.relative_to(root)} -> {new.name}")
     done += migrate_qna(root)
+    done += migrate_names(root)
     files = [item_path(root, i) for i in all_items(root)]
     for f in files:
         text = f.read_text()

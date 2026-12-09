@@ -1,5 +1,5 @@
 ---
-id: 2026-12-09-tell-me-what-the-yo
+id: tell-me-what-the-yo
 type: thread
 status: closed
 date: 2026-12-09

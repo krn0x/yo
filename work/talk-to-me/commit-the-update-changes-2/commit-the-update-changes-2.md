@@ -1,5 +1,5 @@
 ---
-id: 2026-12-09-commit-the-update-changes-2
+id: commit-the-update-changes-2
 type: thread
 status: closed
 date: 2026-12-09

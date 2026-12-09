@@ -1,5 +1,5 @@
 ---
-id: 2026-12-09-are-we-done-have-we
+id: are-we-done-have-we
 type: thread
 status: closed
 date: 2026-12-09

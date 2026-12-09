@@ -1,5 +1,5 @@
 ---
-id: 2026-12-09-in-obsidian-i-see-every
+id: in-obsidian-i-see-every
 type: thread
 status: closed
 date: 2026-12-09

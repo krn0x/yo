@@ -1,5 +1,5 @@
 ---
-id: 2026-12-09-tell-me-why-i-see
+id: tell-me-why-i-see
 type: thread
 status: closed
 date: 2026-12-09

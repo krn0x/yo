@@ -1,5 +1,5 @@
 ---
-id: 2026-12-09-move-all-answers-inside-the
+id: move-all-answers-inside-the
 type: thread
 status: closed
 date: 2026-12-09

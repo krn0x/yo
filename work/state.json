@@ -10,22 +10,19 @@
     "C": 19
   },
   "proposal": null,
-  "to_build": [
-    "C-019"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "C-017",
+  "live": "C-019",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "f18b586b7f07b421ff89ae8e282dc43998f56c0b",
+    "head": "f568e440e4035cf3319cf7b86edb6176e9fd110d",
     "dirty": {
-      "work/INDEX.txt": "fb924e4d9475de36b23f85ae24dfe130d86bb359",
-      "work/log.tsv": "64cb2e05a3e1df0050e17972acd2f1b4c52ed901",
-      "work/state.json": "94b2f1183ade973a8c1054b74d3e867afaa01f12",
-      "work/changes/C-018.md": "b655c4efd2bd93bf6951579d09f7ab96437e07a9",
-      "work/talk-to-me/whats-the-dif-b-w/whats-the-dif-b-w.md": "df10d1d8f584c618ca70b4176b6d6ac1144627fb"
+      "work/INDEX.txt": "d35ccbd2b3612c8600fac468b06dfc69dc41f979",
+      "work/changes/C-019.md": "93702cd75df74fb5b53d10f145835ec586277f38",
+      "work/log.tsv": "1bf6b7860f0339d92e0ef1890168e16180ef1540",
+      "work/state.json": "6646e523e55d0a0386c4e063e79f8f2b032bc5ad"
     }
   },
   "audit": null,

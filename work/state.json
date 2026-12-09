@@ -13,16 +13,25 @@
   "to_build": [],
   "candidate": null,
   "live": "C-019",
-  "thread": null,
-  "current": null,
+  "thread": "commit",
+  "current": {
+    "cmd": "yo",
+    "id": "commit",
+    "awaiting": false
+  },
   "off": null,
   "baseline": {
-    "head": "f568e440e4035cf3319cf7b86edb6176e9fd110d",
+    "head": "48e8ce2e3bf38232ef0c3adc7db2103f8d89531f",
     "dirty": {
-      "work/INDEX.txt": "d35ccbd2b3612c8600fac468b06dfc69dc41f979",
-      "work/changes/C-019.md": "93702cd75df74fb5b53d10f145835ec586277f38",
-      "work/log.tsv": "1bf6b7860f0339d92e0ef1890168e16180ef1540",
-      "work/state.json": "6646e523e55d0a0386c4e063e79f8f2b032bc5ad"
+      ".claude/commands/yo-build.md": "b823fb4f14cee57c9a3965f403e1d42fd96dd0c1",
+      ".claude/commands/yo-talk-to-me.md": "gone",
+      ".claude/commands/yo-try.md": "aa600d0f84cfcf22ec1dc74632db35c87880e69f",
+      ".claude/commands/yo.md": "5a6183dbbcd9b5da4ed8e89d261b4cb53816ff76",
+      "CLAUDE.md": "b869adad7b8a1a8c3550e2791f866f103efeb9c2",
+      "scripts/yo": "173d5c06ce3cdfdef20d3cdbcf80065292f63ff1",
+      "work/INDEX.txt": "9bd4118f4bc306506b71625682351725454cdbd7",
+      "work/log.tsv": "d6f89b77b2e5d485216721e0cb75690e299a5c82",
+      "work/talk-to-me/commit/commit.md": "d6b38f9286ca24ea2602d8b7573e8ddd56c5ed7d"
     }
   },
   "audit": null,

@@ -1,6 +1,6 @@
 ---
-description: Short alias for /yo-talk-to-me
-argument-hint: <topic | parked item title | close>
+description: Discuss an idea or change about the spec (discussion only; /yo-propose drafts proposals)
+argument-hint: <topic | parked item title>
 ---
 /yo $ARGUMENTS
 

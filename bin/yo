@@ -29,11 +29,12 @@ INITIAL = {"C": "proposed", "T": "open", "X": "running", "K": "open"}
 SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked",
             "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
             "P": "Proposals (before C-n)", "B": "Builds (before C-n)", "V": "Versions (before C-n)"}
-CMDS = ["yo-talk-to-me", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-ship",
+CMDS = ["yo", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-ship",
         "yo-park-it", "yo-status", "yo-exit", "yo-enter"]
-ALIAS = {"yo": "yo-talk-to-me"}
 # The commands before the rename. Not accepted; the hook names the new one.
-OLD = {"talk-to-me": "yo-talk-to-me", "tell-me": "yo-talk-to-me", "yo-tell-me": "yo-talk-to-me", "approved": "yo-approved", "build": "yo-build",
+# Retired names: not accepted; the hook names the command to use.
+RETIRED = {"yo-talk-to-me", "yo-tell-me"}
+OLD = {"talk-to-me": "yo", "yo-talk-to-me": "yo", "tell-me": "yo", "yo-tell-me": "yo", "approved": "yo-approved", "build": "yo-build",
        "try": "yo-try", "ship-it": "yo-ship", "ship": "yo-ship", "park": "yo-park-it",
        "clauder-exit": "yo-exit", "clauder-enter": "yo-enter"}
 # Old managed files and the description line that proves a file is ours, so a user's own command is never deleted.
@@ -48,6 +49,7 @@ OLD_FILES = {
     "commands/park.md": "Park an idea or defect verbatim (handled by a hook, no model call)",
     "commands/clauder-exit.md": "Turn clauder off and work as regular Claude Code (handled by a hook, no model call)",
     "commands/clauder-enter.md": "Turn clauder back on after /clauder-exit (handled by a hook, no model call)",
+    "commands/yo-talk-to-me.md": "Discuss an idea or change about the spec (discussion only; /yo-propose drafts proposals)",
     "commands/yo-tell-me.md": "Answer one question. No spec change, no build",
     "agents/yo-teller.md": "Read-only investigator for /yo-tell-me. Finds facts in the code, SPEC.md and work/ wiki; changes nothing.",
     "agents/clauder-teller.md": "Read-only investigator for /tell-me. Finds facts in the code, SPEC.md and work/ wiki; changes nothing.",
@@ -331,7 +333,7 @@ def legal(st):
         if cur.get("awaiting"):
             n += [f"/{cur['cmd']} reply:", f"/{cur['cmd']} abort"]
         return n
-    n = ["/yo-talk-to-me", "/yo-try", "/yo-park-it", "/yo-status"]
+    n = ["/yo", "/yo-try", "/yo-park-it", "/yo-status"]
     if st["thread"]:
         n.append("/yo-propose")
     if st["proposal"]:
@@ -456,7 +458,7 @@ def do_approve(root, st, pid):
     meta, body = read_fm(p)
     m = DIFF_RE.search(body)
     if not m or not m.group(1).strip():
-        return False, f"{pid} has no diff block. Ask in /yo-talk-to-me to add one."
+        return False, f"{pid} has no diff block. Ask in /yo to add one."
     diff = m.group(1)
     diff += "" if diff.endswith("\n") else "\n"
     targets = set(re.findall(r"^\+\+\+ (?:b/)?(\S+)", diff, re.M))
@@ -578,7 +580,7 @@ def on_prompt(root, data):
     sid = data.get("session_id")
     st = load(root)
     m = re.match(r"/(?:yo:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
-    name = ALIAS.get(m.group(1), m.group(1)) if m else None
+    name = m.group(1) if m else None
     esc = name if name in ("yo-exit", "yo-enter") else None
     if st.get("off"):  # escape hatch: only /yo-enter is ours; everything else goes to Claude unchanged
         if esc == "yo-enter":
@@ -586,7 +588,7 @@ def on_prompt(root, data):
             st["off"] = None
             save(root, st)
             log(root, sid, esc, None, "on, spec changed while off" if changed else "on", prompt)
-            warn = (" Warning: SPEC.md changed while Yo was off. Propose it with /yo-talk-to-me and /yo-propose, "
+            warn = (" Warning: SPEC.md changed while Yo was off. Propose it with /yo and /yo-propose, "
                     "or revert it (git checkout SPEC.md).") if changed else ""
             return block(st, f"Yo is ON.{warn}", ok=True)
         if esc == "yo-exit":
@@ -625,7 +627,7 @@ def on_prompt(root, data):
     if name not in CMDS:
         if name in OLD:
             log(root, sid, name, None, "rejected", prompt)
-            why = "is retired" if name == "yo-tell-me" else "was renamed"
+            why = "is retired" if name in RETIRED else "was renamed"
             return block(st, f"/{name} {why}: use /{OLD[name]}" + (" (ask the question there)." if name == "yo-tell-me" else "."))
         if name in BUILTIN or name in config(root).get("passthrough", []):
             return None
@@ -675,20 +677,7 @@ def on_prompt(root, data):
         log(root, sid, name, k, "accepted", prompt)
         return block(st, f"Parked {k} ({mm.group(1)}). No model call made.", ok=True)
 
-    if name == "yo-talk-to-me":
-        if re.fullmatch(r"close\b.*", args):
-            t = st["thread"]
-            if not t:
-                return reject("No open thread to close.")
-            prop = st["proposal"]
-            outcome = "no change, closed"
-            if prop and L(t) in read_fm(item_path(root, prop))[0].get("from", ""):
-                outcome = f"spec changed {L(prop)} proposed"
-            set_meta(root, t, status="closed", outcome=outcome)
-            st["thread"] = None
-            save(root, st)
-            log(root, sid, name, t, "closed", prompt)
-            return block(st, f"Closed {t}: {outcome}.", ok=True)
+    if name == "yo":
         t = st["thread"]
         if t:
             with open(item_path(root, t), "a") as f:
@@ -707,13 +696,13 @@ def on_prompt(root, data):
         log(root, sid, name, t, "accepted", prompt)
         return context(f"[yo] {note} File: work/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only: write no proposal (the human uses /yo-propose for that). "
-                       f"May write: work/talk-to-me/{t}/. Close with the human's `/yo-talk-to-me close`. "
+                       f"May write: work/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
                        f"End the reply with `scripts/yo status`.")
 
     if name == "yo-propose":
         t = st["thread"]
         if not t:
-            return reject("No open thread. Start one with /yo-talk-to-me.")
+            return reject("No open thread. Start one with /yo.")
         if args:
             with open(item_path(root, t), "a") as f:
                 f.write(f"\n## Human (notes for the proposal)\n{quote(args)}\n")
@@ -741,7 +730,7 @@ def on_prompt(root, data):
         save(root, st)
         log(root, sid, name, prop, "proposal rejected", prompt)
         t = st["thread"]
-        return block(st, f"Rejected {prop}. " + (f"Thread {t} stays open: revise it with /yo-talk-to-me, then /yo-propose again."
+        return block(st, f"Rejected {prop}. " + (f"Thread {t} stays open: revise it with /yo, then /yo-propose again."
                                                  if t else "No thread is open."), ok=True)
 
     if name == "yo-approved":
@@ -766,7 +755,7 @@ def on_prompt(root, data):
                 set_meta(root, b, **{"from": " ".join(links)})
             st["to_build"].append(b)   # stays queued until a build passes, so a failed build can be retried
             what = (f"defect: {oneline(fix.group(1), 120)} (cite the SPEC.md clause it violates in the Build section of "
-                    f"{b}.md; if none exists it is a spec gap: stop and say /yo-talk-to-me)")
+                    f"{b}.md; if none exists it is a spec gap: stop and say /yo)")
         else:
             if args:
                 return reject("/yo-build takes no number. Use /yo-build, or /yo-build fix: <defect>.")
@@ -786,7 +775,7 @@ def on_prompt(root, data):
         log(root, sid, name, b, "accepted", prompt)
         return context(f"[yo] Build {b}. Input: {what}. Branch build/{b}: run `scripts/yo branch {b}`. "
                        f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
-                       f"the last release tag. If SPEC.md is ambiguous, stop and ask (reply goes through /yo-talk-to-me, /yo-propose, /yo-approved). "
+                       f"the last release tag. If SPEC.md is ambiguous, stop and ask (reply goes through /yo, /yo-propose, /yo-approved). "
                        f"May write: product files, work/changes/{b}.md (its Build section). Finish with `scripts/yo build-done {b} pass|fail`.")
 
     if name == "yo-try":
@@ -844,7 +833,7 @@ def on_stop(root, data):
     if not cur:
         return
     audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
-    if cur["cmd"] in ("yo-talk-to-me", "yo-propose"):
+    if cur["cmd"] in ("yo", "yo-propose"):
         st["current"] = None
         st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
     else:
@@ -858,7 +847,7 @@ def protected(rel):
 
 def cmd_allows(c, i, rel):
     """The write allowlist of section 8."""
-    if c == "yo-talk-to-me":
+    if c == "yo":
         return rel.startswith(f"work/talk-to-me/{i}/")
     if c == "yo-propose":
         return rel.startswith(f"work/talk-to-me/{i}/") or rel.startswith("work/changes/")

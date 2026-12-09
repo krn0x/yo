@@ -42,7 +42,8 @@ class Flow(unittest.TestCase):
         # illegal moves
         self.assertTrue(self.blocked(self.prompt("/approved")))
         self.assertTrue(self.blocked(self.prompt("/build")))
-        self.assertTrue(self.blocked(self.prompt("/ship V-001")))
+        self.assertTrue(self.blocked(self.prompt("/ship-it V-001")))
+        o = self.prompt("/ship V-001"); self.assertTrue(self.blocked(o)); self.assertIn("not a clauder command", o["reason"])
         # park: hook alone
         o = self.prompt("/park spec: dark mode"); self.assertTrue(self.blocked(o)); self.assertIn("K-001", o["reason"])
         self.assertIn("dark mode", (self.d / "work/park/K-001.md").read_text())
@@ -81,14 +82,14 @@ class Flow(unittest.TestCase):
         (self.d / "src").mkdir(); (self.d / "src/theme.py").write_text("DARK=1\n")
         subprocess.run(["git", "add", "-A"], cwd=self.d); subprocess.run(["git", "commit", "-qm", "build"], cwd=self.d)
         self.hook("stop"); self.assertTrue(self.state()["current"]["awaiting"])
-        self.assertTrue(self.blocked(self.prompt("/ship V-001")))
+        self.assertTrue(self.blocked(self.prompt("/ship-it V-001")))
         self.assertFalse(self.blocked(self.prompt("/build reply: yes use dark")))
         self.run_cl("build-done", "B-001", "pass")
         self.assertEqual(self.state()["candidate"], "B-001"); self.assertEqual(self.state()["to_build"], [])
         # ship: must name the version
-        self.assertTrue(self.blocked(self.prompt("/ship")))
-        self.assertTrue(self.blocked(self.prompt("/ship V-007")))
-        o = self.prompt("/ship V-001"); self.assertIn("V-001", o["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue(self.blocked(self.prompt("/ship-it")))
+        self.assertTrue(self.blocked(self.prompt("/ship-it V-007")))
+        o = self.prompt("/ship-it V-001"); self.assertIn("V-001", o["hookSpecificOutput"]["additionalContext"])
         self.run_cl("ship-done", "V-001")
         self.assertEqual(self.state()["live"], "V-001"); self.assertIsNone(self.state()["candidate"])
         # tell-me captures the answer verbatim
@@ -122,6 +123,31 @@ class Flow(unittest.TestCase):
     def test_links_in_code_spans_ignored(self):
         (self.d / "SPEC.md").write_text("example `[[T-777]]` and\n```\n[[P-888]]\n```\n")
         self.assertEqual(self.run_cl("check").strip(), "ok")
+
+    def test_approve_diff_with_code_fence_in_context(self):
+        (self.d / "SPEC.md").write_text("# Spec\n\n```\nflow\n```\n\nend\n")
+        self.prompt("/talk-to-me change it")
+        self.run_cl("new", "P", "--from", "T-001", "--title", "edit near fence")
+        new = self.d / "new.md"
+        new.write_text("# Spec\n\n```\nflow\n```\n\nend\n\nmore\n")
+        self.run_cl("diff", "P-001", str(new))
+        self.run_cl("diff", "P-001", str(new))  # rewriting an existing block must also work
+        body = (self.d / "work/proposals/P-001.md").read_text()
+        self.assertIn("\n ```\n", body)  # fence kept as diff context
+        self.assertEqual(body.count("```diff"), 1)  # rewrite replaced the block, no duplicate
+        self.hook("stop")
+        o = self.prompt("/approved"); self.assertIn("Approved P-001", o["reason"])
+        self.assertTrue((self.d / "SPEC.md").read_text().endswith("more\n"))
+
+    def test_update_removes_stale_ship_command(self):
+        stale = self.d / ".claude/commands/ship.md"
+        stale.write_text("---\ndescription: Release the tested candidate under a named version, or roll back\n---\n/ship $ARGUMENTS\n")
+        mine = self.d / ".claude/commands/other.md"; mine.write_text("mine")
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)
+        self.assertFalse(stale.exists()); self.assertTrue((self.d / ".claude/commands/ship-it.md").exists()); self.assertTrue(mine.exists())
+        user = self.d / ".claude/commands/ship.md"; user.write_text("my own /ship")
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)
+        self.assertTrue(user.exists())  # not clauder's file: left alone
 
     def test_init_idempotent_and_merges(self):
         s = json.loads((self.d / ".claude/settings.json").read_text())

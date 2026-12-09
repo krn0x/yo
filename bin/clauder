@@ -24,11 +24,14 @@ INITIAL = {"T": "open", "P": "proposed", "Q": "open", "X": "running",
            "B": "building", "V": "shipping", "K": "open"}
 SECTIONS = {"T": "Threads", "P": "Proposals", "Q": "Questions", "X": "Experiments",
             "B": "Builds", "V": "Versions", "K": "Parked"}
-CMDS = ["talk-to-me", "tell-me", "approved", "build", "try", "ship", "park"]
+CMDS = ["talk-to-me", "tell-me", "approved", "build", "try", "ship-it", "park"]
 BUILTIN = set("""clear help model compact config status cost context init memory resume exit
 quit login logout agents mcp permissions hooks doctor bug feedback rewind export vim
 terminal-setup ide add-dir release-notes todos usage plugin skills statusline fast theme
 output-style pr-comments privacy-settings upgrade bashes""".split())
+# A diff block ends only at a fence in column 0: diff lines start with space, +, -, @ or \\,
+# so a context line that is itself a code fence cannot end it early.
+DIFF_RE = re.compile(r"^```diff\n(.*?)^```[ \t]*$", re.S | re.M)
 ID_RE = re.compile(r"\b([TPQXBVK])-(\d{3,})\b")
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.md", "work/config.json",
@@ -194,7 +197,7 @@ def legal(st):
         n.append("/approved")
     n.append("/build" if st["to_build"] else "/build fix:")
     if st["candidate"]:
-        n.append("/ship")
+        n.append("/ship-it")
     return n
 
 
@@ -298,7 +301,7 @@ def git(root, *a):
 def do_approve(root, st, pid):
     p = item_path(root, pid)
     meta, body = read_fm(p)
-    m = re.search(r"```diff\n(.*?)```", body, re.S)
+    m = DIFF_RE.search(body)
     if not m or not m.group(1).strip():
         return False, f"{pid} has no diff block. Ask in /talk-to-me to add one."
     diff = m.group(1)
@@ -541,7 +544,7 @@ def on_prompt(root, data):
                        f"Write work/try/{x}/result.md. Experiment code is never merged. If you need the human for a login "
                        f"or a manual check, ask and stop; they answer with `/try reply:`. End with `scripts/clauder finish {x}`.")
 
-    if name == "ship":
+    if name == "ship-it":
         nxt = f"V-{st['counters']['V'] + 1:03d}"
         if args.strip() == "rollback":
             r = retired_versions(root)
@@ -554,7 +557,7 @@ def on_prompt(root, data):
             if not st["candidate"] or status_of(root, st["candidate"]) != "built":
                 return reject("No tested candidate. Use /build first.")
             if not ids or ids[0] != nxt:
-                return reject(f"Name the version so a stale build cannot ship: /ship {nxt} (candidate {st['candidate']}).")
+                return reject(f"Name the version so a stale build cannot ship: /ship-it {nxt} (candidate {st['candidate']}).")
             v = mk(root, st, "V", f"ship {st['candidate']}", {"ships": L(st["candidate"])})
             extra = f"Run `scripts/ship.sh {v}` after stating what ships: the spec delta since the last release tag."
         st["current"] = {"cmd": name, "id": v, "awaiting": False}
@@ -641,7 +644,7 @@ def on_pretool(root, data):
         ok = rel.startswith(f"work/try/{i}/")
     elif c == "build":
         ok = rel == f"work/build/{i}.md" or not (rel == "SPEC.md" or rel.startswith(("work/", "archive/")))
-    elif c == "ship":
+    elif c == "ship-it":
         ok = rel == f"work/ship/{i}.md" or rel.startswith(("dist/", "release/", "reports/"))
     else:
         ok = False
@@ -732,6 +735,10 @@ def cmd_init(args):
         (proj / ".claude" / sub).mkdir(parents=True, exist_ok=True)
         for f in (tpl / sub).glob("*.md"):
             shutil.copy2(f, proj / ".claude" / sub / f.name)
+    stale = proj / ".claude" / "commands" / "ship.md"  # renamed to ship-it.md; clashes with Claude Code's /ship
+    if stale.exists() and "Release the tested candidate" in stale.read_text():
+        stale.unlink()
+        print("  removed stale .claude/commands/ship.md (now /ship-it)")
     for name in ("RUNBOOK.md", "SPEC.md", "scripts/ship.sh"):
         dst = proj / name
         if not dst.exists():
@@ -852,7 +859,7 @@ def main(argv):
         p = item_path(root, pid)
         meta, body = read_fm(p)
         fence = f"```diff\n{d}```"
-        body = re.sub(r"```diff\n.*?```", lambda m: fence, body, flags=re.S) if "```diff" in body else body + f"\n## Diff\n{fence}\n"
+        body = DIFF_RE.sub(lambda m: fence, body, count=1) if DIFF_RE.search(body) else body + f"\n## Diff\n{fence}\n"
         write_fm(p, meta, body)
         make_index(root)
         print(f"{pid}: diff written ({d.count(chr(10))} lines)")

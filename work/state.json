@@ -7,25 +7,27 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 26
+    "C": 27
   },
   "proposal": null,
   "to_build": [
-    "C-026"
+    "C-027"
   ],
-  "candidate": null,
+  "candidate": "C-026",
   "live": "C-025",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "0e453f12a3e78ee68f6eeaefb986ad65f16c182a",
+    "head": "0a3c982f51285558a4464d8fff57ef26feb2969e",
     "dirty": {
-      "work/INDEX.txt": "10a9a228abafbe36675d2a38782b8f8b5178aeec",
-      "work/log.tsv": "c8b916afa9e78179f74ea628634d167fb137ef36",
-      "work/state.json": "8c910f7266c4a27a73bc9ed400738a8f08806d50",
-      "work/changes/C-026.md": "6a3025ab3465aa4624fa568775215ea151bba133",
-      "work/talk-to-me/thread/thread.md": "8d615f9bcd955c4564a980a3946ebf5d521ddcfd"
+      "bin/yo": "733ec6d106b105554a309728bbad5db1a42b6e69",
+      "tests/test_yo.py": "7a0a2f108a38bf24845748ffc898bd2151d43b93",
+      "work/INDEX.txt": "1893113b7ec2e72e4f8bcbe54e9299a3c26f3d28",
+      "work/changes/C-026.md": "8fc58ee9453d78bfb02c424bf463fdfb09909108",
+      "work/log.tsv": "1217409df74855d708e1583957e287580008d8d0",
+      "work/state.json": "43f640aa3b69df6b19013a77f409269bd09e85a4",
+      "work/talk-to-me/what-are-we-shipping/what-are-we-shipping.md": "8b3149b931c55dacb9899c7eb27e461cc4ef440b"
     }
   },
   "audit": null,

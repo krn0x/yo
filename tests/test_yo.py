@@ -331,6 +331,23 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")              # idempotent
         self.assertIn("[[QNA-002]]", (self.run_cl("index"), (w / "INDEX.txt").read_text())[1])
 
+    def test_threads_close_by_themselves_when_a_build_try_or_ship_starts(self):
+        def thread_status(text):
+            n = self.nm(text); return (self.d / f"work/talk-to-me/{n}/{n}.md").read_text()
+        for cmd, text in (("/yo-try an idea", "first"), ("/yo-build fix: a defect", "second")):
+            self.prompt(f"/yo-talk-to-me {text}"); self.hook("stop")
+            self.assertEqual(self.state()["thread"], self.nm(text))
+            self.assertTrue(self.blocked(self.prompt("/yo-build nonsense 3")))          # a refused command closes nothing
+            self.assertEqual(self.state()["thread"], self.nm(text))
+            self.prompt(cmd)
+            self.assertIsNone(self.state()["thread"])
+            t = thread_status(text); self.assertIn("status: closed", t); self.assertIn("outcome: no change, moved on", t)
+            self.hook("stop"); self.prompt(cmd.split()[0] + " abort")
+        self.prompt("/yo-talk-to-me third"); self.hook("stop")                            # the next /yo opens a new thread
+        self.assertEqual(self.state()["thread"], self.nm("third"))
+        self.assertTrue(self.prompt("/yo-talk-to-me close")["reason"].startswith("\u2713 Closed"))   # close still works
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+
     def test_template_files_have_distinct_names(self):
         names = [f.name for f in (REPO / "template").rglob("*.md")]
         self.assertEqual(len(names), len(set(names)))

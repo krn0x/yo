@@ -10,23 +10,19 @@
     "C": 17
   },
   "proposal": null,
-  "to_build": [
-    "C-017"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "C-015",
+  "live": "C-017",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "8a174f68ceafa281610e62d4547122f7c865cd40",
+    "head": "35968a32d0760aab1c728c9a70921008933b8aab",
     "dirty": {
-      "work/INDEX.txt": "e7180abce2ed6bdef61ae83500d0ef42d344f9f3",
-      "work/log.tsv": "68b8a0de0e15ec908f53fd530727c4e3e9e0b58c",
-      "work/state.json": "2c1f7f447fa052046a8d8598ceefdf6dbc356c99",
-      "work/changes/C-016.md": "2275b8e51d0ef277d875e2bde4c13ea246d9582d",
-      "work/changes/C-017.md": "52b65c400b143463ff7ed9616c0473ec0c2bb0ba",
-      "work/talk-to-me/2026-12-09-tell-me-why-i-see/2026-12-09-tell-me-why-i-see.md": "b3e9cf488b705018cea38a437090661f4f9eb9b9"
+      "work/INDEX.txt": "3bf6a72142e0c94bc9bd80c12795d2e007af54a0",
+      "work/changes/C-017.md": "40ff0c48cb7dea844262cbd07f3ba09b391672a1",
+      "work/log.tsv": "5fbff322a5d55fa6e3a9d5b05d7a6befb3403fad",
+      "work/state.json": "b07c8d2fd3014a5f2c53942096f67ae687d2e750"
     }
   },
   "audit": null,

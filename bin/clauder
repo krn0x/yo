@@ -383,8 +383,9 @@ def retired_versions(root):
 
 # ---------------------------------------------------------------- hooks
 
-def block(st, msg):
-    return {"decision": "block", "reason": f"{msg}\n{footer(st)}"}
+def block(st, msg, ok=False):
+    """A reply the hook gives without a model call: starts with a done or rejected mark."""
+    return {"decision": "block", "reason": f"{'✓' if ok else '✗'} {msg}\n{footer(st)}"}
 
 
 def context(msg):
@@ -423,7 +424,7 @@ def on_prompt(root, data):
                 st["current"] = None
                 save(root, st)
                 log(root, sid, name, i, "aborted", prompt)
-                return block(st, f"Aborted {i}.")
+                return block(st, f"Aborted {i}.", ok=True)
             with open(p, "a") as f:
                 f.write(f"\n## Human reply\n{quote(args[len('reply:'):])}\n")
             cur["awaiting"] = False
@@ -443,7 +444,7 @@ def on_prompt(root, data):
         k = mk(root, st, "K", mm.group(2), {"kind": mm.group(1)}, f"## Text\n{quote(mm.group(2))}\n")
         save(root, st)
         log(root, sid, name, k, "accepted", prompt)
-        return block(st, f"Parked {k} ({mm.group(1)}). No model call made.")
+        return block(st, f"Parked {k} ({mm.group(1)}). No model call made.", ok=True)
 
     if name == "talk-to-me":
         if re.fullmatch(r"close\b.*", args):
@@ -458,7 +459,7 @@ def on_prompt(root, data):
             st["thread"] = None
             save(root, st)
             log(root, sid, name, t, "closed", prompt)
-            return block(st, f"Closed {t}: {outcome}.")
+            return block(st, f"Closed {t}: {outcome}.", ok=True)
         t = st["thread"]
         if t:
             with open(item_path(root, t), "a") as f:
@@ -500,7 +501,7 @@ def on_prompt(root, data):
         log(root, sid, name, prop, "approved" if ok else "failed", prompt)
         if not ok:
             return reject(info)
-        return block(st, f"Approved {prop}. {info}\nTo build it: /build. No model call made.")
+        return block(st, f"Approved {prop}. {info}\nTo build it: /build. No model call made.", ok=True)
 
     if name == "build":
         fix = re.match(r"fix\s*:\s*(.+)", args, re.S)

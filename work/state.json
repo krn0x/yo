@@ -2,16 +2,18 @@
   "counters": {
     "T": 1,
     "P": 1,
-    "Q": 0,
+    "Q": 1,
     "X": 0,
     "B": 1,
     "V": 0,
     "K": 0
   },
-  "proposal": "P-001",
-  "to_build": [],
+  "proposal": null,
+  "to_build": [
+    "P-001"
+  ],
   "candidate": "B-001",
   "live": null,
-  "thread": "T-001",
+  "thread": null,
   "current": null
 }

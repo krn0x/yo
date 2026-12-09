@@ -6,3 +6,5 @@
 2026-12-09T15:35:39	fd109410-a436-4956-a006-fd8f99cefa23	-	-	rejected	Ha ha, I'm saying /approved and nothing seems to be happening?
 2026-12-09T15:36:25	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-001	accepted	/talk-to-me Hey looks like "/approved" is not working, it's saying unexpected en
 2026-12-09T15:37:33	fd109410-a436-4956-a006-fd8f99cefa23	build	B-001	accepted	/build fix: "/approved truncates difs containing a code fence.
+2026-12-09T15:40:16	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-001	accepted	/talk-to-me do i run python3 here with a !?
+2026-12-09T15:41:47	fd109410-a436-4956-a006-fd8f99cefa23	tell-me	Q-001	accepted	/tell-me where we are now? is everything working?

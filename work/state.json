@@ -10,25 +10,19 @@
     "C": 10
   },
   "proposal": null,
-  "to_build": [
-    "C-010"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "C-009",
+  "live": "C-010",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "572ad2dc8bd4aa746dd49eac5eb73b9e8e4b05a0",
+    "head": "7de0054fde4cf13b661dbb9a79768ff583b3973d",
     "dirty": {
-      ".claude/settings.json": "dfb967bd3e8c8e968c5c8321eb1296ef1dfb26ea",
-      "CLAUDE.md": "5f30a7b6fe1d2c49b36da4ff77af3114eca41c75",
-      "scripts/yo": "7d0eb4e7b28f5e4e50ac6aa4a083b3a8d0e7a9d9",
-      "work/INDEX.md": "gone",
-      "work/log.tsv": "da9e8ab5cea49c05f6ec3fd670b0835979e112f4",
-      "work/state.json": "6a5ae1ee39f2381a299e44b78c91fa5dade99f7a",
-      "work/INDEX.txt": "968a26cfd3ba2ccc853d20c605b8268769d52278",
-      "work/talk-to-me/2026-12-09-move-all-answers-inside-the/2026-12-09-move-all-answers-inside-the.md": "ff9cea9a3f2cb2b5225f310063c1880a214271cf"
+      "work/INDEX.txt": "e24c9a0e41970699117514000708d08f1790c260",
+      "work/changes/C-010.md": "2ff4187097f81eae903b4cd537cab8f4f6ecf125",
+      "work/log.tsv": "ab8298e4e145e0952708c07096d02a55ed56f0cd",
+      "work/state.json": "2752d850fc349435be2905fa4f980166608f54e3"
     }
   },
   "audit": null,

@@ -39,7 +39,8 @@
       "Edit(/work/INDEX.md)",
       "Edit(/work/config.json)",
       "Edit(/.claude/**)",
-      "Edit(/scripts/yo)"
+      "Edit(/scripts/yo)",
+      "Edit(/work/INDEX.txt)"
     ]
   },
   "statusLine": {

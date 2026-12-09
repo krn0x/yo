@@ -7,22 +7,23 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 13
+    "C": 14
   },
   "proposal": null,
   "to_build": [],
   "candidate": null,
-  "live": "C-013",
+  "live": "C-014",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "7e2f547a0f113a3d89c292d7fca5ddbfc38962e0",
+    "head": "8b76bee543a937d824e4819c14b3fc2e02ee3547",
     "dirty": {
-      "work/INDEX.txt": "522384df0e5677d2c1f0c378541d503c7e76960b",
-      "work/changes/C-013.md": "caf8055417cc2d48a575a29fc3321ab47671276e",
-      "work/log.tsv": "82f2d82939ec50556fa2c121a253245db91cb21d",
-      "work/state.json": "523c0513ac7dd1224443dc7a1af01ae1dfd6c2a6"
+      "work/INDEX.txt": "2ef6d232b811e40cd121d5203e04dddae7207774",
+      "work/log.tsv": "f29412175521fa12597fb0021130058c05a305a4",
+      "work/state.json": "8e53340e7343631785a36602663497a150a1e65f",
+      "work/changes/C-014.md": "cb855d2a676a0827b99c6606897030ad95198d85",
+      "work/talk-to-me/2026-12-09-tell-me-what-the-yo/2026-12-09-tell-me-what-the-yo.md": "2120ad8d405405b5e3f6366320d80ab7b1d040e0"
     }
   },
   "audit": null,

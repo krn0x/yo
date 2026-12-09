@@ -102,3 +102,7 @@
 2026-12-09T19:23:49	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-approved	C-013	approved	/yo-approved
 2026-12-09T19:24:09	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-build	C-013	accepted	/yo-build
 2026-12-09T19:25:52	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-ship	C-013	accepted	/yo-ship
+2026-12-09T19:27:14	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-status	-	accepted	/yo-status
+2026-12-09T19:29:36	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-talk-to-me	2026-12-09-tell-me-what-the-yo	accepted	/yo tell me what the yo line above "auto mode on" summarises even, and whether t
+2026-12-09T19:31:12	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-build	C-014	accepted	/yo-build fix: make the status line show only what's waiting.
+2026-12-09T19:32:22	0c0b1eb4-70f8-443d-b89e-847dc350cc83	yo-ship	C-014	accepted	/yo-ship

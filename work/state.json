@@ -6,23 +6,38 @@
     "X": 0,
     "B": 9,
     "V": 8,
-    "K": 0
+    "K": 0,
+    "C": 9
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-009"
+  ],
   "candidate": null,
   "live": "V-008",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "006e939b750ca0d4132cdd4bf89e55213e65a24d",
+    "head": "d46744c9f6a69055b59af6ae65b5ddea3342aabb",
     "dirty": {
-      "work/INDEX.md": "f6cdc5ee1dc6e50a409a74de65916f4172183858",
-      "work/log.tsv": "618b442ab09c5fddd9e24693eb0587ac3114b887",
-      "work/state.json": "ed760182b4ac7af46bfde8311be966325fa62400",
-      "work/build/B-009.md": "9ef017942d6a08bea0662d9b23b49454287e6751",
-      "work/ship/V-008.md": "1b3f704b3dd45754924afc59e765f7205a26f4bb"
+      ".claude/agents/yo-teller.md": "b90919d0f70852b33957b26daa3b97b8d4f984b4",
+      ".claude/commands/yo-approved.md": "877d1b5defb34683c6a4c99d39cbf09beec4b573",
+      ".claude/commands/yo-build.md": "c35a40166e6fee3ca880d0cd13197213d78a1d0d",
+      ".claude/commands/yo-park-it.md": "4f8f6e907a1c371b1442278f99d6a3fd8dd9694d",
+      ".claude/commands/yo-propose.md": "7ec4acf8fa46560cb0189e9e91f353440a86f39f",
+      ".claude/commands/yo-ship.md": "ab978096a475a3a8e853ec637371e1058b7b0349",
+      ".claude/commands/yo-talk-to-me.md": "23126549b4e129965f92752ccef4951a7d49f0e4",
+      ".claude/commands/yo-tell-me.md": "b9ad100de245e7cb7285441789022a9c3ee01c61",
+      ".claude/commands/yo-try.md": "18f82562d8dccd261f3e013a6f1bba6c000ad13b",
+      ".claude/commands/yo.md": "d57c935962fcc9e347b97621300c82bca44a7683",
+      "CLAUDE.md": "857e18e777b53187ab05db48a071a9a0d81e5c16",
+      "scripts/yo": "25d389b22f356066f28ed8e59a0beeace200b69e",
+      "work/INDEX.md": "a967f8447bf0ec7a80fc0438304d788444462e46",
+      "work/log.tsv": "d982abd955acbe88e15a6ec6f71f1775a5d4ecf8",
+      "work/state.json": "2308c5ee7b6695df5f4ff641921a6c457923ee3f",
+      "work/changes/.gitkeep": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "work/talk-to-me/2026-12-09-in-obsidian-i-see-every/2026-12-09-in-obsidian-i-see-every.md": "a30847c9e4e0e4d4730d7baa92c909c0474a1658"
     }
   },
   "audit": null,

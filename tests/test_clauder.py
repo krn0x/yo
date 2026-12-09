@@ -1,0 +1,131 @@
+"""End-to-end: install into a temp git project and drive the hooks like Claude Code does."""
+import json, os, subprocess, sys, tempfile, unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+BIN = REPO / "bin" / "clauder"
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        sh = lambda *a: subprocess.run(a, cwd=self.d, check=True, capture_output=True)
+        sh("git", "init", "-q", "-b", "main")
+        sh("git", "config", "user.email", "t@t"); sh("git", "config", "user.name", "t")
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d)], check=True, capture_output=True)
+        sh("git", "add", "-A"); sh("git", "commit", "-qm", "init")
+        self.cl = self.d / "scripts" / "clauder"
+
+    def hook(self, ev, **data):
+        data.setdefault("cwd", str(self.d)); data.setdefault("session_id", "s1")
+        r = subprocess.run([sys.executable, str(self.cl), "hook", ev], input=json.dumps(data),
+                           capture_output=True, text=True, cwd=self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout) if r.stdout.strip() else None
+
+    def prompt(self, text): return self.hook("prompt", prompt=text)
+    def run_cl(self, *a):
+        r = subprocess.run([sys.executable, str(self.cl), *a], cwd=self.d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return r.stdout
+    def state(self): return json.loads((self.d / "work/state.json").read_text())
+    def blocked(self, out): return out and out.get("decision") == "block"
+    def deny(self, path):
+        o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / path)})
+        return bool(o and o["hookSpecificOutput"]["permissionDecision"] == "deny")
+
+    def test_full_loop(self):
+        # free text and unknown commands are rejected; builtins pass
+        self.assertTrue(self.blocked(self.prompt("hello")))
+        self.assertTrue(self.blocked(self.prompt("/whatever")))
+        self.assertIsNone(self.prompt("/clear"))
+        # illegal moves
+        self.assertTrue(self.blocked(self.prompt("/approved")))
+        self.assertTrue(self.blocked(self.prompt("/build")))
+        self.assertTrue(self.blocked(self.prompt("/ship V-001")))
+        # park: hook alone
+        o = self.prompt("/park spec: dark mode"); self.assertTrue(self.blocked(o)); self.assertIn("K-001", o["reason"])
+        self.assertIn("dark mode", (self.d / "work/park/K-001.md").read_text())
+        self.assertTrue(self.blocked(self.prompt("/park nonsense")))
+        # talk-to-me opens T-001 verbatim, write allowlist
+        o = self.prompt("/talk-to-me K-001 add dark mode"); self.assertIn("T-001", o["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("promoted", (self.d / "work/park/K-001.md").read_text())
+        self.assertFalse(self.deny("work/talk-to-me/T-001/code/SPEC.md"))
+        self.assertTrue(self.deny("SPEC.md")); self.assertTrue(self.deny("src/a.py"))
+        self.assertTrue(self.deny("work/state.json")); self.assertTrue(self.deny(".claude/settings.json"))
+        # Claude proposes
+        self.run_cl("new", "P", "--from", "T-001", "--title", "Add dark mode")
+        code = self.d / "work/talk-to-me/T-001/code"; code.mkdir(parents=True, exist_ok=True)
+        (code / "SPEC.md").write_text((self.d / "SPEC.md").read_text() + "\n## Theme\n\nDark mode is supported.\n")
+        self.run_cl("diff", "P-001", str(code / "SPEC.md"))
+        self.hook("stop"); self.assertIsNone(self.state()["current"])
+        self.assertEqual(self.state()["proposal"], "P-001")
+        # a second proposal withdraws the first
+        self.prompt("/talk-to-me rethink")
+        self.run_cl("new", "P", "--from", "T-001", "--title", "Dark mode v2")
+        self.run_cl("diff", "P-002", str(code / "SPEC.md")); self.hook("stop")
+        self.assertIn("withdrawn", (self.d / "work/proposals/P-001.md").read_text())
+        self.assertTrue(self.blocked(self.prompt("/approved P-001")))
+        # approve: hook applies exact diff and commits
+        o = self.prompt("/approved"); self.assertTrue(self.blocked(o)); self.assertIn("Approved P-002", o["reason"])
+        self.assertIn("Dark mode is supported", (self.d / "SPEC.md").read_text())
+        self.assertEqual(self.state()["to_build"], ["P-002"]); self.assertIsNone(self.state()["thread"])
+        self.assertIn("(P-002)", subprocess.run(["git", "log", "-1", "--format=%s"], cwd=self.d, capture_output=True, text=True).stdout)
+        # build: only /park while running; allowlist; failure then success
+        o = self.prompt("/build"); self.assertIn("B-001", o["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue(self.blocked(self.prompt("/tell-me hi")))
+        self.assertIn("Parked K-", self.prompt("/park defect: x")["reason"])
+        self.assertFalse(self.deny("src/theme.py")); self.assertTrue(self.deny("SPEC.md")); self.assertTrue(self.deny("work/proposals/P-002.md"))
+        self.assertFalse(self.deny("work/build/B-001.md"))
+        self.run_cl("branch", "B-001")
+        (self.d / "src").mkdir(); (self.d / "src/theme.py").write_text("DARK=1\n")
+        subprocess.run(["git", "add", "-A"], cwd=self.d); subprocess.run(["git", "commit", "-qm", "build"], cwd=self.d)
+        self.hook("stop"); self.assertTrue(self.state()["current"]["awaiting"])
+        self.assertTrue(self.blocked(self.prompt("/ship V-001")))
+        self.assertFalse(self.blocked(self.prompt("/build reply: yes use dark")))
+        self.run_cl("build-done", "B-001", "pass")
+        self.assertEqual(self.state()["candidate"], "B-001"); self.assertEqual(self.state()["to_build"], [])
+        # ship: must name the version
+        self.assertTrue(self.blocked(self.prompt("/ship")))
+        self.assertTrue(self.blocked(self.prompt("/ship V-007")))
+        o = self.prompt("/ship V-001"); self.assertIn("V-001", o["hookSpecificOutput"]["additionalContext"])
+        self.run_cl("ship-done", "V-001")
+        self.assertEqual(self.state()["live"], "V-001"); self.assertIsNone(self.state()["candidate"])
+        # tell-me captures the answer verbatim
+        self.prompt("/tell-me what is live?")
+        self.hook("stop", last_assistant_message="V-001 is live.")
+        self.assertIn("V-001 is live.", (self.d / "work/tell-me/Q-001/answer.md").read_text())
+        self.assertIsNone(self.state()["current"])
+        # try + abort
+        self.prompt("/try a new idea"); self.hook("stop")
+        self.assertTrue(self.blocked(self.prompt("/talk-to-me x")))
+        self.assertTrue(self.blocked(self.prompt("/try abort")) is True)
+        self.assertIsNone(self.state()["current"])
+        # wiki integrity and index
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+        idx = (self.d / "work/INDEX.md").read_text()
+        for i in ("[[P-002]]", "[[B-001]]", "[[V-001]]", "[[T-001]]"):
+            self.assertIn(i, idx)
+        self.assertIn("log", "log"); self.assertGreater(len((self.d / "work/log.tsv").read_text().splitlines()), 10)
+
+    def test_inactive_project_is_noop(self):
+        other = Path(tempfile.mkdtemp())
+        r = subprocess.run([sys.executable, str(self.cl), "hook", "prompt"], input=json.dumps({"cwd": str(other), "prompt": "hi"}),
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_broken_link_detected(self):
+        (self.d / "work/park/K-009.md").write_text("---\nid: K-009\ntype: parked\nstatus: open\ndate: 2026-01-01\n---\nsee [[P-099]]\n")
+        r = subprocess.run([sys.executable, str(self.cl), "check"], cwd=self.d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1); self.assertIn("P-099", r.stdout)
+
+    def test_init_idempotent_and_merges(self):
+        s = json.loads((self.d / ".claude/settings.json").read_text())
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)
+        s2 = json.loads((self.d / ".claude/settings.json").read_text())
+        self.assertEqual(s, s2); self.assertEqual(len(s2["hooks"]["Stop"]), 1)
+        self.assertEqual((self.d / "CLAUDE.md").read_text().count("clauder:begin"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

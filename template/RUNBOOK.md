@@ -1,0 +1,18 @@
+# Runbook
+
+Every release step, so a human can ship without Claude. State lives in `work/state.json`; the scripts keep it correct.
+
+## Ship a candidate
+1. `scripts/clauder status` shows the candidate (`B-n`) and `scripts/clauder get live`.
+2. Next version is `V-<live+1>`; the counter is in `work/state.json`.
+3. The `/ship V-n` hook creates the version record. Without Claude, create it by editing nothing: run `scripts/ship.sh V-n` and then `scripts/clauder check`.
+4. `scripts/ship.sh V-n` runs `scripts/test.sh` if present, merges `build/B-n` into main, tags `V-n`, runs `scripts/deploy.sh V-n` if present, then `scripts/clauder ship-done V-n`.
+
+## Roll back
+`scripts/ship.sh rollback V-n` reverts the merge of the live version, runs `scripts/deploy.sh`, and marks it rolled back.
+
+## Reports and release package
+Add scheduled scripts under `scripts/` (cron or CI). They write to `reports/` and `release/` and never touch `SPEC.md`.
+
+## Customise
+Edit `scripts/test.sh`, `scripts/deploy.sh` (create them) and `CLAUDER_MAIN` (default branch `main`).

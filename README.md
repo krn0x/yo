@@ -11,8 +11,8 @@ claude                       # start a session; every message must begin with a 
 `clauder init --update` refreshes managed files. Nothing runs in projects without `work/state.json`.
 
 ## Commands
-`/talk-to-me` discuss, may propose · `/tell-me` one answer · `/approved P-n` apply proposal to SPEC.md (hook, no model) · `/build` · `/try` · `/ship V-n` · `/park kind: text` (hook, no model). `/talk-to-me close` closes a thread.
-While `/build`, `/try` or `/ship` runs, only `/park` is accepted; answer its questions with `/<cmd> reply: ...` or `/<cmd> abort`.
+`/talk-to-me` discuss, may propose · `/tell-me` one answer · `/approved P-n` apply proposal to SPEC.md (hook, no model) · `/build` · `/try` · `/ship-it V-n` · `/park kind: text` (hook, no model). `/talk-to-me close` closes a thread.
+While `/build`, `/try` or `/ship-it` runs, only `/park` is accepted; answer its questions with `/<cmd> reply: ...` or `/<cmd> abort`.
 
 ## The wiki
 `work/INDEX.md` lists every item with status and backlinks. Items are `[[T-007]]`-style wikilinks (works in Obsidian). `scripts/clauder show|links|check`.

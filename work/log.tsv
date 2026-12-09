@@ -8,3 +8,8 @@
 2026-12-09T15:37:33	fd109410-a436-4956-a006-fd8f99cefa23	build	B-001	accepted	/build fix: "/approved truncates difs containing a code fence.
 2026-12-09T15:40:16	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-001	accepted	/talk-to-me do i run python3 here with a !?
 2026-12-09T15:41:47	fd109410-a436-4956-a006-fd8f99cefa23	tell-me	Q-001	accepted	/tell-me where we are now? is everything working?
+2026-12-09T15:42:23	fd109410-a436-4956-a006-fd8f99cefa23	approved	P-001	approved	/approved P-001
+2026-12-09T15:42:37	fd109410-a436-4956-a006-fd8f99cefa23	approved	-	rejected	/approved
+2026-12-09T15:42:57	fd109410-a436-4956-a006-fd8f99cefa23	talk-to-me	T-002	accepted	/talk-to-me what happened? /approved didn't work with P-001 or without anything
+2026-12-09T15:44:35	fd109410-a436-4956-a006-fd8f99cefa23	-	-	rejected	I want both
+2026-12-09T15:45:01	fd109410-a436-4956-a006-fd8f99cefa23	build	B-002	accepted	/build P-001 and fix those two problems you identified.

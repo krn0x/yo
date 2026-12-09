@@ -88,7 +88,7 @@ class Flow(unittest.TestCase):
         # build takes no number and builds the same change on its own branch; only /park while running
         self.assertTrue(self.blocked(self.prompt("/yo-build C-002")))
         o = self.prompt("/yo-build"); self.assertIn("build/C-002", o["hookSpecificOutput"]["additionalContext"])
-        self.assertTrue(self.blocked(self.prompt("/yo-tell-me hi")))
+        self.assertTrue(self.blocked(self.prompt("/yo-talk-to-me hi")))
         self.assertIn("Parked ", self.prompt("/yo-park-it defect: x")["reason"])
         self.assertFalse(self.deny("src/theme.py")); self.assertTrue(self.deny("SPEC.md"))
         self.assertTrue(self.deny("work/changes/C-001.md")); self.assertFalse(self.deny("work/changes/C-002.md"))
@@ -109,13 +109,9 @@ class Flow(unittest.TestCase):
         self.run_cl("ship-done", "C-002")
         self.assertEqual(self.state()["live"], "C-002"); self.assertIsNone(self.state()["candidate"])
         self.assertEqual(self.run_cl("get", "live").strip(), "C-002")
-        # tell-me captures the answer verbatim, named after the question
-        self.prompt("/yo-tell-me what is live?"); q = self.nm("what is live?")
-        self.hook("stop", last_assistant_message="C-002 is live.")
-        self.assertIn("C-002 is live.", (self.d / f"work/tell-me/{q}/{q}-answer.md").read_text())
-        self.assertEqual(self.run_cl("path", f"{q}-answer").strip(), f"work/tell-me/{q}/{q}-answer.md")
-        self.assertIn(f'answers: "[[{q}]]"', (self.d / f"work/tell-me/{q}/{q}-answer.md").read_text())
-        self.assertIsNone(self.state()["current"])
+        # /yo-tell-me is retired: the hook says where to ask instead, and opens nothing
+        o = self.prompt("/yo-tell-me what is live?"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn("use /yo-talk-to-me", o["reason"])
+        self.assertIsNone(self.state()["current"]); self.assertNotIn("yo-tell-me", self.run_cl("status"))
         # try + abort
         self.prompt("/yo-try a new idea"); self.hook("stop")
         self.assertTrue(self.blocked(self.prompt("/yo-talk-to-me x")))
@@ -124,7 +120,7 @@ class Flow(unittest.TestCase):
         # wiki integrity and index: one number for the change, names for everything else
         self.assertEqual(self.run_cl("check").strip(), "ok")
         idx = (self.d / "work/INDEX.txt").read_text()
-        for i in ("[[C-001]]", "[[C-002]]", f"[[{T}]]", f"[[{q}]]", f"[[{k}]]"):
+        for i in ("[[C-001]]", "[[C-002]]", f"[[{T}]]", f"[[{k}]]"):
             self.assertIn(i, idx)
         for old in ("[[P-", "[[B-", "[[V-"):
             self.assertNotIn(old, idx)
@@ -272,7 +268,7 @@ class Flow(unittest.TestCase):
 
     def test_migrate_old_layout_and_idempotent(self):
         w = self.d / "work"
-        (w / "tell-me/Q-001").mkdir(); (w / "try/X-001").mkdir(); (w / "talk-to-me/T-001/code").mkdir(parents=True)
+        (w / "tell-me/Q-001").mkdir(parents=True); (w / "try/X-001").mkdir(); (w / "talk-to-me/T-001/code").mkdir(parents=True)
         (w / "tell-me/Q-001/Q-001.md").write_text("---\nid: Q-001\ntype: question\nstatus: closed\ndate: 2026-01-01\n---\n# Q\n")
         (w / "tell-me/Q-001/answer.md").write_text("---\nid: Q-001\ntype: answer\nanswers: [[Q-001]]\n---\n# Answer\n\nyes\n")
         (w / "try/X-001/X-001.md").write_text("---\nid: X-001\ntype: experiment\nstatus: concluded\ndate: 2026-01-01\nfrom: [[K-009]]\n---\n# X\n")
@@ -280,8 +276,10 @@ class Flow(unittest.TestCase):
         (w / "park/K-009.md").write_text("---\nid: K-009\ntype: parked\nstatus: open\ndate: 2026-01-01\n---\nx\n")
         out = self.run_cl("migrate")
         self.assertIn("answer.md -> A-001.md", out); self.assertIn("X-001-result.md", out); self.assertIn("T-001-SPEC.md", out)
-        self.assertTrue((w / "tell-me/Q-001/A-001.md").exists()); self.assertFalse((w / "tell-me/Q-001/answer.md").exists())
-        self.assertIn("yes", (w / "tell-me/Q-001/A-001.md").read_text())
+        self.assertIn("-> work/qna/QNA-001.md", out)
+        qna = (w / "qna/QNA-001.md").read_text()                  # question and answer are one file now
+        self.assertIn("## Answer", qna); self.assertIn("yes", qna); self.assertIn("id: QNA-001", qna)
+        self.assertFalse((w / "tell-me").exists())
         self.assertIn('from: "[[K-009]]"', (w / "try/X-001/X-001.md").read_text())
         self.assertTrue((w / "try/X-001/X-001-result.md").exists() and (w / "talk-to-me/T-001/code/T-001-SPEC.md").exists())
         self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")
@@ -316,6 +314,23 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-talk-to-me x"); self.hook("stop")
         self.assertIsNone(self.state()["audit"])                  # writing the index is never a violation
 
+    def test_old_questions_and_answers_merge_into_qna_files_and_links_follow(self):
+        w = self.d / "work"; q = w / "tell-me/Q-002"; (q / "evidence").mkdir(parents=True)
+        (q / "Q-002.md").write_text("---\nid: Q-002\ntype: question\nstatus: closed\ndate: 2026-01-02\ntitle: why slow\n---\n# Q-002 why slow\n\n## Question\n> why slow\n")
+        (q / "A-002.md").write_text("---\nid: A-002\ntype: answer\ndate: 2026-01-02\nanswers: \"[[Q-002]]\"\n---\n# A-002\n\nAnswer to [[Q-002]].\n\nBecause of the cache.\n")
+        (q / "evidence/log.txt").write_text("evidence\n")
+        (w / "park/K-009.md").write_text("---\nid: K-009\ntype: parked\nstatus: open\ndate: 2026-01-01\n---\nsee [[Q-002]] and [[A-002]]\n")
+        self.run_cl("migrate")
+        n = (w / "qna/QNA-002.md").read_text()
+        self.assertIn("title: why slow", n); self.assertIn("Because of the cache.", n); self.assertIn("## Answer", n)
+        self.assertIn("# QNA-002 why slow", n); self.assertNotIn("[[A-002]]", n); self.assertNotIn("[[Q-002]]", n)
+        self.assertTrue((w / "qna/QNA-002-evidence/log.txt").exists())
+        self.assertFalse((w / "tell-me").exists())
+        self.assertIn("[[QNA-002]] and [[QNA-002]]", (w / "park/K-009.md").read_text())   # every old link follows
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+        self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")              # idempotent
+        self.assertIn("[[QNA-002]]", (self.run_cl("index"), (w / "INDEX.txt").read_text())[1])
+
     def test_template_files_have_distinct_names(self):
         names = [f.name for f in (REPO / "template").rglob("*.md")]
         self.assertEqual(len(names), len(set(names)))
@@ -338,7 +353,7 @@ class Flow(unittest.TestCase):
         self.assertIn("\u26a0 2 file(s) outside the allowlist", self.run_cl("status"))
         self.assertIn("\u26a0 2 file(s)", self.prompt("/yo-enter")["reason"])
         # a clean turn clears the warning; earlier dirt is not flagged again
-        self.prompt("/yo-tell-me anything"); self.hook("stop", last_assistant_message="ok")
+        self.prompt("/yo-talk-to-me anything"); self.hook("stop")
         self.assertIsNone(self.state()["audit"]); self.assertNotIn("\u26a0", self.run_cl("status"))
 
     def test_audit_catches_a_commit_and_allows_product_in_build(self):
@@ -400,17 +415,12 @@ class Flow(unittest.TestCase):
 
     # ---- B-006: live-check findings
 
-    def test_background_agent_result_is_not_rejected_and_replaces_the_interim_answer(self):
-        self.prompt("/yo-tell-me what does it print?")
-        self.hook("stop", last_assistant_message="The agent is still reading; I have no result yet.")
-        q = self.nm("what does it print?"); a = self.d / f"work/tell-me/{q}/{q}-answer.md"
-        self.assertIn("no result yet", a.read_text())
+    def test_background_agent_result_is_not_rejected_and_reopens_the_turn(self):
+        self.prompt("/yo-talk-to-me what does it print?"); self.hook("stop")
         note = "<task-notification>\n<task-id>abc</task-id>\n<status>completed</status>\n</task-notification>"
         self.assertIsNone(self.prompt(note))                       # passes through, not rejected
-        self.assertEqual(self.state()["current"]["cmd"], "yo-tell-me")  # the same turn is reopened
-        self.hook("stop", last_assistant_message="It prints hello.")
-        self.assertIn("It prints hello.", a.read_text()); self.assertNotIn("no result yet", a.read_text())
-        self.assertIsNone(self.state()["current"])
+        self.assertEqual(self.state()["current"]["cmd"], "yo-talk-to-me")  # the same turn is reopened
+        self.hook("stop"); self.assertIsNone(self.state()["current"])
         self.assertNotIn("\trejected\t", (self.d / "work/log.tsv").read_text())
         # after a human message the old turn is no longer reopened, and free text is still rejected
         self.prompt("/yo-talk-to-me x"); self.hook("stop")
@@ -458,7 +468,7 @@ class Flow(unittest.TestCase):
         o = self.prompt("/yo first idea"); self.assertIn(self.nm("first idea"), o["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(self.state()["current"]["cmd"], "yo-talk-to-me")  # /yo is the same command
         self.hook("stop")
-        for old, new in (("talk-to-me", "yo-talk-to-me"), ("tell-me", "yo-tell-me"), ("approved", "yo-approved"),
+        for old, new in (("talk-to-me", "yo-talk-to-me"), ("tell-me", "yo-talk-to-me"), ("yo-tell-me", "yo-talk-to-me"), ("approved", "yo-approved"),
                          ("build", "yo-build"), ("try", "yo-try"), ("ship-it", "yo-ship"), ("park", "yo-park-it"),
                          ("clauder-exit", "yo-exit"), ("clauder-enter", "yo-enter")):
             o = self.prompt(f"/{old} x"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn(f"use /{new}", o["reason"])
@@ -510,13 +520,13 @@ class Flow(unittest.TestCase):
         (d / "work/state.json").write_text(json.dumps(st))
         subprocess.run([sys.executable, str(BIN), "init", str(d), "--update"], check=True, capture_output=True)
         self.assertFalse((d / "scripts/clauder").exists()); self.assertFalse((d / ".claude/commands/talk-to-me.md").exists())
-        self.assertFalse((d / ".claude/agents/clauder-teller.md").exists()); self.assertTrue((d / ".claude/agents/yo-teller.md").exists())
+        self.assertFalse((d / ".claude/agents/clauder-teller.md").exists()); self.assertFalse((d / ".claude/agents/yo-teller.md").exists())
         self.assertTrue((d / ".claude/commands/build.md").exists())  # not ours: left alone
         s = json.loads(sj.read_text()); blob = json.dumps(s)
         self.assertNotIn("scripts/clauder", blob); self.assertEqual(len(s["hooks"]["Stop"]), 1)
         self.assertIn("Edit(/scripts/yo)", s["permissions"]["deny"])
         text = cm.read_text(); self.assertTrue(text.startswith("mine")); self.assertNotIn("clauder", text); self.assertEqual(text.count("yo:begin"), 1)
-        self.assertEqual(self.state()["current"]["cmd"], "yo-tell-me")  # saved state is carried over
+        self.assertEqual(self.state()["current"]["cmd"], "yo-talk-to-me")  # saved state is carried over
 
     def test_footer_offers_propose_and_reject_at_the_right_time(self):
         self.assertNotIn("/yo-propose", self.run_cl("status")); self.prompt("/yo-talk-to-me x"); self.hook("stop")

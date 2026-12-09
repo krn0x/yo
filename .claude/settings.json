@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/clauder\" hook prompt"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/yo\" hook prompt"
           }
         ]
       }
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/clauder\" hook pretool"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/yo\" hook pretool"
           }
         ],
         "matcher": "Write|Edit|MultiEdit|NotebookEdit"
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/clauder\" hook stop"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/yo\" hook stop"
           }
         ]
       }
@@ -39,11 +39,11 @@
       "Edit(/work/INDEX.md)",
       "Edit(/work/config.json)",
       "Edit(/.claude/**)",
-      "Edit(/scripts/clauder)"
+      "Edit(/scripts/yo)"
     ]
   },
   "statusLine": {
     "type": "command",
-    "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; while [ ! -f \"$d/scripts/clauder\" ] && [ \"$d\" != / ]; do d=$(dirname \"$d\"); done; [ -f \"$d/scripts/clauder\" ] && python3 \"$d/scripts/clauder\" statusline"
+    "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; while [ ! -f \"$d/scripts/yo\" ] && [ \"$d\" != / ]; do d=$(dirname \"$d\"); done; [ -f \"$d/scripts/yo\" ] && python3 \"$d/scripts/yo\" statusline"
   }
 }

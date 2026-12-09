@@ -7,22 +7,28 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 24
+    "C": 25
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-025"
+  ],
   "candidate": null,
   "live": "C-024",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "c797cb18c89fdc0e9bb504ce20d4b97f9343fddc",
+    "head": "3e566e2642b313c757ddb06518264fe33da626ba",
     "dirty": {
-      "work/INDEX.txt": "6149a3bc503061b7ddd4e7b10a82c52c96b2784b",
-      "work/changes/C-024.md": "94d590fd5e117050aecdbcf2fe5d4bd930c2b151",
-      "work/log.tsv": "31654e4f43fc3e5943ee04f834fd260e42cc42a1",
-      "work/state.json": "48b0da3cddea222b91e8699e13fe50c4633f9bbb"
+      "work/INDEX.txt": "01184f735c410146bd0024dc0903b8d17cf0e8d3",
+      "work/log.tsv": "414e25609f3826d76da9e93eee8c4c92be34ac3c",
+      "work/state.json": "326b33b3219e728baa4a80664a45c137ad43240f",
+      "work/changes/C-025.md": "836d069faac14325dbb626e806659b90361f4371",
+      "work/talk-to-me/i-tried-yo-try-for/i-tried-yo-try-for.md": "d2db6333e7e8827bf6d695c4f9d645721611767c",
+      "work/talk-to-me/start-a-new-session-clear/start-a-new-session-clear.md": "642eae7e92e37f69ede0f25fb09d48e03514df47",
+      "work/try/that/that-result.md": "40715747ea9d42e86867effdc1ad1a4177daa576",
+      "work/try/that/that.md": "8503296cd0c67378da163ee62f5fe3d7edac998a"
     }
   },
   "audit": null,

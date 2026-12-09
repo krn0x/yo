@@ -10,12 +10,8 @@
   },
   "proposal": "P-001",
   "to_build": [],
-  "candidate": null,
+  "candidate": "B-001",
   "live": null,
   "thread": "T-001",
-  "current": {
-    "cmd": "build",
-    "id": "B-001",
-    "awaiting": false
-  }
+  "current": null
 }

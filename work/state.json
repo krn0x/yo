@@ -10,21 +10,19 @@
     "C": 15
   },
   "proposal": null,
-  "to_build": [
-    "C-015"
-  ],
+  "to_build": [],
   "candidate": null,
-  "live": "C-014",
+  "live": "C-015",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "78e196583f7a4566717847c75a354522bc1d1cc3",
+    "head": "870bbd93d9a5a179abc5dc773734e47c24f44971",
     "dirty": {
-      "work/INDEX.txt": "ead7e21504c5d28797cd720f4bbcafd78b7887e5",
-      "work/log.tsv": "248febf444bac7277b1d35b2350131a40f41714a",
-      "work/state.json": "7b43ebb176cba762c4c6af9384e530bb08f66280",
-      "work/talk-to-me/2026-12-09-are-we-done-have-we/2026-12-09-are-we-done-have-we.md": "dbd98e02e9f2ea6316af6defe6f29d19b770e807"
+      "work/INDEX.txt": "e766ee0f8afe64d090a1b2a9ab9feee3a2aec70c",
+      "work/changes/C-015.md": "a9234e0d8df2a9818132b4bacc26d0d6aed51c04",
+      "work/log.tsv": "b2f13ab47f85f1d0e4d3a36bc2d6664ab49fb119",
+      "work/state.json": "27cbd4b749bc9ccf9cf2c354649b0502431e70cf"
     }
   },
   "audit": null,

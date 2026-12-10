@@ -1051,10 +1051,36 @@ class Flow(unittest.TestCase):
         self.assertIn("refused", "refused" if self.blocked(self.prompt("/yo-park-it")) else "")   # no thread: nothing to park
         self.hook("stop"); self.prompt("/yo should exports be csv"); t = self.state()["thread"]
         f = self.d / f".yo/talk-to-me/{t}/{t}.md"; f.write_text(f.read_text() + "\n## Claude\nCSV first, Excel later.\n"); self.hook("stop")
-        o = self.prompt("/yo-park-it"); self.assertIn(f"Parked the last exchange of {t}", o["reason"])
-        k = [p for p in (self.d / ".yo/park").glob("*.md") if "csv" in p.name][0].read_text()
-        self.assertIn("CSV first, Excel later.", k); self.assertIn(f"[[{t}]]", k); self.assertIn("should exports be csv", k)
-        self.assertEqual(self.state()["thread"], t)                                      # the thread stays open
+        o = self.prompt("/yo-park-it"); self.assertIn(f"Parked the thread {t}", o["reason"])
+        kp = [p for p in (self.d / ".yo/park").glob("*.md") if "csv" in p.name][0]; k = kp.read_text()
+        self.assertIn(f"[[{t}]]", k); self.assertIn("should exports be csv", k)
+        self.assertIsNone(self.state()["thread"])                                       # the thread is closed
+        self.assertIn("parked", (self.d / f".yo/talk-to-me/{t}/{t}.md").read_text())
+        self.hook("stop"); self.prompt(f"/yo {kp.stem}")                                 # bringing it back opens a new thread linked to it
+        t2 = self.state()["thread"]; self.assertNotEqual(t2, t)
+        self.assertIn(f"[[{kp.stem}]]", (self.d / f".yo/talk-to-me/{t2}/{t2}.md").read_text())
+
+    def test_new_thread_is_named_once_and_every_reply_names_it(self):
+        o = self.prompt("/yo how do i set up the clone"); t = self.state()["thread"]
+        self.assertIn(f"yo name {t}", o["hookSpecificOutput"]["additionalContext"])
+        r = subprocess.run([sys.executable, str(self.cl), "name", t, "Bad Name"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        (self.d / f".yo/talk-to-me/{t}/code").mkdir(); (self.d / f".yo/talk-to-me/{t}/code/{t}-SPEC.txt").write_text("x")
+        self.run_cl("name", t, "clone-setup")
+        st = self.state(); self.assertEqual(st["thread"], "clone-setup"); self.assertEqual(st["current"]["id"], "clone-setup")
+        self.assertTrue((self.d / ".yo/talk-to-me/clone-setup/clone-setup.md").exists())
+        self.assertTrue((self.d / ".yo/talk-to-me/clone-setup/code/clone-setup-SPEC.txt").exists())
+        self.assertIn("id: clone-setup", (self.d / ".yo/talk-to-me/clone-setup/clone-setup.md").read_text())
+        self.assertIn("Thread: clone-setup ·", self.run_cl("status"))
+        tp = self.d / "t.jsonl"
+        say = lambda first: tp.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text",
+                  "text": "```\n╷ ╷╭─╮ │ " + first + "\n╰─┤╰─╯ │ hi\n```"}]}}) + "\n")
+        say("hi there"); o = self.hook("stop", transcript_path=str(tp))
+        self.assertEqual(o["decision"], "block"); self.assertIn("Thread: clone-setup", o["reason"])
+        self.prompt("/yo more"); say("Thread: clone-setup"); self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
+        self.prompt("/yo again")                                                         # not the opening turn: no renaming
+        r = subprocess.run([sys.executable, str(self.cl), "name", "clone-setup", "other-name"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
 
     def test_related_items_reach_the_context(self):
         self.prompt("/yo-park-it defect: export button crashes"); self.hook("stop")

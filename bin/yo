@@ -360,7 +360,7 @@ def footer(st, root):
     if st.get("off"):
         return "Yo is OFF (nothing is enforced) · next: /yo"
     warn = f" · ⚠ {len(st['audit']['files'])} file(s) changed that the last command may not change (see log.tsv)" if st.get("audit") else ""
-    return (f"Waiting: proposal {1 if st['proposal'] else 0}/1 · approved, ready to build {len(st['to_build'])} · "
+    return (f"Thread: {st.get('thread') or 'none'} · Waiting: proposal {1 if st['proposal'] else 0}/1 · approved, ready to build {len(st['to_build'])} · "
             f"ready to ship {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st, root))}{warn}")
 
 
@@ -615,13 +615,6 @@ def write_release_scripts(root):
     return plan
 
 
-def config(root):
-    try:
-        return json.loads((Path(root) / WORK / "config.json").read_text())
-    except (OSError, ValueError):
-        return {}
-
-
 def current_branch(root):
     r = git(root, "branch", "--show-current")
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -717,6 +710,31 @@ def ship_done(root, st, vid, rollback_of=None):
         st["candidate"] = None
     st["current"] = None
     save(root, st)
+
+
+def rename_thread(root, st, old, new):
+    """Give a new thread its meaningful name (SPEC section 5): rename its folder and files and rewrite every link to it."""
+    w = Path(root) / WORK
+    src, dst = w / "talk-to-me" / old, w / "talk-to-me" / new
+    src.rename(dst)
+    for f in sorted(dst.rglob("*")):
+        if f.is_file() and f.name.startswith(old):
+            f.rename(f.with_name(new + f.name[len(old):]))
+    link = re.compile(r"\[\[" + re.escape(old) + r"(\|[^\]]*)?\]\]")
+    for f in w.rglob("*.md"):
+        if f.is_symlink():
+            continue
+        t = f.read_text()
+        n = link.sub(lambda m: f"[[{new}{m.group(1) or ''}]]", t)
+        if f == dst / f"{new}.md":
+            n = re.sub(r"(?m)^id: .*$", f"id: {new}", n, count=1)
+        if n != t:
+            f.write_text(n)
+    for k in ("thread", "nameable"):
+        if st.get(k) == old:
+            st[k] = new
+    if st.get("current") and st["current"].get("id") == old:
+        st["current"]["id"] = new
 
 
 def close_open_thread(root, st):
@@ -916,21 +934,16 @@ def on_prompt(root, data):
             if not t or not item_path(root, t) or not item_path(root, t).exists():
                 return reject("Nothing parked: no thread is open, so there is nothing to park. Add the text: /yo-park-it <text>.")
             body = item_path(root, t).read_text()
-            def last(head):
-                parts = re.split(r"(?m)^## ", body)
-                for part in reversed(parts):
-                    if part.startswith(head + "\n"):
-                        return part[len(head) + 1:].strip()
-                return ""
-            human, claude = last("Human"), last("Claude")
-            if not human and not claude:
+            if not re.search(r"(?m)^## Human", body):
                 return reject(f"Nothing parked: the thread {t} has no exchange yet. Add the text: /yo-park-it <text>.")
-            title = re.sub(r"^>\s?", "", human.splitlines()[0]) if human else f"from {t}"
-            k = mk(root, st, "K", title, {"kind": kind, "from": L(t)},
-                   f"## From [[{t}]]\n\n### Human\n{human}\n\n### Claude\n{claude}\n")
+            m0, _ = read_fm(item_path(root, t))
+            k = mk(root, st, "K", t, {"kind": kind, "from": L(t)},
+                   f"## Thread [[{t}]]\n\nParked from the thread: {m0.get('title', t)}\n")
+            set_meta(root, t, status="closed", outcome=f"parked {L(k)}")
+            st["thread"] = None
             save(root, st)
             log(root, sid, name, k, "accepted", prompt)
-            return block(st, f"Parked the last exchange of {t} as {k} ({kind}). The thread stays open. Nothing else ran.", ok=True)
+            return block(st, f"Parked the thread {t} as {k} ({kind}) and closed it. Your next /yo starts a new thread; /yo {k} brings this one back.", ok=True)
         k = mk(root, st, "K", text, {"kind": kind}, f"## Text\n{quote(text)}\n")
         save(root, st)
         log(root, sid, name, k, "accepted", prompt)
@@ -948,7 +961,9 @@ def on_prompt(root, data):
             if links:
                 set_meta(root, t, **{"from": " ".join(links)})
             st["thread"] = t
-            note = f"Opened thread {t}."
+            st["nameable"] = t
+            note = (f"Opened thread {t}. Before anything else, give it a meaningful name of two to four words "
+                    f"(what it is about, not the first words of the message): run `.yo/scripts/yo name {t} <new-name>`, once, in this turn.")
         st["current"] = {"cmd": name, "id": t, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -957,6 +972,7 @@ def on_prompt(root, data):
         return context(f"[yo] {note} File: .yo/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only: write no proposal (the human uses /yo-propose for that). "
                        f"May write: .yo/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
+                       f"Start the reply with the line `Thread: <name>` inside the banner. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-propose":
@@ -975,6 +991,7 @@ def on_prompt(root, data):
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
                        f"(a new one withdraws it). May write: .yo/talk-to-me/{t}/, .yo/changes/. Never edit SPEC.md. "
+                       f"Start the reply with the line `Thread: {t}` inside the banner. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-rejected":
@@ -1219,6 +1236,14 @@ def last_assistant_text(transcript_path, data=None):
         time.sleep(0.1)
 
 
+def thread_line_ok(text, t):
+    """The first line inside the banner names the open thread (SPEC section 7)."""
+    for l in text.splitlines():
+        if "│" in l:
+            return l.split("│", 1)[1].strip().startswith(f"Thread: {t}")
+    return False
+
+
 def has_banner(text):
     return bool(text) and text.lstrip().startswith("```") and MARK[0].strip() in text and "│" in text
 
@@ -1256,6 +1281,9 @@ def on_stop(root, data):
     write_proposed(root, st)
     write_mirror(root)
     cur = st["current"]
+    talk = cur and cur["cmd"] in ("yo", "yo-propose") and st.get("thread")
+    if not data.get("stop_hook_active"):
+        st["nameable"] = None   # a thread is renamed only in the turn that opened it
     if cur:
         audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
         if cur["cmd"] in ("yo", "yo-propose"):
@@ -1270,6 +1298,10 @@ def on_stop(root, data):
         if text is not None and not has_banner(text):
             log(root, data.get("session_id"), "stop", None, "banner-missing", oneline(text, 60))
             return {"decision": "block", "reason": LAST_BANNER_ASK}
+        if text is not None and talk and not thread_line_ok(text, st["thread"]):
+            log(root, data.get("session_id"), "stop", None, "thread-line-missing", oneline(text, 60))
+            return {"decision": "block", "reason": f"Your reply must start with the line `Thread: {st['thread']}` inside the banner. Resend it with that first line, otherwise unchanged."}
+    save(root, st)
 
 
 def protected(rel):
@@ -2353,7 +2385,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done finish stop restore check-protect release-scripts spec watch hook statusline self-update uninstall")
+              "migrate build-done ship-done finish stop restore check-protect release-scripts name spec watch hook statusline self-update uninstall")
         return
     c, a = argv[0], argv[1:]
     if c == "init":
@@ -2487,6 +2519,23 @@ def main(argv):
         if hit:
             print(hit)
             sys.exit(1)
+    elif c == "name":   # Claude names a new thread once, in the turn that opened it
+        if len(a) != 2:
+            die("usage: yo name <thread> <new-name>")
+        old, new = a
+        if st.get("nameable") != old or st.get("thread") != old:
+            die(f"{old} can be renamed only in the turn that opened it")
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}", new):
+            die("a thread name is two to four words, lower case, joined by hyphens (for example trading-clone-setup)")
+        if new != old and name_taken(root, new):
+            die(f"{new} is already taken: pick another")
+        if new != old:
+            rename_thread(root, st, old, new)
+        st["nameable"] = None
+        save(root, st)
+        make_index(root)
+        write_now(root, st)
+        print(f"thread named {new}")
     elif c == "restore":
         r = restore_commands(root)
         print("restored: " + ", ".join(r) if r else "all Yo command files present")

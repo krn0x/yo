@@ -264,3 +264,11 @@
 2026-12-10T06:40:26	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo since we're withdrawing C-026 shouldn't we say that
 2026-12-10T06:41:11	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-2	accepted	/yo-propose
 2026-12-10T06:43:56	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo where is it -- the replaced line
+2026-12-10T06:48:15	948df310-201e-4799-80ee-8cf97c8af84f	yo-approved	C-032	approved	/yo-approved
+2026-12-10T06:48:27	948df310-201e-4799-80ee-8cf97c8af84f	yo-build	C-032	accepted	/yo-build
+2026-12-10T08:02:50	948df310-201e-4799-80ee-8cf97c8af84f	yo	i-hope-uninstall-doesnt-remove	accepted	/yo i hope uninstall doesn't remove SPEC
+2026-12-10T08:04:07	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	C-032	accepted	/yo-ship
+2026-12-10T08:09:24	948df310-201e-4799-80ee-8cf97c8af84f	yo	-	rejected	/yo 1
+2026-12-10T08:22:59	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	-	rejected	/yo-ship after committing
+2026-12-10T08:23:11	948df310-201e-4799-80ee-8cf97c8af84f	yo	-	rejected	/yo 1
+2026-12-10T08:23:44	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	C-032	accepted	/yo-ship reply: 1

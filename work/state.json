@@ -10,28 +10,25 @@
     "C": 32
   },
   "proposal": null,
-  "to_build": [
-    "C-032"
-  ],
-  "candidate": "C-027",
+  "to_build": [],
+  "candidate": "C-032",
   "live": "C-025",
   "thread": null,
-  "current": null,
+  "current": {
+    "cmd": "yo-ship",
+    "id": "C-032",
+    "awaiting": false
+  },
   "off": null,
   "baseline": {
-    "head": "1778b6ca2cb95b0f1fb13f49df60d68d1d2ec47a",
+    "head": "3311ab64a04d82c5188d088885706a70a995fa68",
     "dirty": {
-      "work/INDEX.txt": "307dc41f1a9b77b708cf02573acd4fe5311fa979",
-      "work/changes/C-026.md": "bfd622f0b91d9ea9890622d719699c93816d5e65",
-      "work/changes/C-027.md": "057b81c0cb81f545fb6e31c52b811ceba71155f4",
-      "work/log.tsv": "81df8ffed15d2ef0f5dd05fad4e8b1bf6ab9f351",
-      "work/state.json": "c9fd6c4cd997abb570e21741986cfbfbcbe2f46d",
-      "work/changes/C-028.md": "e606bf3a92075d9bc68e8e160e56f54bc2742e24",
-      "work/changes/C-029.md": "30c99a4142b74b6516f71b60cb00022a4b882ff1",
-      "work/changes/C-030.md": "8f25dcb0a5d422ec2e868eaed64054582fd2a514",
-      "work/changes/C-031.md": "54ee472fb78ee4491689a7381024976f213e28b9",
-      "work/changes/C-032.md": "b2ce3a4c724f117612e4b6179faaf7352e966f3f",
-      "work/talk-to-me/thread-2/thread-2.md": "45b276090d5904ea355f3d5d3597ba1169fb8680"
+      "work/INDEX.txt": "444df79dbbf6d97d70bd043d84bffecc795e5c60",
+      "work/changes/C-027.md": "dfab58fa869eaf07293c4ac14b09a995f0ef0339",
+      "work/changes/C-032.md": "4f7fc9e1e0c775f5ffa6416e03ff94ece70f4fd1",
+      "work/log.tsv": "8643909335b4784f1a8d3041b2643ddf8f9498c4",
+      "work/state.json": "2fd140b88cf345a49abc61b0ffa304e88d51fed0",
+      "work/talk-to-me/i-hope-uninstall-doesnt-remove/i-hope-uninstall-doesnt-remove.md": "bef2811cd49be829b14953d24d1e6b585d213dd7"
     }
   },
   "audit": null,

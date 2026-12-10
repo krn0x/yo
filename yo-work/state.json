@@ -7,25 +7,30 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 36
+    "C": 38
   },
   "proposal": null,
-  "to_build": [],
+  "to_build": [
+    "C-038"
+  ],
   "candidate": null,
   "live": "C-036",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "6f3eeb48d40aa15e7e53bcc3eb186202727a7f4a",
+    "head": "2f266771997714a4b985b591b3a8210e00bc1ad8",
     "dirty": {
-      ".claude/commands/yo-build.md": "73b0fd8457483fef85ad4c366b12e76911e15189",
-      ".claude/commands/yo-ship.md": "88e8aa383ba74bb62cea7cd500dc836877ed397a",
-      ".claude/commands/yo-try.md": "9884c6e3a760a6405b74269daa724968eac11ed2",
-      "yo-work/INDEX.txt": "c211a73e38f9686764f29f63a77164adc7aea1a2",
-      "yo-work/changes/C-036.md": "8f6effd9460b433e75b722e168cb23748adf5f3a",
-      "yo-work/log.tsv": "7b4405c184385ebc62cc5bfc962e813ebb0e7081",
-      "yo-work/state.json": "1b3eb458f7e3a6231ff1f547576bf405e76ca39c"
+      ".claude/commands/yo-enter.md": "gone",
+      ".claude/commands/yo-exit.md": "add926f6029792a2afd35cc7584134e46748a71f",
+      "CLAUDE.md": "778030126aae13c8d7a99bf3fbf498fe3774db63",
+      "yo-work/INDEX.txt": "3c65740a8cf2fc436d2035bd5d2d82a814578cc9",
+      "yo-work/log.tsv": "b773cb34e36d2699f84314a1779b49cb06fbd6a3",
+      "yo-work/rules.md": "b3de213f46eb68d9c6fd0ca60350140f011d4d42",
+      "yo-work/scripts/yo": "4c2d78540695ccf8c43bdecef5a3301ea4eb2fc6",
+      "yo-work/state.json": "8189b406e3214fd520ca6e1fe956f8daf258c932",
+      "yo-work/changes/C-037.md": "f7712af13636923b2ddbc21a141dedfe4fd96be5",
+      "yo-work/talk-to-me/thread-3/thread-3.md": "90591b3f48fa6cdedade44e1f403e71c3972cef5"
     }
   },
   "audit": null,

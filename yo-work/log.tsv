@@ -314,3 +314,15 @@
 2026-12-10T09:24:10	948df310-201e-4799-80ee-8cf97c8af84f	yo-approved	C-036	approved	/yo-approved
 2026-12-10T09:24:16	948df310-201e-4799-80ee-8cf97c8af84f	yo-build	C-036	accepted	/yo-build
 2026-12-10T09:27:35	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	C-036	accepted	/yo-ship
+2026-12-10T09:28:36	948df310-201e-4799-80ee-8cf97c8af84f	yo-exit	-	off	/yo-exit
+2026-12-10T09:28:58	948df310-201e-4799-80ee-8cf97c8af84f	yo	-	on	/yo
+2026-12-10T09:28:58	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo
+2026-12-10T09:30:05	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo i saw that yo-ship doesn't carry the yo banner. i want that. it should never
+2026-12-10T09:31:31	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo also, when yo is off, it should never be the case that the yo-banner appears
+2026-12-10T09:33:44	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo good, and one more thing: when the hook doesn't pass the prompt to claude, i
+2026-12-10T09:38:26	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo on the terminal and claude.ai/code on my laptop/desktop i do see the yo bann
+2026-12-10T09:40:10	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo any possibility that claude doens't run the hook correctly?
+2026-12-10T09:40:44	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo no, forget the phone for now
+2026-12-10T09:41:11	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-3	accepted	/yo-propose
+2026-12-10T09:43:54	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo one more thing. i need to be able to see the full text of the new SPEC.md yo
+2026-12-10T09:45:20	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-3	accepted	/yo-propose

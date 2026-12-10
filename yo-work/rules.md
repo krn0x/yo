@@ -9,4 +9,4 @@
   `╷ ╷╭─╮` / `╰─┤╰─╯` / `╰─╯   `. Hooks draw it on their own messages.
 - If a hook message or `/yo-status` shows `⚠ n file(s) outside the allowlist`, files changed that this command may not write (for example through Bash). Say so and name them; do not hide it.
 - Claude never starts a build, experiment or release on its own.
-- If `yo-work/scripts/yo status` says OFF, the human used `/yo-exit`: these rules are suspended until `/yo-enter`. `SPEC.md` still changes only through proposals; do not edit it while off.
+- If `yo-work/scripts/yo status` says OFF, the human used `/yo-exit`: these rules and the banner mark are suspended until the human types `/yo`. While off, answer questions about Yo plainly from `SPEC.md` and this file, with no mark. `SPEC.md` still changes only through proposals; do not edit it while off.

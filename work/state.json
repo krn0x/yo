@@ -7,27 +7,31 @@
     "B": 9,
     "V": 8,
     "K": 0,
-    "C": 27
+    "C": 32
   },
   "proposal": null,
   "to_build": [
-    "C-027"
+    "C-032"
   ],
-  "candidate": "C-026",
+  "candidate": "C-027",
   "live": "C-025",
   "thread": null,
   "current": null,
   "off": null,
   "baseline": {
-    "head": "0a3c982f51285558a4464d8fff57ef26feb2969e",
+    "head": "1778b6ca2cb95b0f1fb13f49df60d68d1d2ec47a",
     "dirty": {
-      "bin/yo": "733ec6d106b105554a309728bbad5db1a42b6e69",
-      "tests/test_yo.py": "7a0a2f108a38bf24845748ffc898bd2151d43b93",
-      "work/INDEX.txt": "1893113b7ec2e72e4f8bcbe54e9299a3c26f3d28",
-      "work/changes/C-026.md": "8fc58ee9453d78bfb02c424bf463fdfb09909108",
-      "work/log.tsv": "1217409df74855d708e1583957e287580008d8d0",
-      "work/state.json": "43f640aa3b69df6b19013a77f409269bd09e85a4",
-      "work/talk-to-me/what-are-we-shipping/what-are-we-shipping.md": "8b3149b931c55dacb9899c7eb27e461cc4ef440b"
+      "work/INDEX.txt": "307dc41f1a9b77b708cf02573acd4fe5311fa979",
+      "work/changes/C-026.md": "bfd622f0b91d9ea9890622d719699c93816d5e65",
+      "work/changes/C-027.md": "057b81c0cb81f545fb6e31c52b811ceba71155f4",
+      "work/log.tsv": "81df8ffed15d2ef0f5dd05fad4e8b1bf6ab9f351",
+      "work/state.json": "c9fd6c4cd997abb570e21741986cfbfbcbe2f46d",
+      "work/changes/C-028.md": "e606bf3a92075d9bc68e8e160e56f54bc2742e24",
+      "work/changes/C-029.md": "30c99a4142b74b6516f71b60cb00022a4b882ff1",
+      "work/changes/C-030.md": "8f25dcb0a5d422ec2e868eaed64054582fd2a514",
+      "work/changes/C-031.md": "54ee472fb78ee4491689a7381024976f213e28b9",
+      "work/changes/C-032.md": "b2ce3a4c724f117612e4b6179faaf7352e966f3f",
+      "work/talk-to-me/thread-2/thread-2.md": "45b276090d5904ea355f3d5d3597ba1169fb8680"
     }
   },
   "audit": null,

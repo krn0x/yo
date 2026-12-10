@@ -626,6 +626,7 @@ def on_prompt(root, data):
         if name == "yo":
             changed = spec_sha(root) != st["off"].get("spec_sha")
             st["off"] = None
+            st["intro_sid"] = None   # turning Yo on brings the welcome again (SPEC section 6, Welcome)
             save(root, st)
             log(root, sid, "yo", None, "on, spec changed while off" if changed else "on", prompt)
             entered = "Yo was OFF and is now ON." + (

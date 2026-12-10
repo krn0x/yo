@@ -47,6 +47,8 @@ class Flow(unittest.TestCase):
     def unbanner(o):
         """Tests read the message itself: take the text right of the banner's `\u2502`, rejoined on one line."""
         def plain(t):
+            if "\u2502" not in t:   # a plain reply: the /yo-exit confirmation has no banner
+                return t.strip()
             return " ".join(l.split("\u2502", 1)[1].strip() for l in t.splitlines() if "\u2502" in l).strip()
         if o and "reason" in o:
             o["raw"], o["reason"] = o["reason"], plain(o["reason"])
@@ -813,6 +815,63 @@ class Flow(unittest.TestCase):
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse"], check=True, capture_output=True)
         self.assertFalse(old.exists())
         self.prompt("/yo-exit"); self.assertIsNone(self.prompt("what is yo?"))     # the hook adds nothing while off
+
+    def test_banner_check_on_the_last_message(self):
+        tp = self.d / "t.jsonl"
+        def ask(text):
+            tp.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n")
+            return self.hook("stop", transcript_path=str(tp))
+        good = "```\n\u2577 \u2577\u256d\u2500\u256e \u2502 hi\n```"
+        self.assertIsNone(ask(good))
+        o = ask("Plain words, no banner."); self.assertEqual(o["decision"], "block"); self.assertIn("banner", o["raw"])
+        self.assertIsNone(self.hook("stop", transcript_path=str(tp), stop_hook_active=True))   # asked once per turn
+        self.assertIn("banner-missing", (self.d / "yo-work/log.tsv").read_text())
+        tool_only = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}})
+        tp.write_text(tool_only + "\n"); self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
+        self.assertIsNone(self.hook("stop", transcript_path=str(self.d / "missing.jsonl")))     # unreadable: no check
+        self.prompt("/yo-exit"); self.assertIsNone(ask("Plain words while off."))               # no banner is wanted while off
+
+    def test_exit_confirmation_has_no_banner(self):
+        o = self.prompt("/yo-exit"); self.assertNotIn("\u2502", o["raw"]); self.assertTrue(o["raw"].startswith("\u2713 Yo is OFF"))
+
+    def test_hook_records_commands_it_answers_in_the_thread(self):
+        self.prompt("/yo a topic"); self.hook("stop")
+        self.prompt("/yo-park-it spec: later"); self.prompt("/yo-status")
+        t = (self.d / f"yo-work/talk-to-me/{self.nm('a topic')}/{self.nm('a topic')}.md").read_text()
+        self.assertIn("## Yo\n> /yo-park-it spec: later", t); self.assertIn("> /yo-status", t); self.assertIn("Parked", t)
+        self.newp("A change"); scratch = self.d / "s.txt"; scratch.write_text((self.d / "SPEC.md").read_text() + "\n- more\n")
+        self.run_cl("diff", self.state()["proposal"], str(scratch)); self.hook("stop")
+        self.prompt("/yo-approved")       # closes the thread: the reply goes into the change file
+        self.assertIn("> /yo-approved", (self.d / "yo-work/changes/C-001.md").read_text())
+
+    def test_hook_errors_are_logged_blocked_and_shown(self):
+        st = self.state(); st["thread"] = "no-such-thread"; (self.d / "yo-work/state.json").write_text(json.dumps(st))
+        o = self.hook("prompt", prompt="/yo-propose notes")      # a bug while handling: blocked, not passed through
+        self.assertEqual(o["decision"], "block"); self.assertIn("hit an error", o["reason"]); self.assertIn("Nothing was changed", o["reason"])
+        self.assertIn("hook-error", (self.d / "yo-work/log.tsv").read_text())
+        self.assertIn("prompt:", self.state()["hook_error"])
+
+    def test_introduction_once_per_session(self):
+        a = self.prompt("/yo first")["hookSpecificOutput"]["additionalContext"]; self.assertIn("Introduce Yo once", a)
+        self.hook("stop")
+        b = self.prompt("/yo second")["hookSpecificOutput"]["additionalContext"]; self.assertNotIn("Introduce Yo once", b)
+        self.hook("stop")
+        c = self.hook("prompt", prompt="/yo third", session_id="s2")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Introduce Yo once", c)
+
+    def test_yo_spec_shows_the_proposed_spec_and_proposed_txt(self):
+        self.assertIn("no proposal is live", self.run_cl("spec", "--once"))
+        self.prompt("/yo a topic"); self.newp("Add a line")
+        scratch = self.d / "s.txt"; scratch.write_text((self.d / "SPEC.md").read_text().replace("How the product should behave.", "How it behaves, changed.") + "\n- extra\n")
+        self.run_cl("diff", self.state()["proposal"], str(scratch)); self.hook("stop")
+        out = self.run_cl("spec", "--once")
+        self.assertIn("proposal C-001", out); self.assertIn("+ How it behaves, changed.", out); self.assertIn("- How the product should behave.", out)
+        self.assertIn("  ## Build and release", out)                    # unchanged lines are shown too
+        d = self.run_cl("spec", "--once", "--diff"); self.assertIn("+ - extra", d); self.assertLess(len(d), len(out))
+        prop = (self.d / "yo-work/PROPOSED.txt").read_text()
+        self.assertIn("How it behaves, changed.", prop); self.assertNotIn("+ ", prop.splitlines()[0])
+        self.assertIn("How the product should behave.", (self.d / "SPEC.md").read_text())   # SPEC.md itself is untouched
+        self.assertTrue(self.deny("yo-work/PROPOSED.txt"))
 
     def test_exit_clears_a_command_left_running(self):
         self.prompt("/yo-build fix: a defect")              # running, never finished (as after a crash)

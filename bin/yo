@@ -70,11 +70,11 @@ DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)")   # the
 RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats these as the same note as SPEC.md and the like
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 WORK = "yo-work"   # everything Yo adds to a project lives in this one folder (SPEC section 4)
-ALWAYS_DENY = ("yo-work/state.json", "yo-work/log.tsv", "yo-work/INDEX.txt", "yo-work/INDEX.md", "yo-work/NOW.txt", "yo-work/config.json",
+ALWAYS_DENY = ("yo-work/state.json", "yo-work/log.tsv", "yo-work/INDEX.txt", "yo-work/INDEX.md", "yo-work/NOW.txt", "yo-work/PROPOSED.txt", "yo-work/config.json",
                ".claude/", "yo-work/scripts/yo")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
-                 "baseline": None, "audit": None, "last_turn": None}
+                 "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None}
 
 
 def die(msg, code=1):
@@ -577,12 +577,14 @@ def warn_line(st):
     return ""
 
 
-def block(st, msg, ok=False):
-    """A reply the hook gives without a model call: a done or refused mark, then plain sentences."""
+def block(st, msg, ok=False, plain=False):
+    """A reply the hook gives without a model call: a done or refused mark, then plain sentences.
+    `plain` leaves the banner off: the /yo-exit confirmation, because Yo is off from that moment."""
     w = warn_line(st)
     if "OFF" in msg:
         w = ""   # the message itself already says so
-    return {"decision": "block", "reason": banner(f"{'✓' if ok else '✗'} {msg}" + (f"\n{w}" if w else ""))}
+    text = f"{'✓' if ok else '✗'} {msg}" + (f"\n{w}" if w else "")
+    return {"decision": "block", "reason": text if plain else banner(text)}
 
 
 CMD_LIST = ("/yo to talk, /yo-propose to draft a change, /yo-status to see where things stand "
@@ -608,6 +610,7 @@ def status_text(root, st):
         f"candidate: {desc(st['candidate']) if st['candidate'] else 'none'}",
         f"live:      {st['live'] or 'none'}",
         "running:   " + (f"/{cur['cmd']} {cur['id']}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
+        "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
         "audit:     " + (f"{len(audit['files'])} file(s) outside the allowlist: {', '.join(audit['files'][:5])}" if audit else "clean"),
     ])
 
@@ -630,9 +633,9 @@ def on_prompt(root, data):
                 " SPEC.md changed while Yo was off: say so, and that the change goes through /yo and /yo-propose or is "
                 "reverted (git checkout SPEC.md)." if changed else "")
         elif esc == "yo-exit":
-            return block(st, "Yo is already off. Type /yo to turn it back on.")
+            return block(st, "Yo is already off. Type /yo to turn it back on.", plain=True)
         elif name in ("yo-enter", "clauder-enter"):
-            return block(st, f"/{name} is retired. Type /yo to turn Yo back on.")
+            return block(st, f"/{name} is retired. Type /yo to turn Yo back on.", plain=True)
         else:
             return None
     if prompt.startswith("<task-notification>"):
@@ -660,7 +663,7 @@ def on_prompt(root, data):
         st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
         save(root, st)
         log(root, sid, esc, None, "off", prompt)
-        return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo to turn it back on." + cleared, ok=True)
+        return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo to turn it back on." + cleared, ok=True, plain=True)
     if not m:
         log(root, sid, "-", None, "rejected", prompt)
         return block(st, "I didn't run that: a message has to start with a command. Begin with " + CMD_LIST + ".")
@@ -885,6 +888,93 @@ def on_prompt(root, data):
     return None
 
 
+def proposed_spec(root, st):
+    """SPEC.md as it would be if the live proposal were approved: (text, proposal id or None). The diff is applied to a copy."""
+    cur = (Path(root) / "SPEC.md").read_text()
+    pid = st.get("proposal")
+    if not pid or not item_path(root, pid) or not item_path(root, pid).exists():
+        return cur, None
+    m = DIFF_RE.search(read_fm(item_path(root, pid))[1])
+    if not m or not m.group(1).strip():
+        return cur, pid
+    diff = m.group(1) + ("" if m.group(1).endswith("\n") else "\n")
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "SPEC.md").write_text(cur)
+        r = subprocess.run(["patch", "-p1", "-s", "--no-backup-if-mismatch", "-d", d], input=diff, capture_output=True, text=True)
+        return ((Path(d) / "SPEC.md").read_text() if r.returncode == 0 else cur), pid
+
+
+def write_proposed(root, st):
+    """yo-work/PROPOSED.txt: the full spec as it would be if the live proposal were approved. No model tokens."""
+    try:
+        text, _ = proposed_spec(root, st)
+        (Path(root) / WORK / "PROPOSED.txt").write_text(text)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def render_spec(root, st, only_changes=False, color=False):
+    cur = (Path(root) / "SPEC.md").read_text().splitlines()
+    new_text, pid = proposed_spec(root, st)
+    new = new_text.splitlines()
+    ops = difflib.SequenceMatcher(None, cur, new, autojunk=False).get_opcodes()
+    add = sum(j2 - j1 for t, i1, i2, j1, j2 in ops if t in ("insert", "replace"))
+    rem = sum(i2 - i1 for t, i1, i2, j1, j2 in ops if t in ("delete", "replace"))
+    g, r, z = ("\033[32m", "\033[31m", "\033[0m") if color else ("", "", "")
+    head = (f"proposal {pid}: {add} line(s) added, {rem} removed" if pid else "no proposal is live: this is the current SPEC.md")
+    if pid and not (add or rem):
+        head += " (it has no diff yet)"
+    out = [head, "=" * min(len(head), 72)]
+    for k, (t, i1, i2, j1, j2) in enumerate(ops):
+        if t == "equal":
+            seg = new[j1:j2]
+            if only_changes:   # two lines of context around each change
+                if k == 0:
+                    seg = seg[-2:]
+                elif k == len(ops) - 1:
+                    seg = seg[:2]
+                elif len(seg) > 4:
+                    seg = seg[:2] + ["..."] + seg[-2:]
+            out += ["  " + l for l in seg]
+            continue
+        out += [f"{r}- {l}{z}" for l in cur[i1:i2]]
+        out += [f"{g}+ {l}{z}" for l in new[j1:j2]]
+    return "\n".join(out) + "\n"
+
+
+LAST_BANNER_ASK = ("Your last reply did not carry the yo banner. Resend it exactly: one code block holding the small yo mark, "
+                   "a `│`, then the message. No other text.")
+
+
+def last_assistant_text(transcript_path):
+    """The text of the last assistant message in a Claude Code transcript (JSON lines); None when it cannot be read."""
+    try:
+        lines = Path(transcript_path).read_text().splitlines()
+    except (OSError, TypeError):
+        return None
+    for line in reversed(lines[-400:]):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        msg = e.get("message") if isinstance(e.get("message"), dict) else e
+        if (e.get("type") or msg.get("role")) != "assistant":
+            continue
+        c = msg.get("content")
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            t = "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text").strip()
+            if t:
+                return t
+            return None   # the last assistant entry only called a tool
+    return None
+
+
+def has_banner(text):
+    return bool(text) and text.lstrip().startswith("```") and MARK[0].strip() in text and "│" in text
+
+
 def write_now(root, st):
     """yo-work/NOW.txt: a live copy of the open thread for reading beside Claude. No model tokens; the thread file stays the record."""
     t = st.get("thread")
@@ -900,16 +990,22 @@ def on_stop(root, data):
     if st.get("off"):
         return
     write_now(root, st)
+    write_proposed(root, st)
     cur = st["current"]
-    if not cur:
-        return
-    audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
-    if cur["cmd"] in ("yo", "yo-propose"):
-        st["current"] = None
-        st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
-    else:
-        cur["awaiting"] = True
-    save(root, st)
+    if cur:
+        audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
+        if cur["cmd"] in ("yo", "yo-propose"):
+            st["current"] = None
+            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
+        else:
+            cur["awaiting"] = True
+        save(root, st)
+    # Every reply carries the banner while Yo is on. Checked once per turn (stop_hook_active means Claude is already redoing it).
+    if not data.get("stop_hook_active") and data.get("transcript_path"):
+        text = last_assistant_text(data["transcript_path"])
+        if text is not None and not has_banner(text):
+            log(root, data.get("session_id"), "stop", None, "banner-missing", oneline(text, 60))
+            return {"decision": "block", "reason": LAST_BANNER_ASK}
 
 
 def protected(rel):
@@ -942,7 +1038,7 @@ def cmd_allows(c, i, rel):
 
 # ---- post-turn audit: finds writes the tool hook cannot see, such as Bash
 
-EXEMPT = ("yo-work/state.json", "yo-work/log.tsv", "yo-work/INDEX.txt", "yo-work/INDEX.md", "yo-work/NOW.txt")  # written by the hooks themselves
+EXEMPT = ("yo-work/state.json", "yo-work/log.tsv", "yo-work/INDEX.txt", "yo-work/INDEX.md", "yo-work/NOW.txt", "yo-work/PROPOSED.txt")  # written by the hooks themselves
 
 
 def snapshot(root):
@@ -1018,6 +1114,26 @@ def on_pretool(root, data):
     return deny(f"I held back a write to {rel}. While you're in /{cur['cmd']}, {allowed_text(cur['cmd'], cur['id'])}.{fix}")
 
 
+INTRO = ("Introduce Yo once: begin your reply with one banner line saying Yo is on and that the human is working on SPEC.md "
+         "with Claude under Yo (spec-driven development inside Claude Code).")
+
+
+def record(root, st, prompt, reply):
+    """A command the hook answered is written into the open thread (or the change file once an approval closed the thread)."""
+    try:
+        t = st.get("thread")
+        p = item_path(root, t) if t else None
+        if not p or not p.exists():
+            m = re.search(r"\bC-\d{3,}\b", reply) if re.match(r"/yo-(approved|rejected)", prompt) else None
+            p = item_path(root, m.group(0)) if m else None
+        if p and p.exists():
+            plain = " ".join(l.split("│", 1)[1].strip() if "│" in l else l.strip() for l in reply.splitlines() if l.strip())
+            with open(p, "a") as f:
+                f.write(f"\n## Yo\n> {oneline(prompt, 200)}\n{plain}\n")
+    except OSError:
+        pass
+
+
 def cmd_hook(ev):
     try:
         data = json.load(sys.stdin)
@@ -1026,7 +1142,33 @@ def cmd_hook(ev):
     root = find_root(data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if not root:
         return
-    out = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop}[ev](root, data)
+    try:
+        out = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop}[ev](root, data)
+        if ev == "prompt" and out:
+            st = load(root)
+            prompt = (data.get("prompt") or "").strip()
+            if out.get("decision") == "block":
+                if prompt.startswith("/yo") and not st.get("off") or prompt.startswith("/yo-exit"):
+                    record(root, st, prompt, out["reason"])
+            elif not st.get("off") and out.get("hookSpecificOutput", {}).get("additionalContext") is not None \
+                    and st.get("intro_sid") != data.get("session_id"):
+                out["hookSpecificOutput"]["additionalContext"] += " " + INTRO
+                st["intro_sid"] = data.get("session_id")
+                save(root, st)
+    except Exception as e:   # a hook that crashes fails open; log it, show it in /yo-status, and block a prompt instead
+        msg = f"{ev}: {type(e).__name__}: {e}"[:200]
+        try:
+            st = load(root)
+            st["hook_error"] = msg
+            save(root, st)
+            log(root, data.get("session_id"), "hook-error", None, "error", msg)
+            off = bool(st.get("off"))
+        except Exception:
+            off = False
+        if ev == "prompt" and not off:
+            print(json.dumps({"decision": "block", "reason": banner(
+                "✗ Yo hit an error and did not run that. Nothing was changed. The details are in yo-work/log.tsv and /yo-status.")}))
+        return
     if out:
         print(json.dumps(out))
 
@@ -1218,7 +1360,7 @@ def migrate(root):
 HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "pretool"),
          ("Stop", None, "stop")]
-DENY = ["Edit(/yo-work/state.json)", "Edit(/yo-work/log.tsv)", "Edit(/yo-work/INDEX.txt)", "Edit(/yo-work/INDEX.md)", "Edit(/yo-work/NOW.txt)", "Edit(/yo-work/config.json)",
+DENY = ["Edit(/yo-work/state.json)", "Edit(/yo-work/log.tsv)", "Edit(/yo-work/INDEX.txt)", "Edit(/yo-work/INDEX.md)", "Edit(/yo-work/NOW.txt)", "Edit(/yo-work/PROPOSED.txt)", "Edit(/yo-work/config.json)",
         "Edit(/.claude/**)", "Edit(/yo-work/scripts/yo)"]
 OLD_DENY = ["Edit(/scripts/clauder)", "Edit(/scripts/yo)", "Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)",
             "Edit(/work/INDEX.md)", "Edit(/work/NOW.txt)", "Edit(/work/config.json)"]   # before yo-work/
@@ -1501,7 +1643,7 @@ def migrate_work_folder(proj):
 
 
 def yo_ignore_lines():
-    return ["talk-to-me/*/code/", "try/*/tree/", "NOW.txt"]
+    return ["talk-to-me/*/code/", "try/*/tree/", "NOW.txt", "PROPOSED.txt"]
 
 
 def cmd_init(args):
@@ -1694,7 +1836,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done finish stop hook statusline self-update uninstall")
+              "migrate build-done ship-done finish stop spec watch hook statusline self-update uninstall")
         return
     c, a = argv[0], argv[1:]
     if c == "init":
@@ -1773,6 +1915,23 @@ def main(argv):
         ok, info = do_approve(root, st, a[0])
         print(info)
         sys.exit(0 if ok else 1)
+    elif c == "spec":
+        flags = [x for x in a if x.startswith("--")]
+        color = sys.stdout.isatty() and "--no-color" not in flags and not os.environ.get("NO_COLOR")
+        draw = lambda: render_spec(root, load(root), "--diff" in flags, color)
+        if "--once" in flags or not sys.stdout.isatty():
+            print(draw(), end="")
+        else:
+            last = None
+            try:
+                while True:
+                    cur = draw()
+                    if cur != last:
+                        print("\033[2J\033[H" + cur, end="", flush=True)
+                        last = cur
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                print()
     elif c == "watch":
         now = root / WORK / "NOW.txt"
         last = None

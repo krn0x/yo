@@ -1068,6 +1068,14 @@ class Flow(unittest.TestCase):
         a = self.prompt("/yo the relay check")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("relayed-status-is-checked-wrongly", a)                           # relay ~ relayed, check ~ checked
 
+    def test_related_leaves_out_withdrawn_and_marks_rejected(self):
+        self.prompt("/yo exports"); self.newp("Exports as csv"); self.hook("stop")
+        self.prompt("/yo-propose"); self.newp("Exports as excel"); self.hook("stop")   # withdraws the csv one
+        self.prompt("/yo-rejected not now"); self.hook("stop")
+        a = self.prompt("/yo-build fix: exports broken")
+        ctx = json.dumps(a)
+        self.assertNotIn("Exports as csv", ctx); self.assertIn("(rejected)", ctx)
+
     def test_helper_messages_pass_and_nothing_stays_stuck(self):
         self.prompt("/yo a topic")                                                        # turn running, no Stop yet
         self.assertIsNone(self.prompt('<agent-message from="x">report</agent-message>'))  # not refused, not recorded

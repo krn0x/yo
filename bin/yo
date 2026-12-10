@@ -428,12 +428,15 @@ def related(root, item, message):
         out += [i for _, i in sorted(dated, reverse=True)]
         seen, names = set(), []
         for n in out:
-            if n and n != item and n != "SPEC" and n not in seen and item_path(root, n) and item_path(root, n).exists():
+            if n and n != item and n != "SPEC" and n not in seen and item_path(root, n) and item_path(root, n).exists() \
+                    and read_fm(item_path(root, n))[0].get("status") != "withdrawn":   # replaced by a later proposal
                 seen.add(n)
                 names.append(n)
         def show(n):
-            t = read_fm(item_path(root, n))[0].get("title", "")
-            return f"{n} ({oneline(t, 50)})" if t and t != n else n
+            m = read_fm(item_path(root, n))[0]
+            t = m.get("title", "")
+            mark = " (rejected)" if m.get("status") == "rejected" else ""
+            return (f"{n} ({oneline(t, 50)})" if t and t != n else n) + mark
         return ", ".join(show(n) for n in names[:8])
     except Exception:
         return ""

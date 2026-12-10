@@ -205,3 +205,70 @@
 2026-12-09T21:12:15	29c491c6-3577-42ee-820d-12136c7d0379	yo	thread	accepted	/yo I say we do't ship build and ship for other repos, we keep those only for th
 2026-12-09T21:13:03	29c491c6-3577-42ee-820d-12136c7d0379	yo-propose	thread	accepted	/yo-propose. Also drop the "Answer in" blah blah at the beginning of your respon
 2026-12-09T21:16:09	29c491c6-3577-42ee-820d-12136c7d0379	yo	thread	accepted	/yo tell me which folders in work will actually show up in new repos
+2026-12-09T21:17:35	29c491c6-3577-42ee-820d-12136c7d0379	yo-approved	C-026	approved	/yo-approved
+2026-12-09T21:17:42	29c491c6-3577-42ee-820d-12136c7d0379	yo-build	C-026	accepted	/yo-build
+2026-12-09T21:21:43	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo what are we shipping
+2026-12-09T21:22:17	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo so describe what yo will do for other repos here
+2026-12-09T21:22:56	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo and how would someonein that repo build and ship
+2026-12-09T21:23:33	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo so i should be able to yo-exit here also and build, if i want?
+2026-12-09T21:24:20	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo can i test it by yo-exiting and then coming back here and asking you to log 
+2026-12-09T21:25:11	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo i'm not sure if we should ship this. tell me how yo currently handles build 
+2026-12-09T21:25:43	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo explain it better
+2026-12-09T21:26:43	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo i mean - in another repo, how does yo know how to build or ship? assume that
+2026-12-09T21:27:28	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo so where are we
+2026-12-09T21:28:15	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo what files does yo touch i any repo?
+2026-12-09T21:41:04	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo What if there's already a spec md
+2026-12-09T21:43:03	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo What if there's already a work directory
+2026-12-09T21:44:47	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo where are we now
+2026-12-09T21:45:33	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo summarize this candidate
+2026-12-09T21:50:01	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo are we getting Claude responses but not showing everything to the user in yo
+2026-12-09T21:50:58	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo how does that help the user
+2026-12-09T21:54:44	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo Does it keep the context length shorter
+2026-12-09T21:56:01	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo will context length increase if we also show the original response
+2026-12-09T21:59:07	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo no. The thread file is super important. Let's do something better. Let's may
+2026-12-09T22:00:22	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo The idea being the user can always keep it open to the side of Claude?
+2026-12-09T22:01:02	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo can yo control it
+2026-12-09T22:01:31	29c491c6-3577-42ee-820d-12136c7d0379	yo	what-are-we-shipping	accepted	/yo sounds good
+2026-12-09T22:01:59	29c491c6-3577-42ee-820d-12136c7d0379	yo-propose	what-are-we-shipping	accepted	/yo-propose
+2026-12-09T22:03:24	29c491c6-3577-42ee-820d-12136c7d0379	yo-approved	C-027	approved	/yo-approved
+2026-12-09T22:08:22	29c491c6-3577-42ee-820d-12136c7d0379	yo-build	C-027	accepted	/yo-build
+2026-12-09T22:15:24	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo
+2026-12-09T22:18:20	948df310-201e-4799-80ee-8cf97c8af84f	yo-status	-	accepted	/yo-status
+2026-12-09T22:18:43	948df310-201e-4799-80ee-8cf97c8af84f	yo-exit	-	off	/yo-exit
+2026-12-09T22:30:45	948df310-201e-4799-80ee-8cf97c8af84f	yo-enter	-	on	/yo-enter
+2026-12-09T22:32:23	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo what next
+2026-12-10T05:38:02	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo what does the build candidate do
+2026-12-10T05:38:51	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo wtf does 26 do?
+2026-12-10T05:40:36	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo i slept over it and i think instead of denying build and ship what I need is
+2026-12-10T05:41:25	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo how does RUNBOOK differ
+2026-12-10T05:44:54	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo this is good. I also need yo to be 100% inside a dot folder (maybe .yo-work 
+2026-12-10T05:48:54	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo good catch. Can obsidian out of the box read a dot folder if it's the overal
+2026-12-10T05:50:53	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo No need for a dot folder then, maybe just call it yo-work instead of work, j
+2026-12-10T05:52:34	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo im afraid of what you just said. What do you mean by everything? What I mean
+2026-12-10T05:54:01	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo tell me what we're changing and to end now
+2026-12-10T05:55:05	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-2	accepted	/yo-propose
+2026-12-10T05:57:13	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo why can't we have the recipe in SPEC itself? Otherwise the human has to watc
+2026-12-10T05:59:15	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-2	accepted	/yo-propose and make sure I can read on my phone the proposed full spec. I'm up 
+2026-12-10T06:06:29	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo build:none? Why? So how come yo-build is working in this repo?
+2026-12-10T06:07:18	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-2	accepted	/yo-propose
+2026-12-10T06:17:25	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo i see you're still saying "Build, try and ship are only for the Yo repo" in 
+2026-12-10T06:18:34	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo no need if ultimately I'll see the later approvals.
+2026-12-10T06:22:00	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo when does the audit happen
+2026-12-10T06:22:39	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo i meant the audit of build and ship
+2026-12-10T06:23:55	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo okay let me explain. We are trying to ship a feature where yo understands ho
+2026-12-10T06:24:55	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo it's clear to me as the user that it should happen at init
+2026-12-10T06:34:14	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo spending tokens is fine. repu with no SPEC.MD needs to get a comprehensive o
+2026-12-10T06:35:59	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-2	accepted	/yo-propose
+2026-12-10T06:37:38	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo can the user make changes to the proposal at any time
+2026-12-10T06:38:42	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo fair enough. Now tell me -- what are the changes from live to the latest pro
+2026-12-10T06:40:26	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo since we're withdrawing C-026 shouldn't we say that
+2026-12-10T06:41:11	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-2	accepted	/yo-propose
+2026-12-10T06:43:56	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-2	accepted	/yo where is it -- the replaced line
+2026-12-10T06:48:15	948df310-201e-4799-80ee-8cf97c8af84f	yo-approved	C-032	approved	/yo-approved
+2026-12-10T06:48:27	948df310-201e-4799-80ee-8cf97c8af84f	yo-build	C-032	accepted	/yo-build
+2026-12-10T08:02:50	948df310-201e-4799-80ee-8cf97c8af84f	yo	i-hope-uninstall-doesnt-remove	accepted	/yo i hope uninstall doesn't remove SPEC
+2026-12-10T08:04:07	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	C-032	accepted	/yo-ship
+2026-12-10T08:09:24	948df310-201e-4799-80ee-8cf97c8af84f	yo	-	rejected	/yo 1
+2026-12-10T08:22:59	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	-	rejected	/yo-ship after committing
+2026-12-10T08:23:11	948df310-201e-4799-80ee-8cf97c8af84f	yo	-	rejected	/yo 1
+2026-12-10T08:23:44	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	C-032	accepted	/yo-ship reply: 1

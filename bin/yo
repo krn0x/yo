@@ -71,7 +71,7 @@ RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats 
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 WORK = ".yo"   # everything Yo adds to a project lives in this one folder (SPEC section 4)
 ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/NOW.txt", ".yo/PROPOSED.txt", ".yo/SPEC.md", ".yo/config.json",
-               ".claude/", ".yo/scripts/yo")
+               ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None}
@@ -1152,6 +1152,26 @@ def record(root, st, prompt, reply):
         pass
 
 
+def restore_commands(root):
+    """Copy back any Yo command or agent file missing from .claude/ (git removes them when an untrack commit arrives).
+    The copies live in .yo/commands/ and .yo/agents/, written by `yo init`. Returns the restored paths."""
+    done = []
+    for sub in ("commands", "agents"):
+        src = Path(root) / WORK / sub
+        if not src.is_dir():
+            continue
+        for f in sorted(src.glob("*.md")):
+            dst = Path(root) / ".claude" / sub / f.name
+            if not dst.exists():
+                try:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(f, dst)
+                    done.append(f".claude/{sub}/{f.name}")
+                except OSError:
+                    pass
+    return done
+
+
 def cmd_hook(ev):
     try:
         data = json.load(sys.stdin)
@@ -1161,6 +1181,16 @@ def cmd_hook(ev):
     if not root:
         return
     try:
+        if ev == "prompt":
+            restored = restore_commands(root)
+            if restored:
+                log(root, data.get("session_id"), "restore", None, "restored", " ".join(restored)[:200])
+                word = (data.get("prompt") or "").strip().split(maxsplit=1)
+                name = word[0].lstrip("/") if word and word[0].startswith("/") else None
+                if name and f".claude/commands/{name}.md" in restored:   # the message went through without its command file
+                    print(json.dumps({"decision": "block", "reason": banner(
+                        "✗ Yo's command files were missing and are restored; send that again.")}))
+                    return
         out = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop}[ev](root, data)
         if ev == "prompt" and out:
             st = load(root)
@@ -1379,7 +1409,7 @@ HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "pretool"),
          ("Stop", None, "stop")]
 DENY = ["Edit(/.yo/state.json)", "Edit(/.yo/log.tsv)", "Edit(/.yo/INDEX.txt)", "Edit(/.yo/INDEX.md)", "Edit(/.yo/NOW.txt)", "Edit(/.yo/PROPOSED.txt)", "Edit(/.yo/SPEC.md)", "Edit(/.yo/config.json)",
-        "Edit(/.claude/**)", "Edit(/.yo/scripts/yo)"]
+        "Edit(/.claude/**)", "Edit(/.yo/scripts/yo)", "Edit(/.yo/commands/**)", "Edit(/.yo/agents/**)"]
 OLD_DENY = ["Edit(/scripts/clauder)", "Edit(/scripts/yo)", "Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)",
             "Edit(/work/INDEX.md)", "Edit(/work/NOW.txt)", "Edit(/work/config.json)"]   # before .yo/
 # Finds .yo/scripts/yo from CLAUDE_PROJECT_DIR or the current directory upwards, so it works from any subfolder.
@@ -1733,7 +1763,9 @@ def protect_git(proj):
     tracked = [t for t in tracked if t.startswith((".yo/", "yo-work/", "work/")) or re.match(r"\.claude/(commands/yo[^/]*|agents/yo-[^/]*)\.md$", t) or t.endswith("settings.local.json")]
     if tracked:
         git(proj, "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", *tracked)
-        notes.append(f"stopped tracking {len(tracked)} Yo file(s); they stay on disk and in old commits")
+        notes.append(f"stopped tracking {len(tracked)} Yo file(s); they stay on disk and in old commits. When this commit reaches"
+                     " another checkout (a merge, a pull in another clone) git deletes Yo's command files there;"
+                     " the next prompt there, or `yo init --update`, restores them")
     return notes
 
 
@@ -1760,8 +1792,12 @@ def cmd_init(args):
         removed.append("scripts/clauder")
     for sub in ("commands", "agents"):
         (proj / ".claude" / sub).mkdir(parents=True, exist_ok=True)
+        (proj / WORK / sub).mkdir(parents=True, exist_ok=True)   # copies, so Yo can restore what git removes
         for f in (tpl / sub).glob("*.md"):
+            if update and not (proj / ".claude" / sub / f.name).exists():
+                removed.append(f"restored .claude/{sub}/{f.name}")
             shutil.copy2(f, proj / ".claude" / sub / f.name)
+            shutil.copy2(f, proj / WORK / sub / f.name)
     for rel, marker in OLD_FILES.items():  # only files that are ours: the description line must match
         f = proj / ".claude" / rel
         if f.exists() and marker in f.read_text():
@@ -1815,7 +1851,7 @@ def cmd_init(args):
     learned = learn_project(proj, update, analyse)
     print(f"yo {'updated' if update else 'installed'} in {proj}")
     if removed:
-        print("  moved or removed: " + ", ".join(removed))
+        print("  moved, removed or restored: " + ", ".join(removed))
     if moved:
         print(f"  migrated {len(moved)} file(s) to the current names and header quoting (see `.yo/scripts/yo migrate`)")
     print("  commands: " + " ".join("/" + c for c in CMDS) )
@@ -1935,7 +1971,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done finish stop spec watch hook statusline self-update uninstall")
+              "migrate build-done ship-done finish stop restore spec watch hook statusline self-update uninstall")
         return
     c, a = argv[0], argv[1:]
     if c == "init":
@@ -2056,6 +2092,9 @@ def main(argv):
     elif c == "ship-done":
         ship_done(root, st, a[0], a[a.index("--rollback-of") + 1] if "--rollback-of" in a else None)
         print(footer(load(root), root))
+    elif c == "restore":
+        r = restore_commands(root)
+        print("restored: " + ", ".join(r) if r else "all Yo command files present")
     elif c == "stop":
         i = a[0] if a else (st["current"] or {}).get("id")
         cur = st["current"]

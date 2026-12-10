@@ -22,6 +22,7 @@ if [ "${1:-}" = rollback ]; then
   [ -s "$patch_file" ] || { echo "nothing to roll back in $live"; exit 1; }
   git apply -R --index "$patch_file"
   git commit -q -m "rollback $live (back to $target)"
+  $CL restore >/dev/null   # git may have removed Yo's command files
   run_step deploy "$target"
   $CL ship-done "$target" --rollback-of "$live"
   commit_state "work: $target live (rolls back $live)"
@@ -37,6 +38,7 @@ run_step test
 git checkout "$MAIN"
 git merge --no-ff "build/$cand" -m "ship $cand"
 git tag "$cand"
+$CL restore >/dev/null   # a merge that untracks Yo files deletes them from disk
 run_step deploy "$cand"
 $CL ship-done "$cand"
 commit_state "work: $cand live"

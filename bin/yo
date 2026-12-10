@@ -410,7 +410,9 @@ def related(root, item, message):
     """Names Claude should know about for this turn (SPEC section 9): the item's link neighbours, then items whose titles
     share a meaningful word with the message. Computed on the spot; nothing is stored."""
     try:
-        words = {w for w in re.findall(r"[a-z0-9][a-z0-9-]{2,}", (message or "").lower()) if w not in STOP_WORDS}
+        def stems(text):   # "relay", "relayed" and "relaying" are one word: compare the first five letters
+            return {w[:5] for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 and w not in STOP_WORDS}
+        words = stems(message)
         back = backlinks(root)
         out = []
         if item and item_path(root, item) and item_path(root, item).exists():
@@ -420,7 +422,7 @@ def related(root, item, message):
         dated = []
         for i in items:
             m, _ = read_fm(item_path(root, i))
-            tw = set(re.findall(r"[a-z0-9][a-z0-9-]{2,}", (m.get("title", "") + " " + i).lower())) - STOP_WORDS
+            tw = stems(m.get("title", "") + " " + i.replace("-", " "))
             if words & tw:
                 dated.append((m.get("date", ""), i))
         out += [i for _, i in sorted(dated, reverse=True)]

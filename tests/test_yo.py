@@ -1063,6 +1063,11 @@ class Flow(unittest.TestCase):
         c = self.prompt("/yo zebra")["hookSpecificOutput"]["additionalContext"]          # same thread: its links still show
         self.assertIn("related:", c) if "[[" in (self.d / f".yo/talk-to-me/{self.state()['thread']}/{self.state()['thread']}.md").read_text() else None
 
+    def test_related_matches_word_stems(self):
+        self.prompt("/yo-park-it defect: relayed status is checked wrongly"); self.hook("stop")
+        a = self.prompt("/yo the relay check")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("relayed-status-is-checked-wrongly", a)                           # relay ~ relayed, check ~ checked
+
     def test_helper_messages_pass_and_nothing_stays_stuck(self):
         self.prompt("/yo a topic")                                                        # turn running, no Stop yet
         self.assertIsNone(self.prompt('<agent-message from="x">report</agent-message>'))  # not refused, not recorded

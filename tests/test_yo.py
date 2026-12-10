@@ -188,13 +188,12 @@ class Flow(unittest.TestCase):
         subprocess.run(["git", "add", "-A"], cwd=self.d); subprocess.run(["git", "commit", "-qm", "build"], cwd=self.d)
         self.hook("stop"); self.assertTrue(self.state()["current"]["awaiting"])
         self.assertTrue(self.blocked(self.prompt("/yo-ship")))
-        self.assertFalse(self.blocked(self.prompt("/yo-build reply: yes use dark")))
+        self.assertFalse(self.blocked(self.prompt("/yo-build yes use dark")))
         self.run_cl("build-done", "C-002", "fail"); self.assertEqual(self.state()["to_build"], ["C-002"])   # stays queued
         self.prompt("/yo-build"); self.run_cl("branch", "C-002")   # retried under the same number, same branch
         self.run_cl("build-done", "C-002", "pass")
         self.assertEqual(self.state()["candidate"], "C-002"); self.assertEqual(self.state()["to_build"], [])
         # ship: no number to type; the change number is the version
-        self.assertTrue(self.blocked(self.prompt("/yo-ship C-002")))
         o = self.prompt("/yo-ship"); self.assertIn("Release C-002", o["hookSpecificOutput"]["additionalContext"])
         self.assertFalse(self.deny("yo-work/changes/C-002.md"))
         self.run_cl("ship-done", "C-002")
@@ -206,7 +205,10 @@ class Flow(unittest.TestCase):
         # try + abort
         self.prompt("/yo-try a new idea"); self.hook("stop")
         self.assertTrue(self.blocked(self.prompt("/yo x")))
-        self.assertTrue(self.blocked(self.prompt("/yo-try abort")) is True)
+        o = self.prompt("/yo-try never mind, stop")                 # any sentence continues a waiting command
+        self.assertIn("never mind, stop", (self.d / f"yo-work/try/{self.nm('a new idea')}/{self.nm('a new idea')}.md").read_text())
+        self.assertIn("yo-work/scripts/yo stop", o["hookSpecificOutput"]["additionalContext"])
+        self.run_cl("stop", self.nm("a new idea"))                   # what Claude runs when the sentence says stop
         self.assertIsNone(self.state()["current"])
         # wiki integrity and index: one number for the change, names for everything else
         self.assertEqual(self.run_cl("check").strip(), "ok")
@@ -234,8 +236,10 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.prompt("/yo-approved")["reason"].startswith("\u2713 Approved C-001"))
         self.assertTrue(self.prompt("/yo-approved")["reason"].startswith("\u2717 Nothing to approve"))
         self.prompt("/yo-build"); self.hook("stop")
-        self.assertTrue(self.prompt("/yo-build abort")["reason"].startswith("\u2713 Aborted C-001"))
+        self.assertFalse(self.blocked(self.prompt("/yo-build stop, I changed my mind")))
+        self.assertIn("stopped /yo-build C-001", self.run_cl("stop", "C-001"))
         self.assertEqual(self.state()["to_build"], ["C-001"])   # still queued, can be retried
+        self.assertIn("status: failed", (self.d / "yo-work/changes/C-001.md").read_text())
 
     def test_inactive_project_is_noop(self):
         other = Path(tempfile.mkdtemp())
@@ -309,11 +313,11 @@ class Flow(unittest.TestCase):
 
     def test_escape_hatch_off_and_on(self):
         log = lambda: (self.d / "yo-work/log.tsv").read_text().splitlines()
-        # exit is refused while a command is running
+        # exit clears a command left as running, so nothing traps the project
         self.prompt("/yo-try an idea")
-        o = self.prompt("/yo-exit"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIsNone(self.state()["off"])
-        self.hook("stop"); self.assertTrue(self.prompt("/yo-exit")["reason"].startswith("\u2717 "))
-        self.prompt("/yo-try abort")
+        self.hook("stop"); self.prompt("/yo-enter")
+        o = self.prompt("/yo-exit"); self.assertTrue(o["reason"].startswith("\u2713 Yo is OFF")); self.assertIn("I cleared it", o["reason"])
+        self.assertIsNone(self.state()["current"]); self.prompt("/yo-enter")
         # exit
         o = self.prompt("/yo-exit"); self.assertTrue(o["reason"].startswith("\u2713 Yo is OFF"))
         self.assertIn("OFF", o["reason"].splitlines()[-1]); self.assertIsNotNone(self.state()["off"])
@@ -433,7 +437,7 @@ class Flow(unittest.TestCase):
             self.prompt(cmd)
             self.assertIsNone(self.state()["thread"])
             t = thread_status(text); self.assertIn("status: closed", t); self.assertIn("outcome: no change, moved on", t)
-            self.hook("stop"); self.prompt(cmd.split()[0] + " abort")
+            self.hook("stop"); self.run_cl("stop", self.state()["current"]["id"])
         self.prompt("/yo third"); self.hook("stop")                            # the next /yo opens a new thread
         self.assertEqual(self.state()["thread"], self.nm("third"))
         o = self.prompt("/yo close"); self.assertEqual(self.state()["thread"], self.nm("third"))   # "close" is just a message now
@@ -758,17 +762,59 @@ class Flow(unittest.TestCase):
         self.run_cl("diff", "C-001", str(self.d / "o.md")); self.hook("stop")
         self.assertIn("/yo-rejected", self.run_cl("status"))
 
+    def test_a_sentence_continues_a_waiting_command_and_stop_clears_it(self):
+        self.prompt("/yo a topic"); self.newp("Add a line")
+        scratch = self.d / "s.txt"; scratch.write_text((self.d / "SPEC.md").read_text() + "\n- extra\n")
+        self.run_cl("diff", self.state()["proposal"], str(scratch)); self.hook("stop"); self.prompt("/yo-approved")
+        self.prompt("/yo-build"); self.hook("stop")
+        self.assertTrue(self.state()["current"]["awaiting"])
+        o = self.prompt("/yo-build")                                     # waiting, but no sentence: asked for one
+        self.assertTrue(self.blocked(o)); self.assertIn("with what you want", o["reason"])
+        o = self.prompt("/yo-ship now"); self.assertTrue(self.blocked(o)); self.assertIn("is waiting for you", o["reason"])
+        self.assertNotIn("abort", o["reason"]); self.assertNotIn("reply:", o["reason"])
+        self.assertIn("waiting for you: say /yo-build again", self.prompt("/yo-status")["reason"])
+        o = self.prompt("/yo-build use postgres, not sqlite")
+        self.assertIn("use postgres, not sqlite", (self.d / "yo-work/changes/C-001.md").read_text())
+        self.assertFalse(self.state()["current"]["awaiting"])
+        self.assertIn("confirm", o["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue(self.blocked(self.prompt("/yo-build again")))   # still working: the hint is /yo-exit, not abort
+        self.assertIn("/yo-exit", self.prompt("/yo-build again")["reason"])
+        self.hook("stop"); self.run_cl("stop", "C-001")
+        self.assertIsNone(self.state()["current"]); self.assertEqual(self.state()["to_build"], ["C-001"])
+        r = subprocess.run([sys.executable, str(self.cl), "stop", "C-001"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)                              # nothing is running now
+
+    def test_ship_reads_rollback_from_the_sentence(self):
+        sh = lambda *a: subprocess.run(a, cwd=self.d, check=True, capture_output=True)
+        st = self.state(); st["live"] = "C-002"; st["candidate"] = None
+        for i, s_ in (("C-001", "retired"), ("C-002", "live")):
+            p = self.d / f"yo-work/changes/{i}.md"
+            p.write_text(f"---\nid: {i}\ntype: change\nstatus: {s_}\ndate: 2026-01-01\ntitle: t\n---\n# {i}\n")
+        (self.d / "yo-work/state.json").write_text(json.dumps(st))
+        o = self.prompt("/yo-ship roll it back please")
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("roll back", ctx); self.assertIn("ship.sh rollback", ctx); self.assertIn("confirmation", ctx)
+        self.assertIn("roll it back please", (self.d / "yo-work/changes/C-002.md").read_text())
+
+    def test_exit_clears_a_command_left_running(self):
+        self.prompt("/yo-build fix: a defect")              # running, never finished (as after a crash)
+        self.assertIsNotNone(self.state()["current"])
+        o = self.prompt("/yo-exit"); self.assertIn("I cleared it", o["reason"])
+        self.assertIsNone(self.state()["current"]); self.assertIsNotNone(self.state()["off"])
+
+
+
+
 
 class Gate(Flow):
     """Build and ship follow the Build and release section of SPEC.md; without it they are refused."""
 
     def test_missing_section_refuses_build_and_ship(self):
         (self.d / "SPEC.md").write_text("# Spec\n")
-        for c in ("/yo-build fix: x", "/yo-ship"):
-            o = self.prompt(c)
-            self.assertTrue(self.blocked(o), c)
-            self.assertTrue(o["reason"].startswith("✗"), o["reason"])
-            self.assertIn("Build and release", o["reason"])
+        o = self.prompt("/yo-build fix: x")
+        self.assertTrue(self.blocked(o)); self.assertTrue(o["reason"].startswith("✗"), o["reason"])
+        self.assertIn("Build and release", o["reason"])
+        self.assertTrue(self.blocked(self.prompt("/yo-ship")))     # nothing to ship either: no candidate
         self.assertIsNone(self.state()["current"])
 
     def test_stale_section_refuses_until_updated(self):

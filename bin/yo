@@ -337,7 +337,7 @@ def legal(st, root):
     if cur:
         n = ["/yo-park-it", "/yo-status"]
         if cur.get("awaiting"):
-            n += [f"/{cur['cmd']} reply:", f"/{cur['cmd']} abort"]
+            n += [f"/{cur['cmd']} <your answer, or tell it to stop>"]
         return n
     n = ["/yo", "/yo-try", "/yo-park-it", "/yo-status"]
     if st["thread"]:
@@ -606,7 +606,7 @@ def status_text(root, st):
         f"to build:  {', '.join(st['to_build']) or 'none'}",
         f"candidate: {desc(st['candidate']) if st['candidate'] else 'none'}",
         f"live:      {st['live'] or 'none'}",
-        "running:   " + (f"/{cur['cmd']} {cur['id']}" + (" (waiting for you)" if cur.get("awaiting") else "") if cur else "nothing"),
+        "running:   " + (f"/{cur['cmd']} {cur['id']}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
         "audit:     " + (f"{len(audit['files'])} file(s) outside the allowlist: {', '.join(audit['files'][:5])}" if audit else "clean"),
     ])
 
@@ -649,13 +649,17 @@ def on_prompt(root, data):
         return block(st, "Yo is already on. Nothing to do.")
     if esc == "yo-exit":
         cur = st["current"]
-        if cur:
-            log(root, sid, esc, None, "rejected", prompt)
-            return block(st, f"I didn't turn Yo off: /{cur['cmd']} {cur['id']} is still running. Let it finish, or type `/{cur['cmd']} abort` to stop it.")
+        cleared = ""
+        if cur:   # a command left as running (a crashed session) must not trap the project: exit clears it
+            final = {"yo-build": "failed", "yo-try": "concluded"}.get(cur["cmd"])
+            if final and item_path(root, cur["id"]) and item_path(root, cur["id"]).exists():
+                set_meta(root, cur["id"], status=final)
+            st["current"] = None
+            cleared = f" /{cur['cmd']} {cur['id']} was still running; I cleared it" + (f" and marked it {final}." if final else ".")
         st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
         save(root, st)
         log(root, sid, esc, None, "off", prompt)
-        return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo-enter to turn it back on.", ok=True)
+        return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo-enter to turn it back on." + cleared, ok=True)
     if not m:
         log(root, sid, "-", None, "rejected", prompt)
         return block(st, "I didn't run that: a message has to start with a command. Begin with " + CMD_LIST + ".")
@@ -679,7 +683,8 @@ def on_prompt(root, data):
         log(root, sid, name, None, "accepted", prompt)
         return block(st, status_text(root, st), ok=True)
 
-    if name in ("yo-build", "yo-ship") and not re.match(r"(reply:|abort\b|rollback\b)", args):
+    continuing = bool(cur and name == cur["cmd"] and cur.get("awaiting"))
+    if name in ("yo-build", "yo-ship") and not continuing and not (name == "yo-ship" and not st["candidate"]):
         rs = release_state(root)
         if rs == "missing":
             return reject(f"/{name} didn't run: SPEC.md has no 'Build and release' section yet. "
@@ -691,29 +696,27 @@ def on_prompt(root, data):
 
     # a long-running command owns the session
     if cur and name != "yo-park-it":
-        if name == cur["cmd"] and cur.get("awaiting") and re.match(r"(reply:|abort\b)", args):
+        if continuing:
             i, p = cur["id"], item_path(root, cur["id"])
-            if args.startswith("abort"):
-                final = {"yo-build": "failed", "yo-try": "concluded"}.get(name)
-                if final:
-                    set_meta(root, i, status=final)
-                st["current"] = None
-                save(root, st)
-                log(root, sid, name, i, "aborted", prompt)
-                return block(st, f"Aborted {i}.", ok=True)
+            if not args:
+                return reject(f"/{cur['cmd']} {i} is waiting for you. Say /{cur['cmd']} again with what you want: "
+                              "an answer, a change of plan, or that it should stop.")
             with open(p, "a") as f:
-                f.write(f"\n## Human reply\n{quote(args[len('reply:'):])}\n")
+                f.write(f"\n## Human reply\n{quote(args)}\n")
             cur["awaiting"] = False
             begin_turn(root, st)
             save(root, st)
             log(root, sid, name, i, "accepted", prompt)
-            return context(f"[yo] Human reply under /{name} {i}; continue it. "
+            return context(f"[yo] Human reply under /{name} {i}; read it and do what it says: go on, change course, or stop. "
+                           f"To stop, run `yo-work/scripts/yo stop {i}` and say what you left as it was; never undo finished work. "
+                           f"Say in one line what you understood; if it is unclear, ask one question and do nothing. "
+                           f"Before a release or a rollback that the sentence asks for, ask the human to confirm. "
                            f"Reply recorded in {p.relative_to(root)}. Do not print a status line.")
         if cur.get("awaiting"):
-            return reject(f"/{cur['cmd']} {cur['id']} is waiting for your answer. Type `/{cur['cmd']} reply: <your answer>` "
-                          f"or `/{cur['cmd']} abort`. Only /yo-park-it and /yo-status work meanwhile.")
+            return reject(f"/{cur['cmd']} {cur['id']} is waiting for you. Say /{cur['cmd']} again with your answer, "
+                          f"or tell it to stop. Only /yo-park-it and /yo-status work meanwhile.")
         return reject(f"/{name} didn't run: /{cur['cmd']} {cur['id']} is still working. "
-                      f"/yo-park-it and /yo-status work meanwhile; `/{cur['cmd']} abort` stops it.")
+                      f"/yo-park-it and /yo-status work meanwhile. If it is stuck, /yo-exit clears it.")
 
     if name == "yo-park-it":
         mm = re.match(r"(spec|try|defect)\s*:\s*(.+)", args, re.S)
@@ -823,7 +826,7 @@ def on_prompt(root, data):
         log(root, sid, name, b, "accepted", prompt)
         return context(f"[yo] Build {b}. Input: {what}. Branch build/{b}: run `yo-work/scripts/yo branch {b}`. "
                        f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
-                       f"the last release tag. If SPEC.md is ambiguous, stop and ask (reply goes through /yo, /yo-propose, /yo-approved). "
+                       f"the last release tag. If SPEC.md is ambiguous, stop and ask (the answer goes through /yo, /yo-propose, /yo-approved). "
                        f"May write: product files, yo-work/changes/{b}.md (its Build section). Finish with `yo-work/scripts/yo build-done {b} pass|fail`.")
 
     if name == "yo-try":
@@ -842,34 +845,41 @@ def on_prompt(root, data):
         return context(f"[yo] Experiment {x}. First fill in the Question, Budget (default: {budget}) and Kill criterion "
                        f"sections of yo-work/try/{x}/{x}.md. Work in a git worktree at yo-work/try/{x}/tree. Stop at the budget. "
                        f"Write yo-work/try/{x}/{x}-result.md. Experiment code is never merged. If you need the human for a login "
-                       f"or a manual check, ask and stop; they answer with `/yo-try reply:`. End with `yo-work/scripts/yo finish {x}`.")
+                       f"or a manual check, ask and stop; they answer by typing `/yo-try` again with a sentence. End with `yo-work/scripts/yo finish {x}`.")
 
     if name == "yo-ship":
-        if args.strip() == "rollback":
-            r = retired_versions(root)
-            if not st["live"] or not r:
-                return reject("Nothing to roll back to: there is no earlier version.")
-            tgt, v = r[-1], st["live"]
-            extra = f"Rollback: live {v} goes back to {tgt}. Run `yo-work/scripts/ship.sh rollback`."
-        else:
-            if args:
-                return reject("/yo-ship takes no number: it ships the one candidate. Type /yo-ship, or /yo-ship rollback to go back.")
-            if not st["candidate"] or status_of(root, st["candidate"]) != "built":
-                return reject("Nothing to ship: no build has passed its tests. Type /yo-build first.")
-            v = st["candidate"]
-            extra = "Run `yo-work/scripts/ship.sh` after stating what ships: the spec delta since the last release tag."
+        r = retired_versions(root)
+        cand = st["candidate"] if st["candidate"] and status_of(root, st["candidate"]) == "built" else None
+        back = (st["live"], r[-1]) if st["live"] and r else None
+        if not cand and not back:
+            return reject("Nothing to ship: no build has passed its tests, and there is no earlier version to go back to. "
+                          "Type /yo-build first.")
+        v = cand or st["live"]
+        options = []
+        if cand:
+            options.append(f"ship the candidate {cand}: run `yo-work/scripts/ship.sh` after stating what ships (the spec delta since the last release tag)")
+        if back:
+            options.append(f"roll back: live {back[0]} goes back to {back[1]}, by `yo-work/scripts/ship.sh rollback`")
+        extra = ("Read the human's sentence, if any, and do what it says. Options: " + "; or ".join(options) + ". "
+                 "A bare /yo-ship is the go-ahead to ship the candidate. A rollback needs the human's confirmation first: "
+                 "say what you understood and stop, and they confirm by saying /yo-ship again. If the sentence is unclear, "
+                 "ask one question and do nothing. The script refuses when its own preconditions fail.")
         rec = item_path(root, v)
-        if "## Ship" not in rec.read_text():
-            with open(rec, "a") as f:
+        text = rec.read_text()
+        with open(rec, "a") as f:
+            if "## Ship" not in text:
                 f.write("\n## Ship\n")
+            if args:
+                f.write(f"\n## Human\n{quote(args)}\n")
         close_open_thread(root, st)
         st["current"] = {"cmd": name, "id": v, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, v, "accepted", prompt)
-        return context(f"[yo] Release {v}. {extra} Steps live in RUNBOOK.md. Record the spec delta, documents and "
+        also = f", {item_path(root, back[0]).relative_to(root)}" if back and cand else ""
+        return context(f"[yo] Release {v}. {extra} Steps live in yo-work/RUNBOOK.md. Record the spec delta, documents and "
                        f"rollback notes in the Ship section of {rec.relative_to(root)}. May write: dist/ release/ reports/, "
-                       f"{rec.relative_to(root)}. The script marks it live; do not edit state.")
+                       f"{rec.relative_to(root)}{also}. The script marks it live; do not edit state.")
     return None
 
 
@@ -1682,7 +1692,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done finish hook statusline self-update uninstall")
+              "migrate build-done ship-done finish stop hook statusline self-update uninstall")
         return
     c, a = argv[0], argv[1:]
     if c == "init":
@@ -1786,6 +1796,18 @@ def main(argv):
     elif c == "ship-done":
         ship_done(root, st, a[0], a[a.index("--rollback-of") + 1] if "--rollback-of" in a else None)
         print(footer(load(root), root))
+    elif c == "stop":
+        i = a[0] if a else (st["current"] or {}).get("id")
+        cur = st["current"]
+        if not cur or cur["id"] != i:
+            die("nothing to stop: that command is not running")
+        final = {"yo-build": "failed", "yo-try": "concluded"}.get(cur["cmd"])
+        if final:
+            set_meta(root, i, status=final)
+        st["current"] = None
+        save(root, st)
+        log(root, None, cur["cmd"], i, "stopped", "stop")
+        print(f"stopped /{cur['cmd']} {i}" + (f" (marked {final})" if final else ""))
     elif c == "finish":
         i = a[0] if a else (st["current"] or {}).get("id")
         if i and (st["current"] or {}).get("cmd") == "yo-try":

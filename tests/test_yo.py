@@ -50,6 +50,10 @@ class Flow(unittest.TestCase):
             if "\u2502" not in t:   # a plain reply: the /yo-exit confirmation has no banner
                 return t.strip()
             return " ".join(l.split("\u2502", 1)[1].strip() for l in t.splitlines() if "\u2502" in l).strip()
+        ctx = ((o or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
+        if "<<<yo-relay\n" in ctx:   # a relayed answer reads like the old blocked one: decision + reason
+            text = ctx.split("<<<yo-relay\n", 1)[1].split("\nyo-relay>>>", 1)[0]
+            o = {"decision": "block", "reason": text, "relayed": True, "context": ctx}
         if o and "reason" in o:
             o["raw"], o["reason"] = o["reason"], plain(o["reason"])
         h = (o or {}).get("hookSpecificOutput") or {}
@@ -77,6 +81,22 @@ class Flow(unittest.TestCase):
         o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / path)})
         return bool(o and o["hookSpecificOutput"]["permissionDecision"] == "deny")
 
+    def deny_raw(self, path):
+        o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / path)})
+        return o["hookSpecificOutput"]["raw"]
+
+    def test_relay_turn_allows_no_tools_and_checks_the_reply(self):
+        tp = self.d / "t.jsonl"
+        o = self.prompt("/yo-status"); self.assertTrue(o["relayed"]); self.assertIn("thread:", o["reason"])
+        self.assertTrue(self.deny("src/anything.py"))                       # no tools while relaying
+        self.assertEqual(self.hook("pretool", tool_name="Bash", tool_input={"command": "ls"})["hookSpecificOutput"]["permissionDecision"], "deny")
+        wrapped = "```\n" + "\n".join("       \u2502 " + l for l in o["raw"].splitlines()) + "\n```"
+        tp.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": wrapped}]}}) + "\n")
+        self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
+        self.assertIsNone(self.hook("pretool", tool_name="Bash", tool_input={"command": "ls"}))   # relay over: tools are back
+        self.prompt("/yo-park-it an idea"); self.prompt("/yo hi")             # an unanswered relay ends with the next message
+        self.assertFalse(self.deny(".yo/talk-to-me/" + self.state()["thread"] + "/x.md"))
+
     def test_write_denials_are_plain_and_say_what_is_allowed(self):
         def why(path):
             o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / path)})
@@ -86,14 +106,16 @@ class Flow(unittest.TestCase):
         self.prompt("/yo x"); t = self.state()["thread"]
         r = why("SPEC.md")
         self.assertIn("only .yo/talk-to-me/%s/ may change" % t, r); self.assertIn("/yo-approved", r)
-        self.assertIn("hook manages", why(".yo/state.json")); self.assertNotIn("Pending:", r)
+        self.assertIn("hook manages", why(".yo/state.json")); self.assertNotIn("Waiting:", r)
 
     def test_every_hook_message_carries_the_banner(self):
         MARK = ["\u2577 \u2577\u256d\u2500\u256e", "\u2570\u2500\u2524\u2570\u2500\u256f", "\u2570\u2500\u256f   "]
-        raw = self.prompt("hello")["raw"].splitlines()
-        self.assertTrue(raw[0].startswith(MARK[0] + " \u2502 \u2717"), raw)
+        o = self.prompt("hello")                                 # relayed: Claude draws the banner around the hook's text
+        self.assertTrue(o["relayed"]); self.assertTrue(o["raw"].startswith("\u2717 "))
+        self.assertIn("inside the yo banner", o["context"]); self.assertIn("do not answer, act on", o["context"])
+        self.hook("stop")
+        raw = self.deny_raw("SPEC.md").splitlines()                # a write denial is still drawn by the hook
         for i in range(3): self.assertTrue(raw[i].startswith(MARK[i] + " \u2502"), raw)
-        self.assertTrue(all(l.startswith("       \u2502") or "\u2502" in l for l in raw))
         d = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / "SPEC.md")})
         self.assertTrue(d["hookSpecificOutput"]["raw"].startswith(MARK[0]))
 
@@ -182,7 +204,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.blocked(self.prompt("/yo-build C-002")))
         o = self.prompt("/yo-build"); self.assertIn("build/C-002", o["hookSpecificOutput"]["additionalContext"])
         self.assertTrue(self.blocked(self.prompt("/yo hi")))
-        self.assertIn("Parked ", self.prompt("/yo-park-it defect: x")["reason"])
+        self.assertIn("Parked ", self.prompt("/yo-park-it defect: x")["reason"]); self.hook("stop")
         self.assertFalse(self.deny("src/theme.py")); self.assertTrue(self.deny("SPEC.md"))
         self.assertTrue(self.deny(".yo/changes/C-001.md")); self.assertFalse(self.deny(".yo/changes/C-002.md"))
         self.run_cl("branch", "C-002")
@@ -225,7 +247,7 @@ class Flow(unittest.TestCase):
         for text in ("hello", "/whatever", "/yo-approved", "/yo-build", "/yo-ship", "/yo-park-it junk", "/yo-talk-to-me close"):
             r = self.prompt(text)["reason"]
             self.assertTrue(r.startswith("\u2717 "), (text, r))
-            self.assertNotIn("Pending:", r)
+            self.assertNotIn("Waiting:", r)
         self.assertTrue(self.prompt("/yo-park-it spec: x")["reason"].startswith("\u2713 "))
         self.prompt("/yo a topic"); self.hook("stop")
         o = self.prompt("/yo-talk-to-me close"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn("is retired. Type /yo", o["reason"])
@@ -355,7 +377,7 @@ class Flow(unittest.TestCase):
 
     def test_old_state_without_off_still_loads(self):
         s = self.state(); s.pop("off", None); (self.d / ".yo/state.json").write_text(json.dumps(s))
-        self.assertIn("Pending:", self.run_cl("status"))
+        self.assertIn("Waiting:", self.run_cl("status"))
 
     # ---- B-006: file names, header quoting, migration
 
@@ -584,8 +606,8 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.state()["audit"]["files"], ["SPEC.md", "src/a.py"])
         v = [l.split("\t") for l in (self.d / ".yo/log.tsv").read_text().splitlines() if "\tviolation\t" in l]
         self.assertEqual([x[-1] for x in v], ["SPEC.md", "src/a.py"])
-        self.assertIn("\u26a0 2 file(s) outside the allowlist", self.run_cl("status"))
-        self.assertIn("2 file(s) outside the allowlist", self.prompt("/yo-status")["reason"])
+        self.assertIn("\u26a0 2 file(s) changed that the last command may not change", self.run_cl("status"))
+        self.assertIn("2 file(s) changed that the last command may not change", self.prompt("/yo-status")["reason"])
         # a clean turn clears the warning; earlier dirt is not flagged again
         self.prompt("/yo anything"); self.hook("stop")
         self.assertIsNone(self.state()["audit"]); self.assertNotIn("\u26a0", self.run_cl("status"))
@@ -830,7 +852,10 @@ class Flow(unittest.TestCase):
         tool_only = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}})
         tp.write_text(tool_only + "\n"); self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
         self.assertIsNone(self.hook("stop", transcript_path=str(self.d / "missing.jsonl")))     # unreadable: no check
-        self.prompt("/yo-exit"); self.assertIsNone(ask("Plain words while off."))               # no banner is wanted while off
+        o = self.prompt("/yo-exit")
+        self.assertIsNotNone(ask("Something else."))                                            # a relay must repeat the result
+        self.assertIsNone(ask(o["raw"]))                                                          # plain confirmation: accepted
+        self.assertIsNone(ask("Plain words while off."))                                         # no banner is wanted while off
 
     def test_exit_confirmation_has_no_banner(self):
         o = self.prompt("/yo-exit"); self.assertNotIn("\u2502", o["raw"]); self.assertTrue(o["raw"].startswith("\u2713 Yo is OFF"))
@@ -853,12 +878,12 @@ class Flow(unittest.TestCase):
         self.assertIn("prompt:", self.state()["hook_error"])
 
     def test_introduction_once_per_session(self):
-        a = self.prompt("/yo first")["hookSpecificOutput"]["additionalContext"]; self.assertIn("Introduce Yo once", a)
+        a = self.prompt("/yo first")["hookSpecificOutput"]["additionalContext"]; self.assertIn("Welcome the human once", a)
         self.hook("stop")
-        b = self.prompt("/yo second")["hookSpecificOutput"]["additionalContext"]; self.assertNotIn("Introduce Yo once", b)
+        b = self.prompt("/yo second")["hookSpecificOutput"]["additionalContext"]; self.assertNotIn("Welcome the human once", b)
         self.hook("stop")
         c = self.hook("prompt", prompt="/yo third", session_id="s2")["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("Introduce Yo once", c)
+        self.assertIn("Welcome the human once", c)
 
     def test_yo_spec_shows_the_proposed_spec_and_proposed_txt(self):
         self.assertIn("no proposal is live", self.run_cl("spec", "--once"))

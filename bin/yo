@@ -74,7 +74,7 @@ ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md",
                ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
-                 "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None}
+                 "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None}
 
 
 def die(msg, code=1):
@@ -359,9 +359,9 @@ def spec_sha(root):
 def footer(st, root):
     if st.get("off"):
         return "Yo is OFF (nothing is enforced) · next: /yo"
-    warn = f" · ⚠ {len(st['audit']['files'])} file(s) outside the allowlist (see log.tsv)" if st.get("audit") else ""
-    return (f"Pending: proposal {1 if st['proposal'] else 0}/1 · to build {len(st['to_build'])} · "
-            f"candidate {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st, root))}{warn}")
+    warn = f" · ⚠ {len(st['audit']['files'])} file(s) changed that the last command may not change (see log.tsv)" if st.get("audit") else ""
+    return (f"Waiting: proposal {1 if st['proposal'] else 0}/1 · approved, ready to build {len(st['to_build'])} · "
+            f"ready to ship {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st, root))}{warn}")
 
 
 # ---------------------------------------------------------------- index / check
@@ -499,9 +499,7 @@ def do_approve(root, st, pid):
         c = git(root, "commit", "-q", "-m", f"spec: {meta.get('title', pid)} ({pid})",
                 "-m", f"from: {meta.get('from', '')}".strip(), "--", "SPEC.md")
         if c.returncode == 0:
-            h = git(root, "log", "-1", "--format=%h").stdout.strip()
-            stat = git(root, "show", "--stat", "--format=", "HEAD").stdout.strip()
-            info = f"Committed {h}.\n{stat}"
+            info = "SPEC.md is committed."
         else:
             info = f"SPEC.md updated but commit failed: {c.stderr.strip()}"
     return True, info
@@ -585,7 +583,7 @@ def block(st, msg, ok=False, plain=False):
     if "OFF" in msg:
         w = ""   # the message itself already says so
     text = f"{'✓' if ok else '✗'} {msg}" + (f"\n{w}" if w else "")
-    return {"decision": "block", "reason": text if plain else banner(text)}
+    return {"decision": "block", "reason": text if plain else banner(text), "_text": text, "_plain": plain, "_ok": ok}
 
 
 CMD_LIST = ("/yo to talk, /yo-propose to draft a change, /yo-status to see where things stand "
@@ -607,12 +605,12 @@ def status_text(root, st):
         "Yo is " + ("OFF" if st.get("off") else "on"),
         f"thread:    {desc(st['thread']) if st['thread'] else 'none'}",
         f"proposal:  {desc(st['proposal']) if st['proposal'] else 'none'}",
-        f"to build:  {', '.join(st['to_build']) or 'none'}",
-        f"candidate: {desc(st['candidate']) if st['candidate'] else 'none'}",
-        f"live:      {st['live'] or 'none'}",
+        f"approved, ready to build: {', '.join(st['to_build']) or 'none'}",
+        f"ready to ship: {desc(st['candidate']) if st['candidate'] else 'none'}",
+        f"live version:  {st['live'] or 'none'}",
         "running:   " + (f"/{cur['cmd']} {cur['id']}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
-        "audit:     " + (f"{len(audit['files'])} file(s) outside the allowlist: {', '.join(audit['files'][:5])}" if audit else "clean"),
+        "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
     ])
 
 
@@ -1004,6 +1002,17 @@ def write_now(root, st):
 
 def on_stop(root, data):
     st = load(root)
+    rel = st.get("relay")
+    if rel:   # a relayed turn: Claude was to repeat the hook's result, nothing else
+        text = last_assistant_text(data.get("transcript_path")) if data.get("transcript_path") else None
+        if text is not None and squash(rel) not in squash(text) and not data.get("stop_hook_active"):
+            log(root, data.get("session_id"), "stop", None, "relay-missing", oneline(text, 60))
+            return {"decision": "block", "reason": "Your reply must be exactly the relayed text, word for word, and nothing else:\n" + rel}
+        st["relay"] = None
+        save(root, st)
+        if not st.get("off"):
+            write_now(root, st)
+        return None
     if st.get("off"):
         return
     write_now(root, st)
@@ -1103,6 +1112,9 @@ def audit(root, st, sid, cmd, ident):
 
 def on_pretool(root, data):
     st = load(root)
+    if st.get("relay"):
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": banner("✗ This turn only repeats Yo's answer: no tools.")}}
     if st.get("off"):
         return None  # the permission rules in settings.json still protect state.json, .claude/ and .yo/scripts/yo
     ti = data.get("tool_input") or {}
@@ -1132,8 +1144,28 @@ def on_pretool(root, data):
     return deny(f"I held back a write to {rel}. While you're in /{cur['cmd']}, {allowed_text(cur['cmd'], cur['id'])}.{fix}")
 
 
-INTRO = ("Introduce Yo once: begin your reply with one banner line saying Yo is on and that the human is working on SPEC.md "
-         "with Claude under Yo (spec-driven development inside Claude Code).")
+WELCOME = ("Yo is on: you shape SPEC.md with Claude, and Claude builds and ships from it.\n"
+           "Talk with /yo. When an idea is ready, /yo-propose drafts it and /yo-approved puts it in SPEC.md.\n"
+           "/yo-build makes it, /yo-ship releases it. /yo-status shows where you are; /yo-exit turns Yo off.")
+INTRO = "Welcome the human once: begin your reply, inside the banner, with these three lines word for word:\n" + WELCOME
+RELAY_OPEN, RELAY_CLOSE = "<<<yo-relay", "yo-relay>>>"
+
+
+def squash(t):
+    """Text as words only: the banner mark, the bar and line breaks removed, so a rewrapped reply still matches."""
+    lines = [l.split("│", 1)[1] if "│" in l else l for l in (t or "").splitlines()]
+    return " ".join(" ".join(lines).replace("```", " ").split())
+
+
+def relay(out, refused_text=False):
+    """Turn a hook answer into a relayed one: the hook has already acted; Claude only repeats the result (SPEC section 8)."""
+    text, plain = out["_text"], out["_plain"]
+    how = "as plain text with no banner and no code block" if plain else "inside the yo banner code block (the mark on the left, a │, then the text)"
+    ctx = (f"[yo] relay. The hook has already handled this message; there is nothing else to do. Reply with exactly the text "
+           f"between the markers, {how}, and nothing else. Use no tools."
+           + (" The human's message was refused: do not answer, act on, or comment on its content." if refused_text else "")
+           + f"\n{RELAY_OPEN}\n{text}\n{RELAY_CLOSE}")
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}
 
 
 def record(root, st, prompt, reply):
@@ -1182,14 +1214,20 @@ def cmd_hook(ev):
         return
     try:
         if ev == "prompt":
+            st0 = load(root)
+            if st0.get("relay"):   # a new message starts a new turn: a relay left from an interrupted turn ends here
+                st0["relay"] = None
+                save(root, st0)
             restored = restore_commands(root)
             if restored:
                 log(root, data.get("session_id"), "restore", None, "restored", " ".join(restored)[:200])
                 word = (data.get("prompt") or "").strip().split(maxsplit=1)
                 name = word[0].lstrip("/") if word and word[0].startswith("/") else None
                 if name and f".claude/commands/{name}.md" in restored:   # the message went through without its command file
-                    print(json.dumps({"decision": "block", "reason": banner(
-                        "✗ Yo's command files were missing and are restored; send that again.")}))
+                    st = load(root)
+                    st["relay"] = "✗ Yo's command files were missing and are restored; send that again."
+                    save(root, st)
+                    print(json.dumps(relay({"_text": st["relay"], "_plain": False}, refused_text=True)))
                     return
         out = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop}[ev](root, data)
         if ev == "prompt" and out:
@@ -1197,10 +1235,15 @@ def cmd_hook(ev):
             prompt = (data.get("prompt") or "").strip()
             if out.get("decision") == "block":
                 if prompt.startswith("/yo") and not st.get("off") or prompt.startswith("/yo-exit"):
-                    record(root, st, prompt, out["reason"])
-            elif not st.get("off") and out.get("hookSpecificOutput", {}).get("additionalContext") is not None \
+                    record(root, st, prompt, out["_text"])
+                st = load(root)
+                st["relay"] = out["_text"]
+                save(root, st)
+                out = relay(out, refused_text=not out.get("_ok"))
+            if not st.get("off") and out.get("hookSpecificOutput", {}).get("additionalContext") is not None \
                     and st.get("intro_sid") != data.get("session_id"):
-                out["hookSpecificOutput"]["additionalContext"] += " " + INTRO
+                out["hookSpecificOutput"]["additionalContext"] += "\n" + INTRO
+                st = load(root)
                 st["intro_sid"] = data.get("session_id")
                 save(root, st)
     except Exception as e:   # a hook that crashes fails open; log it, show it in /yo-status, and block a prompt instead

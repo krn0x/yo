@@ -1,7 +1,7 @@
 ---
-description: Park an idea or defect verbatim (handled by a hook, no model call)
+description: Park an idea or defect verbatim (done by the hook)
 argument-hint: spec|try|defect: <text>
 ---
 /yo-park-it $ARGUMENTS
 
-A hook stores this text verbatim in `.yo/park/<date>-<title>.md` without a model call. If you see this text, the hook is not installed: tell the human.
+The hook stores this text verbatim in `.yo/park/`. The hook has already done this and gives you a `[yo] relay` line: reply with exactly its text, inside the banner, and nothing else. Use no tools. If your context has no `[yo]` line, the hook did not run: say so in one plain sentence and do nothing else.

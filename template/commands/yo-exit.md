@@ -1,6 +1,6 @@
 ---
-description: Turn Yo off and work as regular Claude Code (handled by a hook, no model call)
+description: Turn Yo off and work as regular Claude Code (done by the hook)
 ---
 /yo-exit
 
-A hook turns Yo off without a model call. While off, messages need no command and nothing is enforced. Return with `/yo`. If you see this text, the hook is not installed: tell the human.
+The hook turns Yo off. While off, messages need no command and nothing is enforced; `/yo` turns it back on. The hook has already done this and gives you a `[yo] relay` line: reply with exactly its text (plain text, no banner: Yo is off now), and nothing else. Use no tools. If your context has no `[yo]` line, the hook did not run: say so in one plain sentence and do nothing else.

@@ -401,6 +401,52 @@ def backlinks(root):
     return back
 
 
+STOP_WORDS = set("""a an and are as at be but by can do does for from has have how i if in into is it its me my no not of on or our
+should so that the their then there this to was we what when where which who why will with you your yo fix spec try defect
+again make makes made add adds use uses new old one all any more less just also only about""".split())
+
+
+def related(root, item, message):
+    """Names Claude should know about for this turn (SPEC section 9): the item's link neighbours, then items whose titles
+    share a meaningful word with the message. Computed on the spot; nothing is stored."""
+    try:
+        def stems(text):   # "relay", "relayed" and "relaying" are one word: compare the first five letters
+            return {w[:5] for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 and w not in STOP_WORDS}
+        words = stems(message)
+        back = backlinks(root)
+        out = []
+        if item and item_path(root, item) and item_path(root, item).exists():
+            out += [l.strip() for l in links_in(item_path(root, item).read_text())]
+            out += sorted(back.get(item, ()))
+        items = all_items(root)
+        dated = []
+        for i in items:
+            m, _ = read_fm(item_path(root, i))
+            tw = stems(m.get("title", "") + " " + i.replace("-", " "))
+            if words & tw:
+                dated.append((m.get("date", ""), i))
+        out += [i for _, i in sorted(dated, reverse=True)]
+        seen, names = set(), []
+        for n in out:
+            if n and n != item and n != "SPEC" and n not in seen and item_path(root, n) and item_path(root, n).exists() \
+                    and read_fm(item_path(root, n))[0].get("status") != "withdrawn":   # replaced by a later proposal
+                seen.add(n)
+                names.append(n)
+        def show(n):
+            m = read_fm(item_path(root, n))[0]
+            t = m.get("title", "")
+            mark = " (rejected)" if m.get("status") == "rejected" else ""
+            return (f"{n} ({oneline(t, 50)})" if t and t != n else n) + mark
+        return ", ".join(show(n) for n in names[:8])
+    except Exception:
+        return ""
+
+
+def related_line(root, item, message):
+    r = related(root, item, message)
+    return f" related: {r}. Open one with `.yo/scripts/yo show <name>` only if it matters." if r else ""
+
+
 def make_index(root):
     root = Path(root)
     st = json.loads((root / WORK / "state.json").read_text())
@@ -638,7 +684,7 @@ def on_prompt(root, data):
             return block(st, f"/{name} is retired. Type /yo to turn Yo back on.", plain=True)
         else:
             return None
-    if prompt.startswith("<task-notification>"):
+    if prompt.startswith(("<task-notification>", "<agent-message", "<cross-session-message", "[SYSTEM NOTIFICATION")):
         # Not a human message: Claude Code reports a finished background task (a sub-agent). Let it through.
         # If it arrives after a turn-scoped command ended, reopen that command so its final answer is the one kept.
         lt = st.get("last_turn")
@@ -698,6 +744,11 @@ def on_prompt(root, data):
             return reject(f"/{name} didn't run: a file the 'Build and release' section was learned from has changed. "
                           "Run `yo init --update` to get a proposal that updates it, then /yo-approved.")
 
+    # /yo and /yo-propose last one turn: a new human message means that turn is over, even if its Stop never cleared it
+    if cur and cur["cmd"] in ("yo", "yo-propose") and not cur.get("awaiting"):
+        st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
+        st["current"] = cur = None
+        save(root, st)
     # a long-running command owns the session
     if cur and name != "yo-park-it":
         if continuing:
@@ -723,13 +774,32 @@ def on_prompt(root, data):
                       f"/yo-park-it and /yo-status work meanwhile. If it is stuck, /yo-exit clears it.")
 
     if name == "yo-park-it":
-        mm = re.match(r"(spec|try|defect)\s*:\s*(.+)", args, re.S)
-        if not mm:
-            return reject("Nothing parked: say what kind it is. Type /yo-park-it spec: <text>, /yo-park-it try: <text> or /yo-park-it defect: <text>.")
-        k = mk(root, st, "K", mm.group(2), {"kind": mm.group(1)}, f"## Text\n{quote(mm.group(2))}\n")
+        mm = re.match(r"(spec|try|defect)\s*:\s*(.*)", args, re.S)
+        kind, text = (mm.group(1), mm.group(2).strip()) if mm else ("spec", args.strip())
+        if not text:
+            t = st["thread"]
+            if not t or not item_path(root, t) or not item_path(root, t).exists():
+                return reject("Nothing parked: no thread is open, so there is nothing to park. Add the text: /yo-park-it <text>.")
+            body = item_path(root, t).read_text()
+            def last(head):
+                parts = re.split(r"(?m)^## ", body)
+                for part in reversed(parts):
+                    if part.startswith(head + "\n"):
+                        return part[len(head) + 1:].strip()
+                return ""
+            human, claude = last("Human"), last("Claude")
+            if not human and not claude:
+                return reject(f"Nothing parked: the thread {t} has no exchange yet. Add the text: /yo-park-it <text>.")
+            title = re.sub(r"^>\s?", "", human.splitlines()[0]) if human else f"from {t}"
+            k = mk(root, st, "K", title, {"kind": kind, "from": L(t)},
+                   f"## From [[{t}]]\n\n### Human\n{human}\n\n### Claude\n{claude}\n")
+            save(root, st)
+            log(root, sid, name, k, "accepted", prompt)
+            return block(st, f"Parked the last exchange of {t} as {k} ({kind}). The thread stays open. Nothing else ran.", ok=True)
+        k = mk(root, st, "K", text, {"kind": kind}, f"## Text\n{quote(text)}\n")
         save(root, st)
         log(root, sid, name, k, "accepted", prompt)
-        return block(st, f"Parked {k} ({mm.group(1)}). Nothing else ran.", ok=True)
+        return block(st, f"Parked {k} ({kind}). Nothing else ran.", ok=True)
 
     if name == "yo":
         t = st["thread"]
@@ -752,7 +822,7 @@ def on_prompt(root, data):
         return context(f"[yo] {note} File: .yo/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only: write no proposal (the human uses /yo-propose for that). "
                        f"May write: .yo/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
-                       f"Do not end with a status line.")
+                       f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-propose":
         t = st["thread"]
@@ -770,7 +840,7 @@ def on_prompt(root, data):
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
                        f"(a new one withdraws it). May write: .yo/talk-to-me/{t}/, .yo/changes/. Never edit SPEC.md. "
-                       f"Do not end with a status line.")
+                       f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-rejected":
         prop = st["proposal"]
@@ -832,7 +902,8 @@ def on_prompt(root, data):
         return context(f"[yo] Build {b}. Input: {what}. Branch build/{b}: run `.yo/scripts/yo branch {b}`. "
                        f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
                        f"the last release tag. If SPEC.md is ambiguous, stop and ask (the answer goes through /yo, /yo-propose, /yo-approved). "
-                       f"May write: product files, .yo/changes/{b}.md (its Build section). Finish with `.yo/scripts/yo build-done {b} pass|fail`.")
+                       f"May write: product files, .yo/changes/{b}.md (its Build section). Finish with `.yo/scripts/yo build-done {b} pass|fail`."
+                       + related_line(root, b, args))
 
     if name == "yo-try":
         if not args:
@@ -1033,6 +1104,10 @@ def on_stop(root, data):
             log(root, data.get("session_id"), "stop", None, "relay-missing", oneline(text, 60))
             return {"decision": "block", "reason": "Your reply must be exactly the relayed text, word for word, and nothing else:\n" + rel}
         st["relay"] = None
+        cur = st.get("current")
+        if cur and cur["cmd"] in ("yo", "yo-propose") and not cur.get("awaiting"):   # a relay inside a one-turn command ends it too
+            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
+            st["current"] = None
         save(root, st)
         if not st.get("off"):
             write_now(root, st)
@@ -1139,6 +1214,13 @@ def on_pretool(root, data):
     if st.get("relay"):
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": banner("✗ This turn only repeats Yo's answer: no tools.")}}
+    tool = data.get("tool_name") or ""
+    if tool in ("Skill", "SlashCommand") and not st.get("off"):
+        ti0 = data.get("tool_input") or {}
+        nm = (str(ti0.get("skill") or ti0.get("command") or ti0.get("name") or "").strip().lstrip("/").split() or [""])[0].split(":")[-1]
+        if re.match(r"(yo|clauder)\b|yo-", nm):
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": banner(f"✗ Only you start Yo commands: I may not run /{nm.split()[0]} myself. Type it if you want it.")}}
     if st.get("off"):
         return None  # the permission rules in settings.json still protect state.json, .claude/ and .yo/scripts/yo
     ti = data.get("tool_input") or {}
@@ -1473,7 +1555,7 @@ def migrate(root):
 # ---------------------------------------------------------------- init
 
 HOOKS = [("UserPromptSubmit", None, "prompt"),
-         ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "pretool"),
+         ("PreToolUse", None, "pretool"),   # every tool: file writes are path-checked, relays and self-started Yo commands refused
          ("Stop", None, "stop")]
 DENY = ["Edit(/.yo/state.json)", "Edit(/.yo/log.tsv)", "Edit(/.yo/INDEX.txt)", "Edit(/.yo/INDEX.md)", "Edit(/.yo/NOW.txt)", "Edit(/.yo/PROPOSED.txt)", "Edit(/.yo/SPEC.md)", "Edit(/.yo/config.json)",
         "Edit(/.claude/**)", "Edit(/.yo/scripts/yo)", "Edit(/.yo/commands/**)", "Edit(/.yo/agents/**)"]
@@ -1532,6 +1614,10 @@ def merge_settings(path):
             for h in g.get("hooks", []):
                 if re.search(r"scripts/(yo|clauder)\b", h.get("command", "")) and f"hook {arg}" in h["command"]:
                     h["command"], found = cmd, True
+                    if matcher:
+                        g["matcher"] = matcher
+                    else:
+                        g.pop("matcher", None)
         if not found:
             g = {"hooks": [{"type": "command", "command": cmd}]}
             if matcher:

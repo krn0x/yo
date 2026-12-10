@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Throwaway experiment in its own worktree, with a budget and kill criterion
 argument-hint: <idea or parked item title>
 ---

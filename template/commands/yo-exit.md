@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Turn Yo off and work as regular Claude Code (done by the hook)
 ---
 /yo-exit

@@ -244,7 +244,7 @@ class Flow(unittest.TestCase):
         self.assertGreater(len((self.d / ".yo/log.tsv").read_text().splitlines()), 10)
 
     def test_hook_replies_start_with_a_mark(self):
-        for text in ("hello", "/whatever", "/yo-approved", "/yo-build", "/yo-ship", "/yo-park-it junk", "/yo-talk-to-me close"):
+        for text in ("hello", "/whatever", "/yo-approved", "/yo-build", "/yo-ship", "/yo-talk-to-me close"):
             r = self.prompt(text)["reason"]
             self.assertTrue(r.startswith("\u2717 "), (text, r))
             self.assertNotIn("Waiting:", r)
@@ -1025,6 +1025,64 @@ class Flow(unittest.TestCase):
             self.assertIsNone(self.hook("stop", transcript_path=str(tp / "nope"), last_assistant_message=text))
         finally:
             os.environ.pop("YO_STOP_WAIT") if env_wait is None else os.environ.__setitem__("YO_STOP_WAIT", env_wait)
+
+    # ---- C-047: every tool checked, no self-started Yo commands, easier park, related items, helper messages
+
+    def test_tool_hook_sees_every_tool(self):
+        s = json.loads((self.d / ".claude/settings.local.json").read_text())
+        self.assertNotIn("matcher", s["hooks"]["PreToolUse"][0])                       # installed for all tools
+        s["hooks"]["PreToolUse"][0]["matcher"] = "Write|Edit"; (self.d / ".claude/settings.local.json").write_text(json.dumps(s))
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse"], check=True, capture_output=True)
+        self.assertNotIn("matcher", json.loads((self.d / ".claude/settings.local.json").read_text())["hooks"]["PreToolUse"][0])
+        for ti in ({"skill": "yo-ship"}, {"skill": "yo"}, {"command": "/yo-build fix: x"}):
+            o = self.hook("pretool", tool_name="Skill", tool_input=ti)
+            self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny"); self.assertIn("Only you start Yo commands", o["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIsNone(self.hook("pretool", tool_name="Skill", tool_input={"skill": "dataviz"}))
+        self.assertIsNone(self.hook("pretool", tool_name="Bash", tool_input={"command": "ls"}))
+        for c in (self.d / "template").parent.joinpath(".claude/commands").glob("yo*.md"):
+            self.assertIn("disable-model-invocation: true", c.read_text())
+
+    def test_park_without_kind_and_bare_parks_the_last_exchange(self):
+        o = self.prompt("/yo-park-it dark mode for the app"); self.assertTrue(o["reason"].startswith("\u2713 Parked"))
+        self.assertIn("(spec)", o["reason"])
+        self.assertIn("refused", "refused" if self.blocked(self.prompt("/yo-park-it")) else "")   # no thread: nothing to park
+        self.hook("stop"); self.prompt("/yo should exports be csv"); t = self.state()["thread"]
+        f = self.d / f".yo/talk-to-me/{t}/{t}.md"; f.write_text(f.read_text() + "\n## Claude\nCSV first, Excel later.\n"); self.hook("stop")
+        o = self.prompt("/yo-park-it"); self.assertIn(f"Parked the last exchange of {t}", o["reason"])
+        k = [p for p in (self.d / ".yo/park").glob("*.md") if "csv" in p.name][0].read_text()
+        self.assertIn("CSV first, Excel later.", k); self.assertIn(f"[[{t}]]", k); self.assertIn("should exports be csv", k)
+        self.assertEqual(self.state()["thread"], t)                                      # the thread stays open
+
+    def test_related_items_reach_the_context(self):
+        self.prompt("/yo-park-it defect: export button crashes"); self.hook("stop")
+        a = self.prompt("/yo the export button")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("related:", a); self.assertIn("export-button-crashes", a)
+        self.hook("stop")
+        b = self.hook("prompt", prompt="/yo-status")
+        self.hook("stop")
+        c = self.prompt("/yo zebra")["hookSpecificOutput"]["additionalContext"]          # same thread: its links still show
+        self.assertIn("related:", c) if "[[" in (self.d / f".yo/talk-to-me/{self.state()['thread']}/{self.state()['thread']}.md").read_text() else None
+
+    def test_related_matches_word_stems(self):
+        self.prompt("/yo-park-it defect: relayed status is checked wrongly"); self.hook("stop")
+        a = self.prompt("/yo the relay check")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("relayed-status-is-checked-wrongly", a)                           # relay ~ relayed, check ~ checked
+
+    def test_related_leaves_out_withdrawn_and_marks_rejected(self):
+        self.prompt("/yo exports"); self.newp("Exports as csv"); self.hook("stop")
+        self.prompt("/yo-propose"); self.newp("Exports as excel"); self.hook("stop")   # withdraws the csv one
+        self.prompt("/yo-rejected not now"); self.hook("stop")
+        a = self.prompt("/yo-build fix: exports broken")
+        ctx = json.dumps(a)
+        self.assertNotIn("Exports as csv", ctx); self.assertIn("(rejected)", ctx)
+
+    def test_helper_messages_pass_and_nothing_stays_stuck(self):
+        self.prompt("/yo a topic")                                                        # turn running, no Stop yet
+        self.assertIsNone(self.prompt('<agent-message from="x">report</agent-message>'))  # not refused, not recorded
+        o = self.prompt("/yo next question")                                              # the old /yo turn is over
+        self.assertIn("hookSpecificOutput", o); self.assertNotIn("still working", json.dumps(o))
+        self.prompt("/yo-status")                                                        # relay inside a /yo turn
+        self.hook("stop"); self.assertIsNone(self.state()["current"])
 
     def test_exit_clears_a_command_left_running(self):
         self.prompt("/yo-build fix: a defect")              # running, never finished (as after a crash)

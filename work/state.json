@@ -11,14 +11,10 @@
   },
   "proposal": null,
   "to_build": [],
-  "candidate": "C-032",
-  "live": "C-025",
+  "candidate": null,
+  "live": "C-032",
   "thread": null,
-  "current": {
-    "cmd": "yo-ship",
-    "id": "C-032",
-    "awaiting": false
-  },
+  "current": null,
   "off": null,
   "baseline": {
     "head": "3311ab64a04d82c5188d088885706a70a995fa68",

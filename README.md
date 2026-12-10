@@ -15,7 +15,7 @@ claude                       # start a session; every message must begin with a 
 The commands before the rename (`/talk-to-me`, `/approved`, `/ship-it`, `/clauder-exit` ...) are refused with a `✗` that names the new one.
 Replies the hook gives without a model call (`/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-status`, every rejection) start with `✓` (done) or `✗` (rejected). Claude Code labels all of them "blocked by hook"; the mark tells you which it was.
 
-`/yo-exit` turns Yo off so you can use regular Claude Code in the same folder; `/yo-enter` turns it back on and warns if `SPEC.md` changed meanwhile. Both are answered by the hook, and the off state survives new sessions.
+`/yo-exit` turns Yo off so you can use regular Claude Code in the same folder; `/yo` turns it back on, warns if `SPEC.md` changed meanwhile, and carries on as a normal `/yo`. `/yo-exit` is answered by the hook with no model call, and the off state survives new sessions.
 
 While `/yo-build`, `/yo-try` or `/yo-ship` runs, only `/yo-park-it` and `/yo-status` are accepted; when it waits for you, say the same command again with a sentence (`/yo-ship go ahead but skip the tests`); Claude reads it, including "stop" and "roll it back". `/yo-exit` clears a command left as running.
 

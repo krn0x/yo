@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Park an idea or defect verbatim (done by the hook)
 argument-hint: spec|try|defect: <text>
 ---

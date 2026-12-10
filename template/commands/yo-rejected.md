@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Reject the live proposal, with an optional reason (done by the hook)
 argument-hint: [reason]
 ---

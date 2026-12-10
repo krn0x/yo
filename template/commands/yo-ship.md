@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Release the tested candidate (its change number is the version), or roll back
 argument-hint: [anything you want to say]
 ---

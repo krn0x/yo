@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Discuss an idea or change about the spec (discussion only; /yo-propose drafts proposals)
 argument-hint: <topic | parked item title>
 ---

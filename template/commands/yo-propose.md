@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Draft one spec proposal from the open thread
 argument-hint: [notes]
 ---

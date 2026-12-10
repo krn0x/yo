@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Apply the live proposal to SPEC.md (done by the hook)
 argument-hint: (no argument)
 ---

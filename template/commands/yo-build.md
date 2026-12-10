@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Build the approved change or fix a named defect, unattended, on a branch
 argument-hint: [fix: defect or parked item title]
 ---

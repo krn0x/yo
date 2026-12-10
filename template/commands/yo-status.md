@@ -3,4 +3,4 @@ description: Show the open thread, proposal, queue, candidate and live version (
 ---
 /yo-status
 
-A hook prints the state without a model call. If you see this text, the hook is not installed: run `yo-work/scripts/yo status` and tell the human.
+A hook prints the state without a model call. If you see this text, the hook is not installed: run `.yo/scripts/yo status` and tell the human.

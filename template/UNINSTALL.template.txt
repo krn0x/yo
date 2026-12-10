@@ -3,11 +3,12 @@ Removing Yo from this project
 
 Run `yo uninstall` (it lists what it will remove and asks first). Or by hand:
 
-1. Delete the folder yo-work/ (state, records, scripts, rules, this file).
+1. Delete the folder .yo/ (state, records, scripts, rules, this file).
 2. Delete the files .claude/commands/yo*.md and .claude/agents/yo-*.md.
-3. In .claude/settings.json remove every entry whose command mentions yo-work/scripts/yo
-   (the three hooks and the statusLine) and the deny rules that start with "Edit(/yo-work/".
+3. In .claude/settings.local.json (or, in an older install, .claude/settings.json) remove every entry whose command mentions .yo/scripts/yo
+   (the three hooks and the statusLine) and the deny rules that start with "Edit(/.yo/".
 4. In CLAUDE.md delete the block between <!-- yo:begin ... --> and <!-- yo:end -->.
-5. In .gitignore delete the line ending with "# yo".
+5. In .git/info/exclude delete the lines under "# yo (added by Yo)", and in .git/hooks/pre-commit
+   delete the block from "# yo pre-commit" to "# yo end" (Yo's guard against committing .yo/).
 
 Not removed: SPEC.md, the product, and git history. Code that /yo-build wrote is your product.

@@ -884,6 +884,11 @@ class Flow(unittest.TestCase):
         self.hook("stop")
         c = self.hook("prompt", prompt="/yo third", session_id="s2")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Welcome the human once", c)
+        self.hook("stop", session_id="s2"); self.hook("prompt", prompt="/yo-exit", session_id="s2"); self.hook("stop", session_id="s2")
+        d = self.hook("prompt", prompt="/yo", session_id="s2")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Welcome the human once", d)                         # turning Yo back on welcomes again, same session
+        self.hook("stop", session_id="s2")
+        self.assertNotIn("Welcome", self.hook("prompt", prompt="/yo more", session_id="s2")["hookSpecificOutput"]["additionalContext"])
 
     def test_yo_spec_shows_the_proposed_spec_and_proposed_txt(self):
         self.assertIn("no proposal is live", self.run_cl("spec", "--once"))

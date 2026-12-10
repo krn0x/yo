@@ -991,6 +991,36 @@ class Flow(unittest.TestCase):
         subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, check=True, capture_output=True)
         self.assertTrue((cmds / "yo-ship.md").exists()); self.assertEqual(g("status", "--porcelain"), "")
 
+    def test_stop_checks_only_the_reply_to_the_latest_message(self):
+        tp = self.d / "t.jsonl"
+        ent = lambda role, content: json.dumps({"type": role, "message": {"role": role, "content": content}})
+        old_reply = ent("assistant", [{"type": "text", "text": "```\n\u2577 \u2577\u256d\u2500\u256e \u2502 Installed.\n```"}])
+        human = ent("user", "/yo-status")
+        o = self.prompt("/yo-status"); text = o["raw"]
+        tp.write_text(old_reply + "\n" + human + "\n")                       # the reply is not written yet
+        env_wait = os.environ.get("YO_STOP_WAIT"); os.environ["YO_STOP_WAIT"] = "0.3"
+        try:
+            self.assertIsNone(self.hook("stop", transcript_path=str(tp)))    # no false alarm from the older reply
+            self.prompt("/yo-status")
+            late = ent("assistant", [{"type": "text", "text": "```\n       \u2502 " + text.replace("\n", "\n       \u2502 ") + "\n```"}])
+            tp.write_text(old_reply + "\n" + human + "\n")
+            import threading
+            threading.Timer(0.15, lambda: tp.write_text(old_reply + "\n" + human + "\n" + late + "\n")).start()
+            self.assertIsNone(self.hook("stop", transcript_path=str(tp)))    # waited for the reply and it matched
+            self.prompt("/yo-status"); tp.write_text(old_reply + "\n" + human + "\n")
+            late_wrong = ent("assistant", [{"type": "text", "text": "not the status"}])
+            threading.Timer(0.15, lambda: tp.write_text(old_reply + "\n" + human + "\n" + late_wrong + "\n")).start()
+            self.assertEqual(self.hook("stop", transcript_path=str(tp))["decision"], "block")   # it really waits for the late reply
+            self.prompt("/yo-status")
+            tool_res = ent("user", [{"type": "tool_result", "content": "x"}])
+            wrong = ent("assistant", [{"type": "text", "text": "something else"}])
+            tp.write_text(human + "\n" + tool_res + "\n" + wrong + "\n")
+            self.assertEqual(self.hook("stop", transcript_path=str(tp))["decision"], "block")   # a wrong reply is still caught
+            self.prompt("/yo-status")
+            self.assertIsNone(self.hook("stop", transcript_path=str(tp / "nope"), last_assistant_message=text))
+        finally:
+            os.environ.pop("YO_STOP_WAIT") if env_wait is None else os.environ.__setitem__("YO_STOP_WAIT", env_wait)
+
     def test_exit_clears_a_command_left_running(self):
         self.prompt("/yo-build fix: a defect")              # running, never finished (as after a crash)
         self.assertIsNotNone(self.state()["current"])

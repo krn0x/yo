@@ -961,29 +961,52 @@ LAST_BANNER_ASK = ("Your last reply did not carry the yo banner. Resend it exact
                    "a `│`, then the message. No other text.")
 
 
-def last_assistant_text(transcript_path):
-    """The text of the last assistant message in a Claude Code transcript (JSON lines); None when it cannot be read."""
-    try:
-        lines = Path(transcript_path).read_text().splitlines()
-    except (OSError, TypeError):
-        return None
+def _reply_in(lines):
+    """The reply to the latest human message: ("text", t), ("tool", None) if the newest entry only called a tool,
+    or ("none", None) when nothing after the human message has been written yet."""
     for line in reversed(lines[-400:]):
         try:
             e = json.loads(line)
         except ValueError:
             continue
         msg = e.get("message") if isinstance(e.get("message"), dict) else e
-        if (e.get("type") or msg.get("role")) != "assistant":
-            continue
+        role = e.get("type") or msg.get("role")
         c = msg.get("content")
+        if role == "user":
+            if isinstance(c, list) and c and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
+                continue   # a tool result inside the same turn
+            return "none", None   # the human's message (or hook feedback): no reply after it yet
+        if role != "assistant":
+            continue
         if isinstance(c, str):
-            return c
+            return "text", c
         if isinstance(c, list):
             t = "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text").strip()
             if t:
-                return t
-            return None   # the last assistant entry only called a tool
-    return None
+                return "text", t
+            if any(isinstance(b, dict) and b.get("type") == "tool_use" for b in c):
+                return "tool", None
+            continue   # thinking only
+    return "none", None
+
+
+def last_assistant_text(transcript_path, data=None):
+    """The text of the reply that ends this turn; None when it cannot be found (then nothing is checked).
+    Claude Code may write the reply to the transcript a moment after the Stop hook starts, so the hook waits for an
+    assistant entry newer than the human's last message (up to YO_STOP_WAIT seconds, default 2), and never checks an older one."""
+    if data and isinstance(data.get("last_assistant_message"), str):
+        return data["last_assistant_message"]
+    deadline = time.time() + float(os.environ.get("YO_STOP_WAIT", "2"))
+    while True:
+        try:
+            kind, t = _reply_in(Path(transcript_path).read_text().splitlines())
+        except (OSError, TypeError):
+            return None
+        if kind == "text":
+            return t
+        if kind == "tool" or time.time() >= deadline:
+            return None
+        time.sleep(0.1)
 
 
 def has_banner(text):
@@ -1004,7 +1027,7 @@ def on_stop(root, data):
     st = load(root)
     rel = st.get("relay")
     if rel:   # a relayed turn: Claude was to repeat the hook's result, nothing else
-        text = last_assistant_text(data.get("transcript_path")) if data.get("transcript_path") else None
+        text = last_assistant_text(data.get("transcript_path"), data) if data.get("transcript_path") or data.get("last_assistant_message") else None
         if text is not None and squash(rel) not in squash(text) and not data.get("stop_hook_active"):
             log(root, data.get("session_id"), "stop", None, "relay-missing", oneline(text, 60))
             return {"decision": "block", "reason": "Your reply must be exactly the relayed text, word for word, and nothing else:\n" + rel}
@@ -1029,7 +1052,7 @@ def on_stop(root, data):
         save(root, st)
     # Every reply carries the banner while Yo is on. Checked once per turn (stop_hook_active means Claude is already redoing it).
     if not data.get("stop_hook_active") and data.get("transcript_path"):
-        text = last_assistant_text(data["transcript_path"])
+        text = last_assistant_text(data["transcript_path"], data)
         if text is not None and not has_banner(text):
             log(root, data.get("session_id"), "stop", None, "banner-missing", oneline(text, 60))
             return {"decision": "block", "reason": LAST_BANNER_ASK}

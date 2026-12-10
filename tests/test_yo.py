@@ -937,6 +937,35 @@ class Flow(unittest.TestCase):
         self.assertNotIn("/.yo/", (self.d / ".git/info/exclude").read_text())
         self.assertFalse((self.d / ".git/hooks/pre-commit").exists()); self.assertTrue((self.d / "SPEC.md").exists())
 
+    # ---- C-040: Yo restores the command files git removes
+
+    def test_command_files_are_restored_when_git_removes_them(self):
+        self.assertTrue((self.d / ".yo/commands/yo-ship.md").exists())
+        (self.d / ".claude/commands/yo-ship.md").unlink(); (self.d / ".claude/commands/yo.md").unlink()
+        o = self.prompt("/yo-ship")                        # its own file was missing: restored, and asked to resend
+        self.assertEqual(o["decision"], "block"); self.assertIn("send that again", o["reason"])
+        self.assertTrue((self.d / ".claude/commands/yo-ship.md").exists()); self.assertTrue((self.d / ".claude/commands/yo.md").exists())
+        self.assertIn("restored", (self.d / ".yo/log.tsv").read_text())
+        (self.d / ".claude/commands/yo-try.md").unlink()
+        o = self.prompt("/yo hello")                       # another file: restored silently, the message works
+        self.assertIn("hookSpecificOutput", o); self.assertTrue((self.d / ".claude/commands/yo-try.md").exists())
+        (self.d / ".claude/commands/yo-try.md").unlink()
+        self.assertIn("yo-try.md", self.run_cl("restore")); self.assertIn("all Yo command files present", self.run_cl("restore"))
+        self.assertTrue(self.deny(".yo/commands/yo.md"))
+        (self.d / ".claude/commands/yo-build.md").unlink()
+        r = subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse"], capture_output=True, text=True)
+        self.assertIn("restored .claude/commands/yo-build.md", r.stdout)
+
+    def test_ship_restores_command_files_a_merge_deletes(self):
+        g = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
+        cmds = self.d / ".claude/commands"
+        g("add", "-f", str(cmds)); g("commit", "-qm", "tracked by an old install")
+        self.prompt("/yo-build fix: untrack"); self.run_cl("branch", "C-001")
+        g("rm", "-r", "--cached", "-q", str(cmds)); (self.d / "p.txt").write_text("p"); g("add", "p.txt"); g("commit", "-qm", "untrack")
+        self.run_cl("build-done", "C-001", "pass"); self.prompt("/yo-ship")
+        subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, check=True, capture_output=True)
+        self.assertTrue((cmds / "yo-ship.md").exists()); self.assertEqual(g("status", "--porcelain"), "")
+
     def test_exit_clears_a_command_left_running(self):
         self.prompt("/yo-build fix: a defect")              # running, never finished (as after a crash)
         self.assertIsNotNone(self.state()["current"])

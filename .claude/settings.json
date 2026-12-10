@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/yo\" hook prompt"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/yo-work/scripts/yo\" hook prompt"
           }
         ]
       }
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/yo\" hook pretool"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/yo-work/scripts/yo\" hook pretool"
           }
         ],
         "matcher": "Write|Edit|MultiEdit|NotebookEdit"
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/yo\" hook stop"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/yo-work/scripts/yo\" hook stop"
           }
         ]
       }
@@ -34,17 +34,18 @@
   },
   "permissions": {
     "deny": [
-      "Edit(/work/state.json)",
-      "Edit(/work/log.tsv)",
-      "Edit(/work/INDEX.md)",
-      "Edit(/work/config.json)",
       "Edit(/.claude/**)",
-      "Edit(/scripts/yo)",
-      "Edit(/work/INDEX.txt)"
+      "Edit(/yo-work/state.json)",
+      "Edit(/yo-work/log.tsv)",
+      "Edit(/yo-work/INDEX.txt)",
+      "Edit(/yo-work/INDEX.md)",
+      "Edit(/yo-work/NOW.txt)",
+      "Edit(/yo-work/config.json)",
+      "Edit(/yo-work/scripts/yo)"
     ]
   },
   "statusLine": {
     "type": "command",
-    "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; while [ ! -f \"$d/scripts/yo\" ] && [ \"$d\" != / ]; do d=$(dirname \"$d\"); done; [ -f \"$d/scripts/yo\" ] && python3 \"$d/scripts/yo\" statusline"
+    "command": "d=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; while [ ! -f \"$d/yo-work/scripts/yo\" ] && [ \"$d\" != / ]; do d=$(dirname \"$d\"); done; [ -f \"$d/yo-work/scripts/yo\" ] && python3 \"$d/yo-work/scripts/yo\" statusline"
   }
 }

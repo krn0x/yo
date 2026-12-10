@@ -6,7 +6,7 @@ Every release step, so a human can ship without Claude. State lives in `.yo/stat
 1. `.yo/scripts/yo status` shows the candidate (`C-n`) and `.yo/scripts/yo get live`.
 2. The version is the change's number: candidate `C-n` ships as tag `C-n`. Nothing to name or number.
 3. The `/yo-ship` hook only opens the release. Without Claude, run `.yo/scripts/ship.sh` and then `.yo/scripts/yo check`.
-4. `.yo/scripts/ship.sh` refuses uncommitted product files and a branch with no product commits, runs `.yo/scripts/test.sh` if present, merges `build/C-n` into main, tags `C-n`, runs `.yo/scripts/deploy.sh C-n` if present, then `.yo/scripts/yo ship-done C-n`. Yo's own state is never committed: `.yo/` is kept out of git.
+4. `.yo/scripts/ship.sh` refuses: a missing main branch, uncommitted product files, a branch with no product commits, a missing `test.sh`, a main branch that moved since the build branch was made, and a `deploy.sh` that names a Protect entry. Then it runs `.yo/scripts/test.sh` on `build/C-n`, merges it into main, tags `C-n`, runs `.yo/scripts/deploy.sh C-n` (only when the spec has a `- Deploy (outward):` line), then `.yo/scripts/yo ship-done C-n`. Yo's own state is never committed: `.yo/` is kept out of git.
 
 ## Roll back
 `.yo/scripts/ship.sh rollback` reverses the product files of the live change's merge (not `.yo/` or `SPEC.md`), commits that, runs `.yo/scripts/deploy.sh`, marks the live change rolled back and the previous one live again. The rolled-back change stays approved in `SPEC.md`; rebuild it with `/yo-build` when ready.
@@ -15,4 +15,4 @@ Every release step, so a human can ship without Claude. State lives in `.yo/stat
 Add scheduled scripts under `.yo/scripts/` (cron or CI). They write to `reports/` and `release/` and never touch `SPEC.md`.
 
 ## Customise
-`test.sh` and `deploy.sh` in `.yo/scripts/` come from the Build and release section of `SPEC.md` (a project's own `scripts/test.sh` and `deploy.sh` are used when there are none there). Set `YO_MAIN` for a default branch other than `main`.
+`test.sh` and `deploy.sh` in `.yo/scripts/` are generated from the Build and release section of `SPEC.md` (`- Test: `cmd``, `- Deploy (outward): `cmd``) at init and at every approval; do not edit them. `.yo/scripts/yo release-scripts` regenerates them. The main branch is `main` in `.yo/config.json`; `protect` there is copied from the spec's `- Protect:` line. Protect blocks shell commands and writes that name those paths or words, even while Yo is off, but it is a tripwire, not a sandbox.

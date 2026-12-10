@@ -12,7 +12,9 @@ How the product should behave.
 
 ## Build and release
 
-- Build: none. Test: `python3 -m unittest`. Release: tag.
+- Build: none.
+- Test: `true`
+- Release: tag.
 
 ## Approvals
 
@@ -633,6 +635,7 @@ class Flow(unittest.TestCase):
 
     def test_ship_script_commits_state_and_rolls_back(self):
         git = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
+        self.run_cl("release-scripts")
         def release(n, fname):
             c = f"C-00{n}"
             self.prompt(f"/yo-build fix: change {n}"); self.run_cl("branch", c)
@@ -988,7 +991,7 @@ class Flow(unittest.TestCase):
 
     def test_ship_restores_command_files_a_merge_deletes(self):
         g = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
-        cmds = self.d / ".claude/commands"
+        cmds = self.d / ".claude/commands"; self.run_cl("release-scripts")
         g("add", "-f", str(cmds)); g("commit", "-qm", "tracked by an old install")
         self.prompt("/yo-build fix: untrack"); self.run_cl("branch", "C-001")
         g("rm", "-r", "--cached", "-q", str(cmds)); (self.d / "p.txt").write_text("p"); g("add", "p.txt"); g("commit", "-qm", "untrack")
@@ -1096,6 +1099,66 @@ class Flow(unittest.TestCase):
 
 class Gate(Flow):
     """Build and ship follow the Build and release section of SPEC.md; without it they are refused."""
+    def spec_br(self, br):
+        s = (self.d / "SPEC.md").read_text()
+        return re.sub(r"(## Build and release\n\n)(.*?)(\n\n## )", lambda m: m.group(1) + br + m.group(3), s, flags=re.S)
+
+    def approve_br(self, br):
+        self.prompt("/yo talk"); self.newp("br"); c = self.state()["proposal"]
+        f = self.d / "x.txt"; f.write_text(self.spec_br(br)); self.run_cl("diff", c, str(f)); f.unlink()
+        self.hook("stop")
+        return self.prompt("/yo-approved")
+
+    def test_approval_writes_test_and_deploy_scripts_and_protect(self):
+        o = self.approve_br("- Test: `echo ok`\n- Deploy (outward): `echo up`\n- Protect: ~/live, systemctl")
+        self.assertIn("Approved", o["reason"])
+        self.assertIn("echo ok", (self.d / ".yo/scripts/test.sh").read_text())
+        self.assertIn("echo up", (self.d / ".yo/scripts/deploy.sh").read_text())
+        self.assertEqual(json.loads((self.d / ".yo/config.json").read_text())["protect"], ["~/live", "systemctl"])
+
+    def test_approval_refuses_a_vague_or_protected_section(self):
+        self.assertIn("exactly one command", self.approve_br("- Test: `a` or `b`")["reason"])
+        self.assertNotIn("- Test: `a` or `b`", (self.d / "SPEC.md").read_text())
+        self.prompt("/yo-rejected")
+        self.assertIn("protected", self.approve_br("- Test: `true`\n- Deploy (outward): `rsync x ~/live/y`\n- Protect: ~/live")["reason"])
+
+    def test_protect_blocks_bash_and_writes_even_while_off(self):
+        (self.d / ".yo/config.json").write_text(json.dumps({"protect": ["~/live/app", "systemctl"]}))
+        d = lambda **kw: (self.hook("pretool", **kw) or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+        for cmd in ("ls ~/live/app/x", "cat $HOME/live/app", "systemctl --user restart a"):
+            self.assertEqual(d(tool_name="Bash", tool_input={"command": cmd}), "deny", cmd)
+        for cmd in ("ls ~/live/app-old", "echo systemctl-ish", "uv run pytest"):
+            self.assertIsNone(d(tool_name="Bash", tool_input={"command": cmd}), cmd)
+        self.prompt("/yo-exit"); self.hook("stop")
+        self.assertEqual(d(tool_name="Bash", tool_input={"command": "ls ~/live/app"}), "deny")
+        self.assertEqual(d(tool_name="Write", tool_input={"file_path": str(Path.home() / "live/app/f")}), "deny")
+
+    def test_writes_outside_the_project_are_held_back(self):
+        self.prompt("/yo-build fix: x")
+        out = tempfile.mkdtemp(dir=str(Path.home())) if os.access(str(Path.home()), os.W_OK) else None
+        try:
+            if out:
+                self.assertTrue(self.deny(Path(out) / "f.txt"))
+            self.assertFalse(self.deny(Path(tempfile.gettempdir()) / "yo-f.txt"))
+            self.assertTrue(self.deny(Path.home() / ".claude/settings.json"))
+        finally:
+            if out:
+                os.rmdir(out)
+
+    def test_ship_refuses_without_a_test_step_and_when_main_moved(self):
+        g = lambda *a: subprocess.run(["git", *a], cwd=self.d, capture_output=True, text=True)
+        (self.d / ".yo/scripts/test.sh").unlink(missing_ok=True)
+        self.prompt("/yo-build fix: x"); self.run_cl("branch", "C-001")
+        (self.d / "f.txt").write_text("1"); g("add", "f.txt"); g("commit", "-qm", "f")
+        self.run_cl("build-done", "C-001", "pass")
+        r = subprocess.run(["bash", str(self.d / ".yo/scripts/ship.sh")], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("no test step", r.stdout)
+        self.run_cl("release-scripts")
+        g("checkout", "-q", "main"); (self.d / "g.txt").write_text("2"); g("add", "g.txt"); g("commit", "-qm", "g")
+        r = subprocess.run(["bash", str(self.d / ".yo/scripts/ship.sh")], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("has moved", r.stdout)
+
+
 
     def test_missing_section_refuses_build_and_ship(self):
         (self.d / "SPEC.md").write_text("# Spec\n")
@@ -1166,10 +1229,38 @@ class Learn(unittest.TestCase):
 
     def test_everything_yo_adds_is_in_one_folder(self):
         self.init()
-        top = {p.name for p in self.d.iterdir()} - {".git", "README.md", "package.json", "app.js", "archive"}
+        top = {p.name for p in self.d.iterdir()} - {".git", "README.md", "package.json", "app.js"}
         self.assertEqual(top, {".yo", ".claude", "CLAUDE.md", "SPEC.md"})
         self.assertTrue((self.d / ".yo/scripts/yo").exists() and (self.d / ".yo/RUNBOOK.md").exists())
         self.assertFalse((self.d / "scripts").exists() or (self.d / "RUNBOOK.md").exists() or (self.d / "work").exists())
+        self.assertTrue((self.d / ".yo/archive").is_dir())
+
+    def test_init_commits_the_claude_md_block_alone_and_records_main(self):
+        (self.d / "app.js").write_text("changed\n")                       # the human's own work stays uncommitted
+        out = self.init("--no-analyse").stdout
+        self.assertIn("committed the Yo block", out)
+        g = lambda *a: subprocess.run(["git", *a], cwd=self.d, capture_output=True, text=True).stdout
+        self.assertEqual(g("show", "--name-only", "--format=%s", "HEAD").split(), ["yo:", "add", "the", "Yo", "block", "to", "CLAUDE.md", "CLAUDE.md"])
+        self.assertIn("app.js", g("status", "--porcelain"))
+        self.assertEqual(json.loads((self.d / ".yo/config.json").read_text())["main"], "main")
+
+    def test_init_leaves_a_claude_md_with_human_edits_uncommitted(self):
+        (self.d / "CLAUDE.md").write_text("mine\n"); subprocess.run(["git", "add", "CLAUDE.md"], cwd=self.d)
+        subprocess.run(["git", "commit", "-qm", "c"], cwd=self.d); (self.d / "CLAUDE.md").write_text("mine, edited\n")
+        out = self.init("--no-analyse").stdout
+        self.assertIn("commit CLAUDE.md yourself", out)
+        self.assertNotIn("yo: add", subprocess.run(["git", "log", "--format=%s"], cwd=self.d, capture_output=True, text=True).stdout)
+
+    def test_init_proposes_a_protect_line_from_the_documents(self):
+        (self.d / "README.md").write_text("# Shop\nDeploy: rsync to ~/live/shop/current then systemctl restart shop.\n")
+        self.init()
+        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
+        self.assertRegex(body, r"\+- Protect: ~/live/shop, systemctl, rsync|\+- Protect: ~/live/shop, rsync, systemctl")
+
+    def test_python_with_uv_lock_uses_uv_run(self):
+        (self.d / "package.json").unlink(); (self.d / "pyproject.toml").write_text("[project]\ndeps=['pytest']\n"); (self.d / "uv.lock").write_text("")
+        self.init()
+        self.assertIn("`uv run pytest`", (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text())
 
     def test_no_spec_gets_a_first_spec_proposal_from_documents(self):
         out = self.init().stdout

@@ -2,7 +2,7 @@
 """yo: a command-driven workflow and wikilinked work log for Claude Code.
 
 One stdlib-only file. In the yo repo it is the installer (`yo init DIR`).
-Copied into a project as scripts/yo it is the ID assigner, state keeper, hook
+Copied into a project as yo-work/scripts/yo it is the ID assigner, state keeper, hook
 handler, index generator and link checker. Humans can run every subcommand.
 """
 import textwrap
@@ -68,8 +68,9 @@ NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")   # a thread, experiment or pa
 DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)")   # the earlier scheme: date and title
 RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats these as the same note as SPEC.md and the like
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
-ALWAYS_DENY = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md", "work/NOW.txt", "work/config.json",
-               ".claude/", "scripts/yo")
+WORK = "yo-work"   # everything Yo adds to a project lives in this one folder (SPEC section 4)
+ALWAYS_DENY = ("yo-work/state.json", "yo-work/log.tsv", "yo-work/INDEX.txt", "yo-work/INDEX.md", "yo-work/NOW.txt", "yo-work/config.json",
+               ".claude/", "yo-work/scripts/yo")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None}
@@ -101,7 +102,7 @@ def links_in(text):
 
 APPROVALS_RE = re.compile(r"^## (?:\d+\.\s+)?Approvals[ \t]*$", re.M)
 APPROVALS_INTRO = ("Every approved proposal adds one line to this list, so `SPEC.md` links to the changes behind it. "
-                   "The line is part of the proposal's diff (added by `scripts/yo diff`). "
+                   "The line is part of the proposal's diff (added by `yo-work/scripts/yo diff`). "
                    "The reason for the change stays in the change file.")
 
 
@@ -129,25 +130,20 @@ def quote(t):
 
 # ---------------------------------------------------------------- files / state
 
-def is_yo_repo(root):
-    """Building, trying and shipping are only for the Yo repo itself: the one that holds bin/yo and template/."""
-    return (Path(root) / "bin" / "yo").is_file() and (Path(root) / "template").is_dir()
-
-
-SPEC_ONLY = ("yo-build", "yo-try", "yo-ship")
+BR_RE = re.compile(r"^##\s+(?:\d+\.\s+)?Build and release[ \t]*$", re.M)
 
 
 def find_root(start):
     p = Path(start).resolve()
     for d in [p, *p.parents]:
-        if (d / "work" / "state.json").exists():
+        if (d / WORK / "state.json").exists():
             return d
     return None
 
 
 def named_path(root, n):
     """The file of a thread, question, experiment or parked item named by date and title."""
-    w = Path(root) / "work"
+    w = Path(root) / WORK
     cands = [w / "talk-to-me" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md"]
     if n.endswith("-result"):
         cands.append(w / "try" / n[:-len("-result")] / f"{n}.md")
@@ -159,7 +155,7 @@ def item_path(root, i):
     if not m:
         return named_path(root, i) if NAME_RE.fullmatch(i or "") else None
     t = m.group(1)
-    base = Path(root) / "work" / DIRS[t]
+    base = Path(root) / WORK / DIRS[t]
     if t == "A":  # an old answer takes the number of its question and lives in the question's folder
         return base / f"Q-{m.group(2)}" / f"{i}.md"
     return base / i / f"{i}.md" if t in ("T", "Q", "X") else base / f"{i}.md"
@@ -171,7 +167,7 @@ def kind_of(root, i):
         return m.group(1)
     p = item_path(root, i)
     if p and p.exists():
-        return DIR_KIND.get(p.relative_to(Path(root) / "work").parts[0])
+        return DIR_KIND.get(p.relative_to(Path(root) / WORK).parts[0])
     return None
 
 
@@ -184,7 +180,7 @@ def name_taken(root, name):
     root = Path(root)
     if name in RESERVED or re.fullmatch(r"(?i)(qna|[ctpqxbvka])-\d+", name):
         return True
-    if item_path(root, name).exists() or any((root / "work" / d / name).exists() for d in ("talk-to-me", "try")):
+    if item_path(root, name).exists() or any((root / WORK / d / name).exists() for d in ("talk-to-me", "try")):
         return True
     return any(f.stem.lower() == name for f in root.glob("*.md"))
 
@@ -199,7 +195,7 @@ def new_name(root, title):
 
 
 def new_path(root, typ, i):
-    base = Path(root) / "work" / DIRS[typ]
+    base = Path(root) / WORK / DIRS[typ]
     if typ == "C" or typ == "K":
         return base / f"{i}.md"
     return base / i / f"{i}.md"
@@ -239,7 +235,7 @@ def write_fm(p, meta, body):
 
 
 def load(root):
-    st = json.loads((Path(root) / "work" / "state.json").read_text())
+    st = json.loads((Path(root) / WORK / "state.json").read_text())
     for k, v in DEFAULT_STATE.items():
         st.setdefault(k, json.loads(json.dumps(v)))
     st["counters"].setdefault("C", st["counters"].get("V", 0))  # a tag never repeats an old version number
@@ -250,7 +246,7 @@ def load(root):
 
 
 def save(root, st):
-    p = Path(root) / "work" / "state.json"
+    p = Path(root) / WORK / "state.json"
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(st, indent=2) + "\n")
     os.replace(tmp, p)
@@ -258,7 +254,7 @@ def save(root, st):
 
 
 def config(root):
-    p = Path(root) / "work" / "config.json"
+    p = Path(root) / WORK / "config.json"
     try:
         return json.loads(p.read_text())
     except Exception:
@@ -268,7 +264,7 @@ def config(root):
 def log(root, session, cmd, i, result, text):
     line = "\t".join([datetime.datetime.now().isoformat(timespec="seconds"), session or "-",
                       cmd, i or "-", result, oneline(text).replace("\t", " ")])
-    with open(Path(root) / "work" / "log.tsv", "a") as f:
+    with open(Path(root) / WORK / "log.tsv", "a") as f:
         f.write(line + "\n")
 
 
@@ -343,13 +339,11 @@ def legal(st, root):
         if cur.get("awaiting"):
             n += [f"/{cur['cmd']} reply:", f"/{cur['cmd']} abort"]
         return n
-    n = ["/yo", "/yo-try", "/yo-park-it", "/yo-status"] if is_yo_repo(root) else ["/yo", "/yo-park-it", "/yo-status"]
+    n = ["/yo", "/yo-try", "/yo-park-it", "/yo-status"]
     if st["thread"]:
         n.append("/yo-propose")
     if st["proposal"]:
         n += ["/yo-approved", "/yo-rejected"]
-    if not is_yo_repo(root):
-        return n + ["/yo-exit"]
     n.append("/yo-build" if st["to_build"] else "/yo-build fix:")
     if st["candidate"]:
         n.append("/yo-ship")
@@ -374,7 +368,7 @@ def footer(st, root):
 def all_items(root):
     out = []
     for d, t in DIR_KIND.items():
-        base = Path(root) / "work" / d
+        base = Path(root) / WORK / d
         if not base.exists():
             continue
         for p in sorted(base.iterdir()):
@@ -388,7 +382,7 @@ def all_items(root):
 
 def backlinks(root):
     back = {}
-    files = list((Path(root) / "work").rglob("*.md")) + [Path(root) / "SPEC.md"]
+    files = list((Path(root) / WORK).rglob("*.md")) + [Path(root) / "SPEC.md"]
     for f in files:
         if not f.exists() or f.name == "INDEX.md" or "/code/" in f.as_posix() or "/tree/" in f.as_posix():
             continue
@@ -408,10 +402,10 @@ def backlinks(root):
 
 def make_index(root):
     root = Path(root)
-    st = json.loads((root / "work" / "state.json").read_text())
+    st = json.loads((root / WORK / "state.json").read_text())
     st.setdefault("current", None)
     back = backlinks(root)
-    lines = ["# Index", "", "_Generated by `scripts/yo index`. Do not edit._", "",
+    lines = ["# Index", "", "_Generated by `yo-work/scripts/yo index`. Do not edit._", "",
              f"`{footer({**DEFAULT_STATE, **st}, root)}`", ""]
     items = all_items(root)
     for t, name in SECTIONS.items():
@@ -425,8 +419,8 @@ def make_index(root):
             frm = " ".join(L(s) for s in sorted(back.get(i, ())))
             lines.append(f"| {L(i)} | {m.get('status', '?')} | {m.get('date', '')} | {m.get('title', '')} | {frm} |")
         lines.append("")
-    (root / "work" / "INDEX.txt").write_text("\n".join(lines))
-    old = root / "work" / "INDEX.md"   # the index was Markdown, which made it a node linked to everything in Obsidian
+    (root / WORK / "INDEX.txt").write_text("\n".join(lines))
+    old = root / WORK / "INDEX.md"   # the index was Markdown, which made it a node linked to everything in Obsidian
     if old.exists():
         old.unlink()
 
@@ -445,7 +439,7 @@ def check(root):
         origin = {"C": "from", "P": "from", "B": "builds", "V": "ships"}.get(k)
         if origin and origin not in meta and not (k in ("B", "C") and "fixes" in meta):
             problems.append(f"{i}: missing origin '{origin}'")
-    files = list((root / "work").rglob("*.md")) + [root / "SPEC.md"]
+    files = list((root / WORK).rglob("*.md")) + [root / "SPEC.md"]
     for f in files:
         if not f.exists() or "/code/" in f.as_posix() or "/tree/" in f.as_posix():
             continue
@@ -487,8 +481,7 @@ def do_approve(root, st, pid):
     os.unlink(f.name)
     meta["status"] = "approved"
     write_fm(p, meta, body)
-    if is_yo_repo(root):   # other projects have no build queue (Scope)
-        st["to_build"].append(pid)
+    st["to_build"].append(pid)
     if st["proposal"] == pid:
         st["proposal"] = None
     for t in LINK_RE.findall(meta.get("from", "")):
@@ -500,7 +493,7 @@ def do_approve(root, st, pid):
     save(root, st)
     info = "SPEC.md updated."
     if (Path(root) / ".git").exists():
-        git(root, "add", "SPEC.md", "work")
+        git(root, "add", "SPEC.md", WORK)
         c = git(root, "commit", "-q", "-m", f"spec: {meta.get('title', pid)} ({pid})",
                 "-m", f"from: {meta.get('from', '')}".strip())
         if c.returncode == 0:
@@ -686,9 +679,15 @@ def on_prompt(root, data):
         log(root, sid, name, None, "accepted", prompt)
         return block(st, status_text(root, st), ok=True)
 
-    if name in SPEC_ONLY and not is_yo_repo(root):
-        return reject(f"/{name} is only for the Yo repo itself. Here Yo covers the spec: /yo, /yo-propose, /yo-approved. "
-                      "Making the product match the spec happens outside Yo.")
+    if name in ("yo-build", "yo-ship") and not re.match(r"(reply:|abort\b|rollback\b)", args):
+        rs = release_state(root)
+        if rs == "missing":
+            return reject(f"/{name} didn't run: SPEC.md has no 'Build and release' section yet. "
+                          "Yo writes it at init as a proposal: type /yo-approved if one is waiting, "
+                          "or run `yo init --update` to get one.")
+        if rs == "stale":
+            return reject(f"/{name} didn't run: a file the 'Build and release' section was learned from has changed. "
+                          "Run `yo init --update` to get a proposal that updates it, then /yo-approved.")
 
     # a long-running command owns the session
     if cur and name != "yo-park-it":
@@ -742,9 +741,9 @@ def on_prompt(root, data):
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
-        return context(f"[yo] {note} File: work/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
+        return context(f"[yo] {note} File: yo-work/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only: write no proposal (the human uses /yo-propose for that). "
-                       f"May write: work/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
+                       f"May write: yo-work/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
                        f"Do not end with a status line.")
 
     if name == "yo-propose":
@@ -758,11 +757,11 @@ def on_prompt(root, data):
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
-        return context(f"[yo] Draft one proposal from open thread {t} (work/talk-to-me/{t}/{t}.md). Copy SPEC.md to "
-                       f"work/talk-to-me/{t}/code/{t}-SPEC.txt, edit the copy, then run "
-                       f"`scripts/yo new C --from {t} --title \"<intent, one line>\"` and `scripts/yo diff <C> <the copy>`. "
+        return context(f"[yo] Draft one proposal from open thread {t} (yo-work/talk-to-me/{t}/{t}.md). Copy SPEC.md to "
+                       f"yo-work/talk-to-me/{t}/code/{t}-SPEC.txt, edit the copy, then run "
+                       f"`yo-work/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `yo-work/scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
-                       f"(a new one withdraws it). May write: work/talk-to-me/{t}/, work/changes/. Never edit SPEC.md. "
+                       f"(a new one withdraws it). May write: yo-work/talk-to-me/{t}/, yo-work/changes/. Never edit SPEC.md. "
                        f"Do not end with a status line.")
 
     if name == "yo-rejected":
@@ -791,7 +790,7 @@ def on_prompt(root, data):
         log(root, sid, name, prop, "approved" if ok else "failed", prompt)
         if not ok:
             return reject(info)
-        nxt = "\nNext: /yo-build when you want it built." if is_yo_repo(root) else ""
+        nxt = "\nNext: /yo-build when you want it built."
         return block(st, f"Approved {prop}. {info}{nxt}", ok=True)
 
     if name == "yo-build":
@@ -822,10 +821,10 @@ def on_prompt(root, data):
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, b, "accepted", prompt)
-        return context(f"[yo] Build {b}. Input: {what}. Branch build/{b}: run `scripts/yo branch {b}`. "
+        return context(f"[yo] Build {b}. Input: {what}. Branch build/{b}: run `yo-work/scripts/yo branch {b}`. "
                        f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
                        f"the last release tag. If SPEC.md is ambiguous, stop and ask (reply goes through /yo, /yo-propose, /yo-approved). "
-                       f"May write: product files, work/changes/{b}.md (its Build section). Finish with `scripts/yo build-done {b} pass|fail`.")
+                       f"May write: product files, yo-work/changes/{b}.md (its Build section). Finish with `yo-work/scripts/yo build-done {b} pass|fail`.")
 
     if name == "yo-try":
         if not args:
@@ -841,9 +840,9 @@ def on_prompt(root, data):
         save(root, st)
         log(root, sid, name, x, "accepted", prompt)
         return context(f"[yo] Experiment {x}. First fill in the Question, Budget (default: {budget}) and Kill criterion "
-                       f"sections of work/try/{x}/{x}.md. Work in a git worktree at work/try/{x}/tree. Stop at the budget. "
-                       f"Write work/try/{x}/{x}-result.md. Experiment code is never merged. If you need the human for a login "
-                       f"or a manual check, ask and stop; they answer with `/yo-try reply:`. End with `scripts/yo finish {x}`.")
+                       f"sections of yo-work/try/{x}/{x}.md. Work in a git worktree at yo-work/try/{x}/tree. Stop at the budget. "
+                       f"Write yo-work/try/{x}/{x}-result.md. Experiment code is never merged. If you need the human for a login "
+                       f"or a manual check, ask and stop; they answer with `/yo-try reply:`. End with `yo-work/scripts/yo finish {x}`.")
 
     if name == "yo-ship":
         if args.strip() == "rollback":
@@ -851,14 +850,14 @@ def on_prompt(root, data):
             if not st["live"] or not r:
                 return reject("Nothing to roll back to: there is no earlier version.")
             tgt, v = r[-1], st["live"]
-            extra = f"Rollback: live {v} goes back to {tgt}. Run `scripts/ship.sh rollback`."
+            extra = f"Rollback: live {v} goes back to {tgt}. Run `yo-work/scripts/ship.sh rollback`."
         else:
             if args:
                 return reject("/yo-ship takes no number: it ships the one candidate. Type /yo-ship, or /yo-ship rollback to go back.")
             if not st["candidate"] or status_of(root, st["candidate"]) != "built":
                 return reject("Nothing to ship: no build has passed its tests. Type /yo-build first.")
             v = st["candidate"]
-            extra = "Run `scripts/ship.sh` after stating what ships: the spec delta since the last release tag."
+            extra = "Run `yo-work/scripts/ship.sh` after stating what ships: the spec delta since the last release tag."
         rec = item_path(root, v)
         if "## Ship" not in rec.read_text():
             with open(rec, "a") as f:
@@ -875,11 +874,11 @@ def on_prompt(root, data):
 
 
 def write_now(root, st):
-    """work/NOW.txt: a live copy of the open thread for reading beside Claude. No model tokens; the thread file stays the record."""
+    """yo-work/NOW.txt: a live copy of the open thread for reading beside Claude. No model tokens; the thread file stays the record."""
     t = st.get("thread")
     p = item_path(root, t) if t else None
     text = p.read_text() if p and p.exists() else "No thread is open. /yo starts one.\n"
-    now = Path(root) / "work" / "NOW.txt"
+    now = Path(root) / WORK / "NOW.txt"
     if not now.exists() or now.read_text() != text:
         now.write_text(text)
 
@@ -907,31 +906,31 @@ def protected(rel):
 
 def allowed_text(c, i):
     """What a command may write, in words, for a write denial."""
-    return {"yo": f"only work/talk-to-me/{i}/ may change",
-            "yo-propose": f"only work/talk-to-me/{i}/ and work/changes/ may change",
-            "yo-try": f"only work/try/{i}/ may change",
-            "yo-build": f"only the product files and work/changes/{i}.md may change",
-            "yo-ship": f"only release files and work/changes/{i}.md may change"}.get(c, "nothing may be written")
+    return {"yo": f"only yo-work/talk-to-me/{i}/ may change",
+            "yo-propose": f"only yo-work/talk-to-me/{i}/ and yo-work/changes/ may change",
+            "yo-try": f"only yo-work/try/{i}/ may change",
+            "yo-build": f"only the product files and yo-work/changes/{i}.md may change",
+            "yo-ship": f"only release files and yo-work/changes/{i}.md may change"}.get(c, "nothing may be written")
 
 
 def cmd_allows(c, i, rel):
     """The write allowlist of section 8."""
     if c == "yo":
-        return rel.startswith(f"work/talk-to-me/{i}/")
+        return rel.startswith(f"yo-work/talk-to-me/{i}/")
     if c == "yo-propose":
-        return rel.startswith(f"work/talk-to-me/{i}/") or rel.startswith("work/changes/")
+        return rel.startswith(f"yo-work/talk-to-me/{i}/") or rel.startswith("yo-work/changes/")
     if c == "yo-try":
-        return rel.startswith(f"work/try/{i}/")
+        return rel.startswith(f"yo-work/try/{i}/")
     if c == "yo-build":
-        return rel in (f"work/changes/{i}.md", f"work/build/{i}.md") or not (rel == "SPEC.md" or rel.startswith(("work/", "archive/")))
+        return rel in (f"yo-work/changes/{i}.md", f"yo-work/build/{i}.md") or not (rel == "SPEC.md" or rel.startswith(("yo-work/", "archive/")))
     if c == "yo-ship":
-        return rel in (f"work/changes/{i}.md", f"work/ship/{i}.md") or rel.startswith(("dist/", "release/", "reports/"))
+        return rel in (f"yo-work/changes/{i}.md", f"yo-work/ship/{i}.md") or rel.startswith(("dist/", "release/", "reports/"))
     return False
 
 
 # ---- post-turn audit: finds writes the tool hook cannot see, such as Bash
 
-EXEMPT = ("work/state.json", "work/log.tsv", "work/INDEX.txt", "work/INDEX.md", "work/NOW.txt")  # written by the hooks themselves
+EXEMPT = ("yo-work/state.json", "yo-work/log.tsv", "yo-work/INDEX.txt", "yo-work/INDEX.md", "yo-work/NOW.txt")  # written by the hooks themselves
 
 
 def snapshot(root):
@@ -979,7 +978,7 @@ def audit(root, st, sid, cmd, ident):
 def on_pretool(root, data):
     st = load(root)
     if st.get("off"):
-        return None  # the permission rules in settings.json still protect state.json, .claude/ and scripts/yo
+        return None  # the permission rules in settings.json still protect state.json, .claude/ and yo-work/scripts/yo
     ti = data.get("tool_input") or {}
     path = ti.get("file_path") or ti.get("notebook_path")
     if not path:
@@ -1060,7 +1059,7 @@ def cmd_statusline():
 def migrate_names(root):
     """Drop the date from names: `2026-12-09-pricing` becomes `pricing` (folder, its own files, links, state)."""
     root, done, mapping = Path(root), [], {}
-    work = root / "work"
+    work = root / WORK
     cands = []
     for d in ("talk-to-me", "try"):
         if (work / d).exists():
@@ -1121,9 +1120,9 @@ def migrate_names(root):
 
 
 def migrate_qna(root):
-    """/yo-tell-me is retired: merge each old question and its answer into one work/qna/QNA-n.md, rewrite links."""
+    """/yo-tell-me is retired: merge each old question and its answer into one yo-work/qna/QNA-n.md, rewrite links."""
     root, done = Path(root), []
-    work = root / "work"
+    work = root / WORK
     old = work / "tell-me"
     qs = sorted(old.glob("Q-*")) if old.exists() else []
     for q in qs:
@@ -1147,7 +1146,7 @@ def migrate_qna(root):
         if ev.exists() and any(ev.iterdir()):
             shutil.move(str(ev), str(work / "qna" / f"QNA-{n}-evidence"))
         shutil.rmtree(q)
-        done.append(f"work/tell-me/{q.name} -> work/qna/QNA-{n}.md")
+        done.append(f"yo-work/tell-me/{q.name} -> yo-work/qna/QNA-{n}.md")
     if done:
         pat = re.compile(r"\[\[(?:Q|A)-(\d{3,})([|#][^\]]*)?\]\]")
         for f in list(work.rglob("*.md")) + [root / "SPEC.md"]:
@@ -1163,9 +1162,9 @@ def migrate_qna(root):
 
 
 def migrate(root):
-    """Bring an existing work/ log to the current file names and header quoting. Idempotent."""
+    """Bring an existing yo-work/ log to the current file names and header quoting. Idempotent."""
     root, done = Path(root), []
-    work = root / "work"
+    work = root / WORK
     for q in sorted((work / "tell-me").glob("Q-*")):
         old, a = q / "answer.md", "A-" + q.name[2:]
         if old.exists() and not (q / f"{a}.md").exists():
@@ -1207,12 +1206,13 @@ def migrate(root):
 HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit", "pretool"),
          ("Stop", None, "stop")]
-DENY = ["Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)", "Edit(/work/INDEX.md)", "Edit(/work/NOW.txt)", "Edit(/work/config.json)",
-        "Edit(/.claude/**)", "Edit(/scripts/yo)"]
-OLD_DENY = ["Edit(/scripts/clauder)"]
-# Finds scripts/yo from CLAUDE_PROJECT_DIR or the current directory upwards, so it works from any subfolder.
-STATUSLINE_CMD = ('d="${CLAUDE_PROJECT_DIR:-$PWD}"; while [ ! -f "$d/scripts/yo" ] && [ "$d" != / ]; do d=$(dirname "$d"); done; '
-                  '[ -f "$d/scripts/yo" ] && python3 "$d/scripts/yo" statusline')
+DENY = ["Edit(/yo-work/state.json)", "Edit(/yo-work/log.tsv)", "Edit(/yo-work/INDEX.txt)", "Edit(/yo-work/INDEX.md)", "Edit(/yo-work/NOW.txt)", "Edit(/yo-work/config.json)",
+        "Edit(/.claude/**)", "Edit(/yo-work/scripts/yo)"]
+OLD_DENY = ["Edit(/scripts/clauder)", "Edit(/scripts/yo)", "Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)",
+            "Edit(/work/INDEX.md)", "Edit(/work/NOW.txt)", "Edit(/work/config.json)"]   # before yo-work/
+# Finds yo-work/scripts/yo from CLAUDE_PROJECT_DIR or the current directory upwards, so it works from any subfolder.
+STATUSLINE_CMD = ('d="${CLAUDE_PROJECT_DIR:-$PWD}"; while [ ! -f "$d/yo-work/scripts/yo" ] && [ "$d" != / ]; do d=$(dirname "$d"); done; '
+                  '[ -f "$d/yo-work/scripts/yo" ] && python3 "$d/yo-work/scripts/yo" statusline')
 BEGIN, END = "<!-- yo:begin (managed block; refresh with `yo init --update`) -->", "<!-- yo:end -->"
 OLD_BEGIN, OLD_END = "<!-- clauder:begin (managed block; refresh with `clauder init --update`) -->", "<!-- clauder:end -->"
 
@@ -1221,7 +1221,7 @@ def merge_settings(path):
     s = json.loads(path.read_text()) if path.exists() else {}
     hooks = s.setdefault("hooks", {})
     for event, matcher, arg in HOOKS:
-        cmd = f'python3 "$CLAUDE_PROJECT_DIR/scripts/yo" hook {arg}'
+        cmd = f'python3 "$CLAUDE_PROJECT_DIR/yo-work/scripts/yo" hook {arg}'
         groups = hooks.setdefault(event, [])
         found = False
         for g in groups:
@@ -1240,14 +1240,261 @@ def merge_settings(path):
     if "statusLine" not in s or re.search(r"scripts/(yo|clauder)\b", json.dumps(s["statusLine"])):
         s["statusLine"] = {"type": "command", "command": STATUSLINE_CMD}
     else:
-        note = "existing statusLine kept; add `scripts/yo statusline` to it if you want Yo's"
+        note = "existing statusLine kept; add `yo-work/scripts/yo statusline` to it if you want Yo's"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(s, indent=2) + "\n")
     return note
 
 
+# ---------------------------------------------------------------- learning the project (SPEC section 10)
+
+SKIP_DIRS = {".git", "node_modules", "yo-work", "work", "archive", ".venv", "venv", "dist", "build", "target", "vendor", "__pycache__"}
+DOC_NAMES = re.compile(r"(?i)^(readme|changelog|changes|history|contributing|architecture|design|runbook|release|releasing|install|usage|development|hacking)[^/]*$")
+CONFIG_NAMES = {"package.json", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "tox.ini", "Cargo.toml",
+                "go.mod", "Gemfile", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Makefile", "makefile",
+                "justfile", "Taskfile.yml", "Dockerfile", "docker-compose.yml", "mix.exs", "deno.json", "Package.swift"}
+LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "Gemfile.lock"}
+SRC_LINE = re.compile(r"<!--\s*yo-sources:\s*(.*?)\s*-->")
+
+
+def analysis_sources(proj):
+    """The documents and configuration Yo reads to learn a project. Never source code."""
+    proj, out = Path(proj), []
+    def add(p):
+        if p.is_file() and p.name != "SPEC.md" and p.name != "CLAUDE.md" and p.stat().st_size < 400_000:
+            out.append(p.relative_to(proj).as_posix())
+    for p in sorted(proj.iterdir()):
+        if p.name in SKIP_DIRS:
+            continue
+        if p.is_file() and (DOC_NAMES.match(p.name) or p.name in CONFIG_NAMES or p.name in LOCKFILES or p.name == ".gitlab-ci.yml"):
+            add(p)
+    for d in ("docs", "doc", "adr", "decisions", ".github/workflows", ".circleci"):
+        base = proj / d
+        if base.is_dir():
+            for p in sorted(base.rglob("*")):
+                if not any(x in SKIP_DIRS for x in p.relative_to(proj).parts) and p.suffix in (".md", ".yml", ".yaml", ".txt", ".rst"):
+                    add(p)
+    for p in sorted((proj / "scripts").glob("*.sh")) if (proj / "scripts").is_dir() else []:
+        add(p)
+    return sorted(set(out))
+
+
+def fingerprint(proj, files):
+    return {f: hashlib.sha256((Path(proj) / f).read_bytes()).hexdigest()[:10] for f in files if (Path(proj) / f).is_file()}
+
+
+def sources_line(fp):
+    return "<!-- yo-sources: " + " ".join(f"{k}={v}" for k, v in sorted(fp.items())) + " -->"
+
+
+def recorded_sources(spec_text):
+    """The files and hashes a Build and release section was learned from; {} for a section written by hand."""
+    m = BR_RE.search(spec_text)
+    if not m:
+        return {}
+    nxt = re.compile(r"^## ", re.M).search(spec_text, m.end())
+    sect = spec_text[m.end(): nxt.start() if nxt else len(spec_text)]
+    l = SRC_LINE.search(sect)
+    return dict(kv.rsplit("=", 1) for kv in l.group(1).split()) if l and l.group(1) else {}
+
+
+def release_state(root):
+    """missing, stale (a source file it was learned from has changed) or ok."""
+    p = Path(root) / "SPEC.md"
+    if not p.exists() or not BR_RE.search(p.read_text()):
+        return "missing"
+    rec = recorded_sources(p.read_text())
+    return "stale" if rec and fingerprint(root, list(rec)) != rec else "ok"
+
+
+def mechanical_section(proj, files):
+    """Build and release lines read from the configuration files alone; anything not settled is `unknown`."""
+    proj, lines = Path(proj), {}
+    def put(k, v, src):
+        lines.setdefault(k, f"{v} (source: {src})")
+    if "package.json" in files:
+        try:
+            sc = json.loads((proj / "package.json").read_text()).get("scripts", {})
+        except ValueError:
+            sc = {}
+        for k, key in (("Build", "build"), ("Test", "test"), ("Run", "start")):
+            if key in sc:
+                put(k, f"`npm run {key}`" if key != "test" else "`npm test`", "package.json")
+    if "Cargo.toml" in files:
+        put("Build", "`cargo build --release`", "Cargo.toml"); put("Test", "`cargo test`", "Cargo.toml")
+    if "go.mod" in files:
+        put("Build", "`go build ./...`", "go.mod"); put("Test", "`go test ./...`", "go.mod")
+    if "pyproject.toml" in files or "setup.py" in files:
+        src = "pyproject.toml" if "pyproject.toml" in files else "setup.py"
+        txt = (proj / src).read_text()
+        if "[build-system]" in txt:
+            put("Build", "`python -m build`", src)
+        if "pytest" in txt:
+            put("Test", "`pytest`", src)
+    if "pom.xml" in files:
+        put("Build", "`mvn package`", "pom.xml"); put("Test", "`mvn test`", "pom.xml")
+    for mk_ in ("Makefile", "makefile"):
+        if mk_ in files:
+            t = (proj / mk_).read_text()
+            for k, tgt in (("Build", "build"), ("Test", "test"), ("Release", "release")):
+                if re.search(rf"^{tgt}\s*:", t, re.M):
+                    put(k, f"`make {tgt}`", mk_)
+    tags = git(proj, "tag", "--sort=-creatordate").stdout.split()[:1] if (proj / ".git").exists() else []
+    if tags:
+        put("Version", f"git tags (latest `{tags[0]}`)", "git tags")
+    ci = [f for f in files if f.startswith((".github/workflows/", ".circleci/")) or f == ".gitlab-ci.yml"]
+    body = [f"- {k}: " + lines.get(k, "unknown (the documents do not settle it)") for k in ("Build", "Test", "Run", "Version", "Release")]
+    body.append("- Outward steps (publish, deploy, tag): unknown. None is run until this section lists it." +
+                (f" CI configuration to check: {', '.join(ci)}." if ci else ""))
+    return body
+
+
+def build_section(proj, files, body):
+    fp = fingerprint(proj, files)
+    return ("## Build and release\n\n" + sources_line(fp) + "\n"
+            "Learned from the project's documents and configuration; Yo does not read its code. Commands and steps only.\n\n"
+            + "\n".join(body) + "\n")
+
+
+def ask_claude(proj, prompt, timeout=900):
+    """Run the human's own `claude` in print mode, read tools only, from a neutral folder (so the project's own hooks do not fire)."""
+    exe = shutil.which("claude")
+    if not exe:
+        return None
+    with tempfile.TemporaryDirectory() as neutral:
+        try:
+            r = subprocess.run([exe, "-p", prompt, "--allowedTools", "Read,Glob,Grep", "--add-dir", str(proj)],
+                               cwd=neutral, capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def put_section(spec_text, section):
+    """Replace the Build and release section of a spec, or add it before the Approvals section."""
+    m = BR_RE.search(spec_text)
+    if m:
+        nxt = re.compile(r"^## ", re.M).search(spec_text, m.end())
+        return spec_text[:m.start()] + section.rstrip("\n") + "\n\n" + (spec_text[nxt.start():] if nxt else "")
+    a = APPROVALS_RE.search(spec_text)
+    if a:
+        return spec_text[:a.start()] + section.rstrip("\n") + "\n\n" + spec_text[a.start():]
+    return spec_text.rstrip("\n") + "\n\n" + section
+
+
+def write_diff(root, pid, new_text):
+    spec = (Path(root) / "SPEC.md").read_text().splitlines(True)
+    newl = new_text.splitlines(True)
+    for lst in (spec, newl):
+        if lst and not lst[-1].endswith("\n"):
+            lst[-1] += "\n"
+    if spec == newl:
+        return None
+    p = item_path(root, pid)
+    meta, body = read_fm(p)
+    newl = add_approval("".join(newl), pid, meta.get("title", pid)).splitlines(True)
+    d = "".join(difflib.unified_diff(spec, newl, "a/SPEC.md", "b/SPEC.md"))
+    fence = f"```diff\n{d}```"
+    body = DIFF_RE.sub(lambda m: fence, body, count=1) if DIFF_RE.search(body) else body + f"\n## Diff\n{fence}\n"
+    write_fm(p, meta, body)
+    return d
+
+
+def learn_project(proj, update=False, analyse=True):
+    """`yo init` learns the project once: a first SPEC when there is none, else a Build and release section.
+    The result is one live proposal for the human to approve. Returns a line for init to print."""
+    proj = Path(proj)
+    spec = proj / "SPEC.md"
+    if not analyse:
+        if not spec.exists():
+            spec.write_text("# " + proj.name + "\n")
+        return ""
+    state = release_state(proj)
+    first = not spec.exists() or not spec.read_text().strip()
+    if not first and state == "ok":
+        return "Build and release is already in SPEC.md: nothing to learn"
+    st = load(proj)
+    if st["proposal"]:
+        return "a proposal is already live, so nothing new was proposed: approve or reject it, then run `yo init --update`"
+    files = analysis_sources(proj)
+    how = "from the documents alone (no `claude` found, or --no-analyse)"
+    body = mechanical_section(proj, files)
+    full = None
+    if analyse:
+        listing = "\n".join(f"- {proj / f}" for f in files) or "(no documents found)"
+        rules = ("Read these documents and configuration files, and no source code. Name the document each statement came from "
+                 "and write `unknown` for anything they do not settle. Print only the markdown, no commentary.\n" + listing)
+        if first:
+            out = ask_claude(proj, "Write a comprehensive first SPEC.md for this project: purpose, behaviour, structure, and a final "
+                                   "section titled `## Build and release` (how to build, test, run, version and release, and which steps "
+                                   "are outward: publish, deploy, tag). " + rules)
+            if out and BR_RE.search(out):
+                full, how = out, "by reading the project's documents with `claude`"
+        else:
+            out = ask_claude(proj, "Write only a `## Build and release` section for this project's SPEC.md: bullets for Build, Test, Run, "
+                                   "Version, Release and Outward steps, with a dry-run or rollback line where one exists. " + rules)
+            if out and BR_RE.search(out):
+                body, how = [l for l in out.splitlines() if l.strip() and not BR_RE.match(l)], "by reading the project's documents with `claude`"
+    section = build_section(proj, files, [l for l in body if not SRC_LINE.search(l)])
+    if first:
+        text = full if full else ("# " + proj.name + "\n\nStatus: first draft written at `yo init`" + " " + how + ". Overview and behaviour are not filled in yet: "
+                                  "discuss them in `/yo`.\n\n" + section)
+        if full and not SRC_LINE.search(full):
+            text = put_section(full, section)
+        if not spec.exists() or not spec.read_text().strip():
+            spec.write_text("# " + proj.name + "\n")   # a stub, so the proposal is a diff against a real file
+        title, intent = "Yo's first SPEC for this project", "first SPEC"
+    else:
+        text = put_section(spec.read_text(), section)
+        title, intent = ("Yo updates Build and release" if state == "stale" else "Yo adds Build and release"), "Build and release section"
+    t = st["thread"] or mk(proj, st, "T", "Yo learns this project at init", {},
+                           f"## Human\n> (yo init)\n\n## Yo\nAnalysed the project {how}. Sources: {', '.join(files) or 'none found'}.\n")
+    st["thread"] = t
+    c = mk(proj, st, "C", title, {"from": L(t)}, f"Intent: {intent}, learned {how}.\n\n## Diff\n```diff\n```\n")
+    st["proposal"] = c
+    save(proj, st)
+    write_diff(proj, c, text)
+    make_index(proj)
+    return f"learned the project {how}: the proposal is {item_path(proj, c).relative_to(proj)}; type /yo-approved or /yo-rejected"
+
+
+# ---------------------------------------------------------------- init
+
+def migrate_work_folder(proj):
+    """A project from before yo-work/: move `work/` and Yo's scripts into one folder, rewrite what points at them."""
+    proj, done = Path(proj), []
+    old, new = proj / "work", proj / WORK
+    if not (old / "state.json").exists() or new.exists():
+        return done
+    if (proj / ".git").exists() and git(proj, "mv", "work", WORK).returncode == 0:
+        pass
+    else:
+        shutil.move(str(old), str(new))
+    done.append("work/ -> yo-work/")
+    (new / "scripts").mkdir(exist_ok=True)
+    for name in ("yo", "ship.sh"):
+        f = proj / "scripts" / name
+        if f.exists():
+            f.unlink()
+            done.append(f"scripts/{name} replaced by yo-work/scripts/{name}")
+    rb = proj / "RUNBOOK.md"
+    if rb.exists() and "Every release step, so a human can ship without Claude" in rb.read_text():
+        rb.unlink()
+        done.append("RUNBOOK.md -> yo-work/RUNBOOK.md")
+    gi = proj / ".gitignore"
+    if gi.exists():
+        keep = [l for l in gi.read_text().splitlines() if not l.startswith("work/")]
+        gi.write_text("\n".join(keep) + ("\n" if keep else ""))
+    return done
+
+
+def yo_ignore_lines():
+    return ["talk-to-me/*/code/", "try/*/tree/", "NOW.txt"]
+
+
 def cmd_init(args):
     update = "--update" in args
+    analyse = "--no-analyse" not in args
     rest = [a for a in args if not a.startswith("--")]
     proj = Path(rest[0] if rest else ".").resolve()
     tpl = Path(__file__).resolve().parent.parent / "template"
@@ -1258,10 +1505,10 @@ def cmd_init(args):
     # An update commits what it changed, but only from a clean tree, so the human's own work is never swept in.
     in_git = (proj / ".git").exists() or git(proj, "rev-parse", "--git-dir").returncode == 0
     was_clean = in_git and git(proj, "status", "--porcelain").stdout.strip() == ""
-    (proj / "scripts").mkdir(exist_ok=True)
-    shutil.copy2(__file__, proj / "scripts" / "yo")
-    (proj / "scripts" / "yo").chmod(0o755)
-    removed = []
+    removed = migrate_work_folder(proj)
+    (proj / WORK / "scripts").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(__file__, proj / WORK / "scripts" / "yo")
+    (proj / WORK / "scripts" / "yo").chmod(0o755)
     old_script = proj / "scripts" / "clauder"  # the script before the rename
     if old_script.exists():
         old_script.unlink()
@@ -1275,23 +1522,20 @@ def cmd_init(args):
         if f.exists() and marker in f.read_text():
             f.unlink()
             removed.append(f".claude/{rel}")
-    for name, src in (("RUNBOOK.md", "RUNBOOK.template.md"), ("SPEC.md", "SPEC.template.md"),
-                      ("scripts/ship.sh", "scripts/ship.sh")):
-        dst = proj / name
-        old_ship = name.endswith(".sh") and dst.exists() and any(m in dst.read_text() for m in ("scripts/clauder", 'vid="$1"'))
-        if not dst.exists() or old_ship:
-            shutil.copy2(tpl / src, dst)
-            if name.endswith(".sh"):
-                dst.chmod(0o755)
+    ship = proj / WORK / "scripts" / "ship.sh"
+    shutil.copy2(tpl / "scripts" / "ship.sh", ship)
+    ship.chmod(0o755)
+    for name, src in (("RUNBOOK.md", "RUNBOOK.template.md"), ("UNINSTALL.txt", "UNINSTALL.template.txt"), ("rules.md", "rules.template.md")):
+        shutil.copy2(tpl / src, proj / WORK / name)   # managed by Yo: an update refreshes them
     for d in NEW_DIRS:
-        (proj / "work" / d).mkdir(parents=True, exist_ok=True)
-        (proj / "work" / d / ".gitkeep").touch()
+        (proj / WORK / d).mkdir(parents=True, exist_ok=True)
+        (proj / WORK / d / ".gitkeep").touch()
     (proj / "archive").mkdir(exist_ok=True)
-    sj = proj / "work" / "state.json"
+    sj = proj / WORK / "state.json"
     if not sj.exists():
         sj.write_text(json.dumps(DEFAULT_STATE, indent=2) + "\n")
-        (proj / "work" / "log.tsv").touch()
-        (proj / "work" / "config.json").write_text(json.dumps({"try_budget": "30 minutes, one worktree", "passthrough": []}, indent=2) + "\n")
+        (proj / WORK / "log.tsv").touch()
+        (proj / WORK / "config.json").write_text(json.dumps({"try_budget": "30 minutes, one worktree", "passthrough": []}, indent=2) + "\n")
     note = merge_settings(proj / ".claude" / "settings.json")
     block_txt = f"{BEGIN}\n{(tpl / 'CLAUDE.template.md').read_text().strip()}\n{END}\n"
     cm = proj / "CLAUDE.md"
@@ -1303,20 +1547,27 @@ def cmd_init(args):
     else:
         cur = (cur.rstrip() + "\n\n" if cur.strip() else "") + block_txt
     cm.write_text(cur)
+    # Outside yo-work/ the ignore file gets one marked line; the other patterns sit in yo-work/.gitignore.
+    (proj / WORK / ".gitignore").write_text("\n".join(yo_ignore_lines()) + "\n")
     gi = proj / ".gitignore"
     have = gi.read_text() if gi.exists() else ""
-    add = [l for l in ("work/talk-to-me/*/code/", "work/try/*/tree/", "work/NOW.txt") if l not in have]
-    if add:
-        gi.write_text(have + ("\n" if have and not have.endswith("\n") else "") + "\n".join(add) + "\n")
+    mark = f"{WORK}/NOW.txt  # yo"
+    if mark not in have:
+        gi.write_text(have + ("\n" if have and not have.endswith("\n") else "") + mark + "\n")
     moved = migrate(proj)
     save(proj, load(proj))  # writes back command names mapped by load() (state saved before the rename)
     make_index(proj)
+    learned = learn_project(proj, update, analyse)
     print(f"yo {'updated' if update else 'installed'} in {proj}")
     if removed:
-        print("  removed old files: " + ", ".join(removed))
+        print("  moved or removed: " + ", ".join(removed))
     if moved:
-        print(f"  migrated {len(moved)} file(s) to the current names and header quoting (see `scripts/yo migrate`)")
+        print(f"  migrated {len(moved)} file(s) to the current names and header quoting (see `yo-work/scripts/yo migrate`)")
     print("  commands: " + " ".join("/" + c for c in CMDS) )
+    print("  Yo reads your documents and configuration to learn the project, never your source code." if analyse
+          else "  --no-analyse: Yo did not read the project's documents.")
+    if learned:
+        print("  " + learned)
     if update and in_git:
         if not was_clean:
             print("  not committed: the git tree had uncommitted changes before this update, so nothing was committed")
@@ -1331,12 +1582,86 @@ def cmd_init(args):
     print("  Start a new Claude Code session in that folder. Every message must now start with a command.")
 
 
+def cmd_uninstall(args):
+    """Remove Yo from a project: yo-work/ and the marked footprints. Never SPEC.md or the product."""
+    rest = [a for a in args if not a.startswith("--")]
+    proj = Path(rest[0] if rest else ".").resolve()
+    root = find_root(proj) or proj
+    plan = []
+    if (root / WORK).exists():
+        plan.append(f"delete the folder {WORK}/")
+    tpl_cmds = [f"{c}.md" for c in CMDS]
+    cmds = [f for f in tpl_cmds if (root / ".claude" / "commands" / f).exists()]
+    agents = sorted(p.name for p in (root / ".claude" / "agents").glob("yo-*.md")) if (root / ".claude" / "agents").exists() else []
+    if cmds or agents:
+        plan.append("delete .claude/commands/" + ", ".join(cmds) + (" and .claude/agents/" + ", ".join(agents) if agents else ""))
+    sp = root / ".claude" / "settings.json"
+    if sp.exists() and "yo-work/scripts/yo" in sp.read_text():
+        plan.append("remove the Yo hooks, status line and deny rules from .claude/settings.json")
+    cm = root / "CLAUDE.md"
+    if cm.exists() and BEGIN in cm.read_text():
+        plan.append("remove the marked Yo block from CLAUDE.md")
+    gi = root / ".gitignore"
+    if gi.exists() and "# yo" in gi.read_text():
+        plan.append("remove the line ending '# yo' from .gitignore")
+    if not plan:
+        print("nothing of Yo found here")
+        return
+    print("yo uninstall will:\n" + "\n".join("  - " + p for p in plan) + "\nIt never touches SPEC.md, your product or git history.")
+    if "--yes" not in args:
+        if input("Remove Yo? [y/N] ").strip().lower() != "y":
+            print("nothing removed")
+            return
+    for f in cmds:
+        (root / ".claude" / "commands" / f).unlink()
+    for f in agents:
+        (root / ".claude" / "agents" / f).unlink()
+    if sp.exists() and "yo-work/scripts/yo" in sp.read_text():
+        s = json.loads(sp.read_text())
+        for ev in list(s.get("hooks", {})):
+            groups = [g for g in s["hooks"][ev] if not any("yo-work/scripts/yo" in h.get("command", "") for h in g.get("hooks", []))]
+            if groups:
+                s["hooks"][ev] = groups
+            else:
+                del s["hooks"][ev]
+        if "yo-work/scripts/yo" in json.dumps(s.get("statusLine", {})):
+            del s["statusLine"]
+        d = s.get("permissions", {}).get("deny")
+        if d is not None:
+            d[:] = [x for x in d if not x.startswith(("Edit(/yo-work/", "Edit(/.claude/**)"))]
+            if not d:
+                del s["permissions"]["deny"]
+            if not s["permissions"]:
+                del s["permissions"]
+        if not s.get("hooks"):
+            s.pop("hooks", None)
+        if s:
+            sp.write_text(json.dumps(s, indent=2) + "\n")
+        else:
+            sp.unlink()
+    for sub in ("commands", "agents"):
+        d = root / ".claude" / sub
+        if d.exists() and not any(d.iterdir()):
+            d.rmdir()
+    if (root / ".claude").exists() and not any((root / ".claude").iterdir()):
+        (root / ".claude").rmdir()
+    if cm.exists() and BEGIN in cm.read_text():
+        t = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", "", cm.read_text(), flags=re.S).rstrip("\n")
+        cm.write_text(t + "\n") if t.strip() else cm.unlink()
+    if gi.exists():
+        keep = [l for l in gi.read_text().splitlines() if not l.endswith("# yo")]
+        gi.write_text("\n".join(keep) + "\n") if keep else gi.unlink()
+    if (root / WORK).exists():
+        shutil.rmtree(root / WORK)
+    print("Yo removed. SPEC.md and your product are untouched.")
+
+
 # ---------------------------------------------------------------- CLI
 
 def need_root():
     r = find_root(os.getcwd())
     if not r:
-        die("not in a Yo project (no work/state.json). Run `yo init`.")
+        die("not in a Yo project (no yo-work/state.json). Run `yo init`.")
     return r
 
 
@@ -1357,7 +1682,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done finish hook statusline self-update")
+              "migrate build-done ship-done finish hook statusline self-update uninstall")
         return
     c, a = argv[0], argv[1:]
     if c == "init":
@@ -1366,6 +1691,8 @@ def main(argv):
         return cmd_hook(a[0])
     if c == "self-update":
         return cmd_self_update()
+    if c == "uninstall":
+        return cmd_uninstall(a)
     if c == "statusline":
         return cmd_statusline()
     root = need_root()
@@ -1374,7 +1701,7 @@ def main(argv):
         print(footer(st, root))
     elif c == "index":
         make_index(root)
-        print("work/INDEX.txt regenerated")
+        print("yo-work/INDEX.txt regenerated")
     elif c == "migrate":
         print("\n".join(migrate(root)) or "nothing to migrate")
     elif c == "check":
@@ -1422,23 +1749,11 @@ def main(argv):
         save(root, st)
         print(f"{p} {item_path(root, p).relative_to(root)}")
     elif c == "diff":
-        pid, new = a[0], Path(a[1])
-        spec = (root / "SPEC.md").read_text().splitlines(True)
-        newl = new.read_text().splitlines(True)
-        for lst in (spec, newl):
-            if lst and not lst[-1].endswith("\n"):
-                lst[-1] += "\n"
-        if spec == newl:
+        d = write_diff(root, a[0], Path(a[1]).read_text())
+        if d is None:
             die("no difference from SPEC.md")
-        p = item_path(root, pid)
-        meta, body = read_fm(p)
-        newl = add_approval("".join(newl), pid, meta.get("title", pid)).splitlines(True)
-        d = "".join(difflib.unified_diff(spec, newl, "a/SPEC.md", "b/SPEC.md"))
-        fence = f"```diff\n{d}```"
-        body = DIFF_RE.sub(lambda m: fence, body, count=1) if DIFF_RE.search(body) else body + f"\n## Diff\n{fence}\n"
-        write_fm(p, meta, body)
         make_index(root)
-        print(f"{pid}: diff written ({d.count(chr(10))} lines)")
+        print(f"{a[0]}: diff written ({d.count(chr(10))} lines)")
     elif c == "set":
         set_meta(root, a[0], **dict(kv.split("=", 1) for kv in a[1:]))
         make_index(root)
@@ -1447,11 +1762,11 @@ def main(argv):
         print(info)
         sys.exit(0 if ok else 1)
     elif c == "watch":
-        now = root / "work" / "NOW.txt"
+        now = root / WORK / "NOW.txt"
         last = None
         try:
             while True:
-                cur = now.read_text() if now.exists() else "work/NOW.txt does not exist yet: it is written when a Claude turn ends.\n"
+                cur = now.read_text() if now.exists() else "yo-work/NOW.txt does not exist yet: it is written when a Claude turn ends.\n"
                 if cur != last:
                     print("\033[2J\033[H" + cur, end="", flush=True)
                     last = cur

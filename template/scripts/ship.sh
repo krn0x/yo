@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# Usage: yo-work/scripts/ship.sh            ship the current candidate (its change number, C-n, is the version)
-#        yo-work/scripts/ship.sh rollback   revert the live change and make the previous one live again
+# Usage: .yo/scripts/ship.sh            ship the current candidate (its change number, C-n, is the version)
+#        .yo/scripts/ship.sh rollback   revert the live change and make the previous one live again
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-CL=yo-work/scripts/yo
-# test.sh and deploy.sh come from the Build and release section of SPEC.md and live in yo-work/scripts/;
+CL=.yo/scripts/yo
+# test.sh and deploy.sh come from the Build and release section of SPEC.md and live in .yo/scripts/;
 # a project that already had its own in scripts/ keeps them there.
-run_step() { for d in yo-work/scripts scripts; do [ -x "$d/$1.sh" ] && { "$d/$1.sh" "${@:2}"; return; }; done; return 0; }
+run_step() { for d in .yo/scripts scripts; do [ -x "$d/$1.sh" ] && { "$d/$1.sh" "${@:2}"; return; }; done; return 0; }
 MAIN="${YO_MAIN:-${CLAUDER_MAIN:-main}}"
-# The state this script writes after the tag is committed too, so the tree is clean when it ends.
-commit_state() { git add -A yo-work && { git diff --cached --quiet || git commit -q -m "$1"; }; }
+# Yo's own state (.yo/) is never committed: it is kept out of git, so the tree is clean when this ends.
+commit_state() { :; }
 if [ "${1:-}" = rollback ]; then
   live=$($CL get live); target=$($CL get rollback-target)
   [ -n "$live" ] || { echo "nothing live"; exit 1; }
   [ -n "$target" ] || { echo "nothing to roll back to"; exit 1; }
   git checkout "$MAIN"
   # Reverse the product files of the live merge only. A plain `git revert -m 1` would also revert the
-  # yo-work/ records and SPEC.md, which later commits have changed, and conflict with them.
+  # .yo/ records and SPEC.md, which later commits have changed, and conflict with them.
   patch_file=$(mktemp)
-  git diff "$live^1" "$live" -- . ':(exclude)yo-work' ':(exclude)SPEC.md' > "$patch_file"
+  git diff "$live^1" "$live" -- . ':(exclude).yo' ':(exclude)SPEC.md' > "$patch_file"
   [ -s "$patch_file" ] || { echo "nothing to roll back in $live"; exit 1; }
   git apply -R --index "$patch_file"
   git commit -q -m "rollback $live (back to $target)"
@@ -31,8 +31,8 @@ cand=$($CL get candidate)
 [ -n "$cand" ] || { echo "no candidate"; exit 1; }
 [ -z "${1:-}" ] || [ "$1" = "$cand" ] || { echo "the candidate is $cand, not $1"; exit 1; }
 # A candidate must carry product commits: refuse an empty branch, and uncommitted product files.
-[ -z "$(git status --porcelain -- . ':(exclude)yo-work')" ] || { echo "uncommitted product files: commit them on build/$cand first"; exit 1; }
-git diff --quiet "$MAIN...build/$cand" -- . ':(exclude)yo-work' ':(exclude)SPEC.md' && { echo "build/$cand has no product commits"; exit 1; }
+[ -z "$(git status --porcelain -- . ':(exclude).yo')" ] || { echo "uncommitted product files: commit them on build/$cand first"; exit 1; }
+git diff --quiet "$MAIN...build/$cand" -- . ':(exclude).yo' ':(exclude)SPEC.md' && { echo "build/$cand has no product commits"; exit 1; }
 run_step test
 git checkout "$MAIN"
 git merge --no-ff "build/$cand" -m "ship $cand"

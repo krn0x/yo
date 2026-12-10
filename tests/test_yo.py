@@ -29,7 +29,7 @@ class Flow(unittest.TestCase):
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--no-analyse"], check=True, capture_output=True)
         (self.d / "SPEC.md").write_text(SPEC0)
         sh("git", "add", "-A"); sh("git", "commit", "-qm", "init")
-        self.cl = self.d / "yo-work" / "scripts" / "yo"
+        self.cl = self.d / ".yo" / "scripts" / "yo"
         if True:
             (self.d / "bin").mkdir(); (self.d / "bin" / "yo").write_text("")
             (self.d / "template").mkdir(); (self.d / "template" / ".keep").write_text("")
@@ -71,7 +71,7 @@ class Flow(unittest.TestCase):
     def nm(self, text):
         """The name a thread, experiment or parked item gets: the first words of its title, no date."""
         return "-".join(re.findall(r"[a-z0-9]+", text.lower().replace("'", ""))[:5])
-    def state(self): return json.loads((self.d / "yo-work/state.json").read_text())
+    def state(self): return json.loads((self.d / ".yo/state.json").read_text())
     def blocked(self, out): return out and out.get("decision") == "block"
     def deny(self, path):
         o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / path)})
@@ -85,8 +85,8 @@ class Flow(unittest.TestCase):
         self.assertTrue(r.startswith("\u2717 I held back a write to SPEC.md")); self.assertIn("/yo", r)
         self.prompt("/yo x"); t = self.state()["thread"]
         r = why("SPEC.md")
-        self.assertIn("only yo-work/talk-to-me/%s/ may change" % t, r); self.assertIn("/yo-approved", r)
-        self.assertIn("hook manages", why("yo-work/state.json")); self.assertNotIn("Pending:", r)
+        self.assertIn("only .yo/talk-to-me/%s/ may change" % t, r); self.assertIn("/yo-approved", r)
+        self.assertIn("hook manages", why(".yo/state.json")); self.assertNotIn("Pending:", r)
 
     def test_every_hook_message_carries_the_banner(self):
         MARK = ["\u2577 \u2577\u256d\u2500\u256e", "\u2570\u2500\u2524\u2570\u2500\u256f", "\u2570\u2500\u256f   "]
@@ -114,20 +114,20 @@ class Flow(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0); self.assertIn("not a Yo checkout", r.stderr)
 
     def test_now_txt_mirrors_the_open_thread_after_each_turn(self):
-        now = self.d / "yo-work" / "NOW.txt"
+        now = self.d / ".yo" / "NOW.txt"
         self.hook("stop")
         self.assertIn("No thread is open", now.read_text())
         self.prompt("/yo what is the plan")
         t = self.state()["thread"]
-        f = self.d / "yo-work" / "talk-to-me" / t / f"{t}.md"
+        f = self.d / ".yo" / "talk-to-me" / t / f"{t}.md"
         f.write_text(f.read_text() + "\n## Claude\nthe full answer\n")
         self.hook("stop")
         self.assertEqual(now.read_text(), f.read_text())
-        self.assertIn("yo-work/NOW.txt", (self.d / ".gitignore").read_text())
-        self.assertTrue(self.deny("yo-work/NOW.txt"))
+        self.assertIn("NOW.txt", (self.d / ".yo/.gitignore").read_text())
+        self.assertTrue(self.deny(".yo/NOW.txt"))
 
     def test_watch_prints_now_txt(self):
-        (self.d / "yo-work" / "NOW.txt").write_text("hello from the thread\n")
+        (self.d / ".yo" / "NOW.txt").write_text("hello from the thread\n")
         p = subprocess.Popen([sys.executable, str(self.cl), "watch"], cwd=self.d, stdout=subprocess.PIPE, text=True)
         try:
             import select
@@ -151,18 +151,18 @@ class Flow(unittest.TestCase):
         # park: hook alone, named by date and title
         k = self.nm("dark mode")
         o = self.prompt("/yo-park-it spec: dark mode"); self.assertTrue(self.blocked(o)); self.assertIn(k, o["reason"])
-        self.assertIn("dark mode", (self.d / f"yo-work/park/{k}.md").read_text())
+        self.assertIn("dark mode", (self.d / f".yo/park/{k}.md").read_text())
         self.assertTrue(self.blocked(self.prompt("/yo-park-it nonsense")))
         # talk-to-me by the parked item's title promotes it; a clashing name gets -2; write allowlist
         o = self.prompt("/yo dark mode"); T = self.state()["thread"]
         self.assertEqual(T, k + "-2"); self.assertIn(T, o["hookSpecificOutput"]["additionalContext"])
-        self.assertIn("promoted", (self.d / f"yo-work/park/{k}.md").read_text())
-        self.assertFalse(self.deny(f"yo-work/talk-to-me/{T}/code/x.md"))
+        self.assertIn("promoted", (self.d / f".yo/park/{k}.md").read_text())
+        self.assertFalse(self.deny(f".yo/talk-to-me/{T}/code/x.md"))
         self.assertTrue(self.deny("SPEC.md")); self.assertTrue(self.deny("src/a.py"))
-        self.assertTrue(self.deny("yo-work/state.json")); self.assertTrue(self.deny(".claude/settings.json"))
+        self.assertTrue(self.deny(".yo/state.json")); self.assertTrue(self.deny(".claude/settings.json"))
         # Claude proposes: the proposal is the first change, C-001
         self.newp("Add dark mode")
-        code = self.d / f"yo-work/talk-to-me/{T}/code"; code.mkdir(parents=True, exist_ok=True)
+        code = self.d / f".yo/talk-to-me/{T}/code"; code.mkdir(parents=True, exist_ok=True)
         (code / "SPEC.md").write_text((self.d / "SPEC.md").read_text() + "\n## Theme\n\nDark mode is supported.\n")
         self.run_cl("diff", "C-001", str(code / "SPEC.md"))
         self.hook("stop"); self.assertIsNone(self.state()["current"])
@@ -171,7 +171,7 @@ class Flow(unittest.TestCase):
         self.prompt("/yo rethink")
         self.newp("Dark mode v2")
         self.run_cl("diff", "C-002", str(code / "SPEC.md")); self.hook("stop")
-        self.assertIn("withdrawn", (self.d / "yo-work/changes/C-001.md").read_text())
+        self.assertIn("withdrawn", (self.d / ".yo/changes/C-001.md").read_text())
         # approve takes no number: the hook applies the one live proposal's exact diff and commits
         self.assertTrue(self.blocked(self.prompt("/yo-approved C-001")))
         o = self.prompt("/yo-approved"); self.assertTrue(self.blocked(o)); self.assertIn("Approved C-002", o["reason"])
@@ -184,7 +184,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.blocked(self.prompt("/yo hi")))
         self.assertIn("Parked ", self.prompt("/yo-park-it defect: x")["reason"])
         self.assertFalse(self.deny("src/theme.py")); self.assertTrue(self.deny("SPEC.md"))
-        self.assertTrue(self.deny("yo-work/changes/C-001.md")); self.assertFalse(self.deny("yo-work/changes/C-002.md"))
+        self.assertTrue(self.deny(".yo/changes/C-001.md")); self.assertFalse(self.deny(".yo/changes/C-002.md"))
         self.run_cl("branch", "C-002")
         (self.d / "src").mkdir(); (self.d / "src/theme.py").write_text("DARK=1\n")
         subprocess.run(["git", "add", "-A"], cwd=self.d); subprocess.run(["git", "commit", "-qm", "build"], cwd=self.d)
@@ -197,7 +197,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.state()["candidate"], "C-002"); self.assertEqual(self.state()["to_build"], [])
         # ship: no number to type; the change number is the version
         o = self.prompt("/yo-ship"); self.assertIn("Release C-002", o["hookSpecificOutput"]["additionalContext"])
-        self.assertFalse(self.deny("yo-work/changes/C-002.md"))
+        self.assertFalse(self.deny(".yo/changes/C-002.md"))
         self.run_cl("ship-done", "C-002")
         self.assertEqual(self.state()["live"], "C-002"); self.assertIsNone(self.state()["candidate"])
         self.assertEqual(self.run_cl("get", "live").strip(), "C-002")
@@ -208,18 +208,18 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-try a new idea"); self.hook("stop")
         self.assertTrue(self.blocked(self.prompt("/yo x")))
         o = self.prompt("/yo-try never mind, stop")                 # any sentence continues a waiting command
-        self.assertIn("never mind, stop", (self.d / f"yo-work/try/{self.nm('a new idea')}/{self.nm('a new idea')}.md").read_text())
-        self.assertIn("yo-work/scripts/yo stop", o["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("never mind, stop", (self.d / f".yo/try/{self.nm('a new idea')}/{self.nm('a new idea')}.md").read_text())
+        self.assertIn(".yo/scripts/yo stop", o["hookSpecificOutput"]["additionalContext"])
         self.run_cl("stop", self.nm("a new idea"))                   # what Claude runs when the sentence says stop
         self.assertIsNone(self.state()["current"])
         # wiki integrity and index: one number for the change, names for everything else
         self.assertEqual(self.run_cl("check").strip(), "ok")
-        idx = (self.d / "yo-work/INDEX.txt").read_text()
+        idx = (self.d / ".yo/INDEX.txt").read_text()
         for i in ("[[C-001]]", "[[C-002]]", f"[[{T}]]", f"[[{k}]]"):
             self.assertIn(i, idx)
         for old in ("[[P-", "[[B-", "[[V-"):
             self.assertNotIn(old, idx)
-        self.assertGreater(len((self.d / "yo-work/log.tsv").read_text().splitlines()), 10)
+        self.assertGreater(len((self.d / ".yo/log.tsv").read_text().splitlines()), 10)
 
     def test_hook_replies_start_with_a_mark(self):
         for text in ("hello", "/whatever", "/yo-approved", "/yo-build", "/yo-ship", "/yo-park-it junk", "/yo-talk-to-me close"):
@@ -241,7 +241,7 @@ class Flow(unittest.TestCase):
         self.assertFalse(self.blocked(self.prompt("/yo-build stop, I changed my mind")))
         self.assertIn("stopped /yo-build C-001", self.run_cl("stop", "C-001"))
         self.assertEqual(self.state()["to_build"], ["C-001"])   # still queued, can be retried
-        self.assertIn("status: failed", (self.d / "yo-work/changes/C-001.md").read_text())
+        self.assertIn("status: failed", (self.d / ".yo/changes/C-001.md").read_text())
 
     def test_inactive_project_is_noop(self):
         other = Path(tempfile.mkdtemp())
@@ -250,7 +250,7 @@ class Flow(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_broken_link_detected(self):
-        (self.d / "yo-work/park/K-009.md").write_text("---\nid: K-009\ntype: parked\nstatus: open\ndate: 2026-01-01\n---\nsee [[P-099]]\n")
+        (self.d / ".yo/park/K-009.md").write_text("---\nid: K-009\ntype: parked\nstatus: open\ndate: 2026-01-01\n---\nsee [[P-099]]\n")
         r = subprocess.run([sys.executable, str(self.cl), "check"], cwd=self.d, capture_output=True, text=True)
         self.assertEqual(r.returncode, 1); self.assertIn("P-099", r.stdout)
 
@@ -266,7 +266,7 @@ class Flow(unittest.TestCase):
         new.write_text("# Spec\n\n```\nflow\n```\n\nend\n\nmore\n")
         self.run_cl("diff", "C-001", str(new))
         self.run_cl("diff", "C-001", str(new))  # rewriting an existing block must also work
-        body = (self.d / "yo-work/changes/C-001.md").read_text()
+        body = (self.d / ".yo/changes/C-001.md").read_text()
         self.assertIn("\n ```\n", body)  # fence kept as diff context
         self.assertEqual(body.count("```diff"), 1)  # rewrite replaced the block, no duplicate
         self.hook("stop")
@@ -291,7 +291,7 @@ class Flow(unittest.TestCase):
             new = self.d / f"n{n}.md"; new.write_text((self.d / "SPEC.md").read_text() + extra)
             self.run_cl("diff", f"C-00{n}", str(new)); self.run_cl("diff", f"C-00{n}", str(new))  # idempotent
             self.hook("stop")
-            body = (self.d / f"yo-work/changes/C-00{n}.md").read_text()
+            body = (self.d / f".yo/changes/C-00{n}.md").read_text()
             self.assertEqual(body.count(f"+- [[C-00{n}]] {title}"), 1)
             self.assertTrue(self.prompt("/yo-approved")["reason"].startswith("\u2713"))
         propose(1, "first", "\nline one\n")
@@ -300,7 +300,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(spec.count("[[C-001]]"), 1); self.assertEqual(spec.count("[[C-002]]"), 1)
         self.assertLess(spec.index("[[C-001]]"), spec.index("[[C-002]]"))
         self.assertEqual(self.run_cl("check").strip(), "ok")
-        self.assertIn("[[SPEC]]", (self.d / "yo-work/INDEX.txt").read_text())
+        self.assertIn("[[SPEC]]", (self.d / ".yo/INDEX.txt").read_text())
 
     def test_diff_creates_approvals_section_and_rejects_empty_change(self):
         (self.d / "SPEC.md").write_text("# Spec\n\ntext\n")
@@ -314,7 +314,7 @@ class Flow(unittest.TestCase):
         self.assertIn("## Approvals", spec); self.assertIn("- [[C-001]] t", spec)
 
     def test_escape_hatch_off_and_on(self):
-        log = lambda: (self.d / "yo-work/log.tsv").read_text().splitlines()
+        log = lambda: (self.d / ".yo/log.tsv").read_text().splitlines()
         # exit clears a command left as running, so nothing traps the project
         self.prompt("/yo-try an idea")
         self.hook("stop")
@@ -354,7 +354,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(any("yo-exit" in l for l in log()))
 
     def test_old_state_without_off_still_loads(self):
-        s = self.state(); s.pop("off", None); (self.d / "yo-work/state.json").write_text(json.dumps(s))
+        s = self.state(); s.pop("off", None); (self.d / ".yo/state.json").write_text(json.dumps(s))
         self.assertIn("Pending:", self.run_cl("status"))
 
     # ---- B-006: file names, header quoting, migration
@@ -362,15 +362,15 @@ class Flow(unittest.TestCase):
     def test_headers_quote_links_and_colons(self):
         self.prompt("/yo topic: with a colon")
         self.newp("Combined: a, b")
-        raw = (self.d / "yo-work/changes/C-001.md").read_text()
+        raw = (self.d / ".yo/changes/C-001.md").read_text()
         T = self.nm("topic: with a colon")
         self.assertIn(f'from: "[[{T}]]"', raw); self.assertIn('title: "Combined: a, b"', raw)
-        self.assertIn('title: "topic: with a colon"', (self.d / f"yo-work/talk-to-me/{T}/{T}.md").read_text())
+        self.assertIn('title: "topic: with a colon"', (self.d / f".yo/talk-to-me/{T}/{T}.md").read_text())
         self.assertEqual(self.run_cl("check").strip(), "ok")  # quoted links still resolve
         self.assertIn(f"[[{T}]]", self.run_cl("links", "C-001"))
 
     def test_migrate_old_layout_and_idempotent(self):
-        w = self.d / "yo-work"
+        w = self.d / ".yo"
         (w / "tell-me/Q-001").mkdir(parents=True); (w / "try/X-001").mkdir(); (w / "talk-to-me/T-001/code").mkdir(parents=True)
         (w / "tell-me/Q-001/Q-001.md").write_text("---\nid: Q-001\ntype: question\nstatus: closed\ndate: 2026-01-01\n---\n# Q\n")
         (w / "tell-me/Q-001/answer.md").write_text("---\nid: Q-001\ntype: answer\nanswers: [[Q-001]]\n---\n# Answer\n\nyes\n")
@@ -379,7 +379,7 @@ class Flow(unittest.TestCase):
         (w / "park/K-009.md").write_text("---\nid: K-009\ntype: parked\nstatus: open\ndate: 2026-01-01\n---\nx\n")
         out = self.run_cl("migrate")
         self.assertIn("answer.md -> A-001.md", out); self.assertIn("X-001-result.md", out); self.assertIn("T-001-SPEC.txt", out)
-        self.assertIn("-> yo-work/qna/QNA-001.md", out)
+        self.assertIn("-> .yo/qna/QNA-001.md", out)
         qna = (w / "qna/QNA-001.md").read_text()                  # question and answer are one file now
         self.assertIn("## Answer", qna); self.assertIn("yes", qna); self.assertIn("id: QNA-001", qna)
         self.assertFalse((w / "tell-me").exists())
@@ -389,7 +389,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.run_cl("check").strip(), "ok")
 
     def test_old_numbered_project_keeps_history_and_continues_after_the_highest_version(self):
-        w = self.d / "yo-work"
+        w = self.d / ".yo"
         (w / "ship").mkdir(exist_ok=True); (w / "proposals").mkdir(exist_ok=True); (w / "talk-to-me/T-003").mkdir()
         (w / "ship/V-007.md").write_text("---\nid: V-007\ntype: version\nstatus: live\ndate: 2026-01-01\nships: [[B-009]]\n---\n# V\n")
         (w / "build").mkdir(exist_ok=True)
@@ -409,16 +409,16 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.state()["live"], "C-008"); self.assertEqual(self.run_cl("get", "rollback-target").strip(), "V-007")
 
     def test_index_is_plain_text_and_the_old_markdown_index_is_removed(self):
-        old = self.d / "yo-work/INDEX.md"; old.write_text("old index\n")
+        old = self.d / ".yo/INDEX.md"; old.write_text("old index\n")
         self.run_cl("index")
-        self.assertFalse(old.exists()); self.assertTrue((self.d / "yo-work/INDEX.txt").exists())
-        self.assertEqual([p for p in (self.d / "yo-work").rglob("INDEX.md")], [])
-        self.assertTrue(self.deny("yo-work/INDEX.txt"))              # hook-managed, like state.json
+        self.assertFalse(old.exists()); self.assertTrue((self.d / ".yo/INDEX.txt").exists())
+        self.assertEqual([p for p in (self.d / ".yo").rglob("INDEX.md")], [])
+        self.assertTrue(self.deny(".yo/INDEX.txt"))              # hook-managed, like state.json
         self.prompt("/yo x"); self.hook("stop")
         self.assertIsNone(self.state()["audit"])                  # writing the index is never a violation
 
     def test_old_questions_and_answers_merge_into_qna_files_and_links_follow(self):
-        w = self.d / "yo-work"; q = w / "tell-me/Q-002"; (q / "evidence").mkdir(parents=True)
+        w = self.d / ".yo"; q = w / "tell-me/Q-002"; (q / "evidence").mkdir(parents=True)
         (q / "Q-002.md").write_text("---\nid: Q-002\ntype: question\nstatus: closed\ndate: 2026-01-02\ntitle: why slow\n---\n# Q-002 why slow\n\n## Question\n> why slow\n")
         (q / "A-002.md").write_text("---\nid: A-002\ntype: answer\ndate: 2026-01-02\nanswers: \"[[Q-002]]\"\n---\n# A-002\n\nAnswer to [[Q-002]].\n\nBecause of the cache.\n")
         (q / "evidence/log.txt").write_text("evidence\n")
@@ -436,7 +436,7 @@ class Flow(unittest.TestCase):
 
     def test_threads_close_by_themselves_when_a_build_try_or_ship_starts(self):
         def thread_status(text):
-            n = self.nm(text); return (self.d / f"yo-work/talk-to-me/{n}/{n}.md").read_text()
+            n = self.nm(text); return (self.d / f".yo/talk-to-me/{n}/{n}.md").read_text()
         for cmd, text in (("/yo-try an idea", "first"), ("/yo-build fix: a defect", "second")):
             self.prompt(f"/yo {text}"); self.hook("stop")
             self.assertEqual(self.state()["thread"], self.nm(text))
@@ -449,7 +449,7 @@ class Flow(unittest.TestCase):
         self.prompt("/yo third"); self.hook("stop")                            # the next /yo opens a new thread
         self.assertEqual(self.state()["thread"], self.nm("third"))
         o = self.prompt("/yo close"); self.assertEqual(self.state()["thread"], self.nm("third"))   # "close" is just a message now
-        self.assertIn("close", (self.d / f"yo-work/talk-to-me/{self.nm('third')}/{self.nm('third')}.md").read_text())
+        self.assertIn("close", (self.d / f".yo/talk-to-me/{self.nm('third')}/{self.nm('third')}.md").read_text())
         self.assertEqual(self.run_cl("check").strip(), "ok")
 
     def test_statusline_shows_only_what_is_waiting(self):
@@ -479,18 +479,18 @@ class Flow(unittest.TestCase):
         o = self.prompt("/yo a change"); T = self.state()["thread"]
         self.hook("stop"); o = self.prompt("/yo-propose")
         self.assertIn(f"code/{T}-SPEC.txt", o["hookSpecificOutput"]["additionalContext"])
-        code = self.d / f"yo-work/talk-to-me/{T}/code"; code.mkdir(parents=True, exist_ok=True)
+        code = self.d / f".yo/talk-to-me/{T}/code"; code.mkdir(parents=True, exist_ok=True)
         (code / f"{T}-SPEC.txt").write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("new", "C", "--from", T, "--title", "t"); self.run_cl("diff", "C-001", str(code / f"{T}-SPEC.txt"))   # diff takes any file
-        self.assertIn("+more", (self.d / "yo-work/changes/C-001.md").read_text())
+        self.assertIn("+more", (self.d / ".yo/changes/C-001.md").read_text())
         self.hook("stop")
         # an old project: scratch copies are Markdown, so Obsidian draws them; the update renames them
         (code / f"{T}-SPEC.txt").unlink(); (code / f"{T}-SPEC.md").write_text("old copy\n")
-        other = self.d / "yo-work/talk-to-me/2026-01-01-older/code"; other.mkdir(parents=True)
+        other = self.d / ".yo/talk-to-me/2026-01-01-older/code"; other.mkdir(parents=True)
         (other / "2026-01-01-older-SPEC.md").write_text("old copy\n")
         out = self.run_cl("migrate")
         self.assertIn(f"{T}-SPEC.txt", out); self.assertIn("2026-01-01-older-SPEC.txt", out)
-        self.assertEqual([p.name for p in (self.d / "yo-work").rglob("*-SPEC.md")], [])    # none left to be a node in the graph
+        self.assertEqual([p.name for p in (self.d / ".yo").rglob("*-SPEC.md")], [])    # none left to be a node in the graph
         self.assertEqual((code / f"{T}-SPEC.txt").read_text(), "old copy\n")
         self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")
 
@@ -498,17 +498,17 @@ class Flow(unittest.TestCase):
         self.prompt("/yo pricing rules"); self.hook("stop")
         self.assertEqual(self.state()["thread"], "pricing-rules")
         self.assertNotRegex(self.state()["thread"], r"\d{4}-\d{2}-\d{2}")
-        self.assertIn(datetime.date.today().isoformat(), (self.d / "yo-work/talk-to-me/pricing-rules/pricing-rules.md").read_text())  # the date is in the header
+        self.assertIn(datetime.date.today().isoformat(), (self.d / ".yo/talk-to-me/pricing-rules/pricing-rules.md").read_text())  # the date is in the header
         self.prompt("/yo-park-it spec: pricing rules")                                # same title, another kind: -2
-        self.assertTrue((self.d / "yo-work/park/pricing-rules-2.md").exists())
+        self.assertTrue((self.d / ".yo/park/pricing-rules-2.md").exists())
         for title, expect in (("spec", "spec-2"), ("README", "readme-2"), ("c 001", "c-001-2"), ("Runbook", "runbook-2")):
-            self.prompt(f"/yo-park-it spec: {title}"); self.assertTrue((self.d / f"yo-work/park/{expect}.md").exists(), expect)
+            self.prompt(f"/yo-park-it spec: {title}"); self.assertTrue((self.d / f".yo/park/{expect}.md").exists(), expect)
         self.assertEqual(self.run_cl("check").strip(), "ok")
-        self.run_cl("index"); idx = (self.d / "yo-work/INDEX.txt").read_text()
+        self.run_cl("index"); idx = (self.d / ".yo/INDEX.txt").read_text()
         self.assertIn("[[pricing-rules]]", idx)
 
     def test_update_drops_the_date_from_existing_names_and_rewrites_links(self):
-        w = self.d / "yo-work"
+        w = self.d / ".yo"
         def thread(name, extra=""):
             (w / f"talk-to-me/{name}/code").mkdir(parents=True)
             (w / f"talk-to-me/{name}/{name}.md").write_text(f"---\nid: {name}\ntype: thread\nstatus: closed\ndate: 2026-12-09\ntitle: t\n---\n# t\n{extra}")
@@ -542,7 +542,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")                  # idempotent
 
     def test_index_lists_newest_first_by_the_date_in_the_header(self):
-        w = self.d / "yo-work"
+        w = self.d / ".yo"
         for name, d in (("zeta", "2026-01-01"), ("alpha", "2026-03-01"), ("mid", "2026-02-01")):
             (w / f"park/{name}.md").write_text(f"---\nid: {name}\ntype: parked\nstatus: open\ndate: {d}\ntitle: {name}\n---\nx\n")
         self.run_cl("index"); idx = (w / "INDEX.txt").read_text()
@@ -558,7 +558,7 @@ class Flow(unittest.TestCase):
         old.write_text("---\ndescription: Discuss an idea or change about the spec (discussion only; /yo-propose drafts proposals)\n---\n")
         mine = d / ".claude/commands/other.md"; mine.write_text("mine")
         st = self.state(); st["current"] = {"cmd": "yo-talk-to-me", "id": st["thread"], "awaiting": False}
-        (d / "yo-work/state.json").write_text(json.dumps(st))
+        (d / ".yo/state.json").write_text(json.dumps(st))
         subprocess.run([sys.executable, str(BIN), "init", str(d), "--update", "--no-analyse"], check=True, capture_output=True)
         self.assertFalse(old.exists()); self.assertTrue(mine.exists())
         self.assertEqual(self.state()["current"]["cmd"], "yo")
@@ -570,7 +570,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         for taken in ("SPEC.md", "RUNBOOK.md", "CLAUDE.md", "README.md"):
             self.assertNotIn(taken, names)
-        self.assertTrue((self.d / "SPEC.md").exists() and (self.d / "yo-work/RUNBOOK.md").exists())  # init still installs them
+        self.assertTrue((self.d / "SPEC.md").exists() and (self.d / ".yo/RUNBOOK.md").exists())  # init still installs them
 
     # ---- B-006: post-turn audit
 
@@ -579,10 +579,10 @@ class Flow(unittest.TestCase):
         self.prompt("/yo an idea")
         (self.d / "SPEC.md").write_text((self.d / "SPEC.md").read_text() + "\nsneaky\n")   # as if by Bash
         (self.d / "src").mkdir(); (self.d / "src/a.py").write_text("x=1\n")
-        with open(self.d / f"yo-work/talk-to-me/{self.nm('an idea')}/{self.nm('an idea')}.md", "a") as f: f.write("allowed note\n")
+        with open(self.d / f".yo/talk-to-me/{self.nm('an idea')}/{self.nm('an idea')}.md", "a") as f: f.write("allowed note\n")
         self.hook("stop")
         self.assertEqual(self.state()["audit"]["files"], ["SPEC.md", "src/a.py"])
-        v = [l.split("\t") for l in (self.d / "yo-work/log.tsv").read_text().splitlines() if "\tviolation\t" in l]
+        v = [l.split("\t") for l in (self.d / ".yo/log.tsv").read_text().splitlines() if "\tviolation\t" in l]
         self.assertEqual([x[-1] for x in v], ["SPEC.md", "src/a.py"])
         self.assertIn("\u26a0 2 file(s) outside the allowlist", self.run_cl("status"))
         self.assertIn("2 file(s) outside the allowlist", self.prompt("/yo-status")["reason"])
@@ -605,7 +605,7 @@ class Flow(unittest.TestCase):
 
     def test_audit_is_silent_when_off(self):
         self.prompt("/yo-exit"); (self.d / "SPEC.md").write_text("x\n"); self.hook("stop")
-        self.assertNotIn("violation", (self.d / "yo-work/log.tsv").read_text())
+        self.assertNotIn("violation", (self.d / ".yo/log.tsv").read_text())
 
     # ---- B-006: ship script commits its state; rollback, in a real git repo
 
@@ -615,33 +615,33 @@ class Flow(unittest.TestCase):
             c = f"C-00{n}"
             self.prompt(f"/yo-build fix: change {n}"); self.run_cl("branch", c)
             (self.d / fname).write_text(f"{n}\n"); git("add", "-A"); git("commit", "-qm", f"build {n}")
-            self.run_cl("build-done", c, "pass"); git("add", "-A"); git("commit", "-qm", "record")
+            self.run_cl("build-done", c, "pass"); git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "record")
             self.assertIn("Release " + c, self.prompt("/yo-ship")["hookSpecificOutput"]["additionalContext"])
-            git("add", "-A"); git("commit", "-qm", "open")
-            subprocess.run(["bash", "yo-work/scripts/ship.sh"], cwd=self.d, check=True, capture_output=True)
+            git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "open")
+            subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, check=True, capture_output=True)
             self.assertEqual(git("status", "--porcelain"), "")                       # the tree is clean
-            self.assertEqual(git("log", "-1", "--format=%s"), f"work: {c} live")      # state committed by the script
+            self.assertEqual(git("log", "-1", "--format=%s"), f"ship {c}")            # the script commits no Yo state
             self.assertEqual(len(git("rev-list", "--parents", "-1", c).split()), 3)  # tag on the merge commit
         release(1, "one.txt"); release(2, "two.txt")
         self.assertEqual(self.state()["live"], "C-002")
         self.assertIn("C-002 goes back to C-001", self.prompt("/yo-ship rollback")["hookSpecificOutput"]["additionalContext"])
-        git("add", "-A"); git("commit", "-qm", "open rollback")
-        subprocess.run(["bash", "yo-work/scripts/ship.sh", "rollback"], cwd=self.d, check=True, capture_output=True)
+        git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "open rollback")
+        subprocess.run(["bash", ".yo/scripts/ship.sh", "rollback"], cwd=self.d, check=True, capture_output=True)
         self.assertEqual(git("status", "--porcelain"), "")
-        self.assertEqual(git("log", "-1", "--format=%s"), "work: C-001 live (rolls back C-002)")
+        self.assertEqual(git("log", "-1", "--format=%s"), "rollback C-002 (back to C-001)")
         self.assertFalse((self.d / "two.txt").exists()); self.assertTrue((self.d / "one.txt").exists())
         self.assertEqual(self.state()["live"], "C-001")
-        self.assertIn("status: rolled back", (self.d / "yo-work/changes/C-002.md").read_text())
-        self.assertIn("status: live", (self.d / "yo-work/changes/C-001.md").read_text())
+        self.assertIn("status: rolled back", (self.d / ".yo/changes/C-002.md").read_text())
+        self.assertIn("status: live", (self.d / ".yo/changes/C-001.md").read_text())
 
     def test_ship_refuses_a_candidate_with_no_product_commits(self):
         git = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
-        ship = lambda: subprocess.run(["bash", "yo-work/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True)
+        ship = lambda: subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True)
         self.prompt("/yo-build fix: nothing committed"); self.run_cl("branch", "C-001")
         (self.d / "late.txt").write_text("uncommitted product file\n")
         self.run_cl("build-done", "C-001", "pass"); self.prompt("/yo-ship")
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("uncommitted product files", r.stdout)
-        (self.d / "late.txt").unlink(); git("add", "-A"); git("commit", "-qm", "records only")
+        (self.d / "late.txt").unlink(); git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "records only")
         git("checkout", "-q", "--detach"); git("branch", "-f", "build/C-001", git("rev-parse", "HEAD"))
         git("checkout", "-q", "-B", "main")   # the branch holds no commits beyond main
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("no product commits", r.stdout)
@@ -655,7 +655,7 @@ class Flow(unittest.TestCase):
         self.assertIsNone(self.prompt(note))                       # passes through, not rejected
         self.assertEqual(self.state()["current"]["cmd"], "yo")  # the same turn is reopened
         self.hook("stop"); self.assertIsNone(self.state()["current"])
-        self.assertNotIn("\trejected\t", (self.d / "yo-work/log.tsv").read_text())
+        self.assertNotIn("\trejected\t", (self.d / ".yo/log.tsv").read_text())
         # after a human message the old turn is no longer reopened, and free text is still rejected
         self.prompt("/yo x"); self.hook("stop")
         self.assertIsNone(self.prompt(note)); self.assertEqual(self.state()["current"]["cmd"], "yo")
@@ -664,7 +664,7 @@ class Flow(unittest.TestCase):
 
     def test_try_brief_has_a_skeleton_with_the_default_budget(self):
         self.prompt("/yo-try a tiny idea")
-        brief = (self.d / f"yo-work/try/{self.nm('a tiny idea')}/{self.nm('a tiny idea')}.md").read_text()
+        brief = (self.d / f".yo/try/{self.nm('a tiny idea')}/{self.nm('a tiny idea')}.md").read_text()
         for h in ("## Question", "## Budget", "## Kill criterion", "30 minutes, one worktree"):
             self.assertIn(h, brief)
         self.assertEqual(self.run_cl("check").strip(), "ok")
@@ -675,7 +675,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.state()["current"]["cmd"], "yo-try")
 
     def test_statusline_command_works_from_a_subfolder_without_the_env_var(self):
-        cmd = json.loads((self.d / ".claude/settings.json").read_text())["statusLine"]["command"]
+        cmd = json.loads((self.d / ".claude/settings.local.json").read_text())["statusLine"]["command"]
         sub = self.d / "src" / "deep"; sub.mkdir(parents=True)
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
         for extra in ({}, {"CLAUDE_PROJECT_DIR": str(self.d)}):
@@ -685,16 +685,16 @@ class Flow(unittest.TestCase):
         outside = Path(tempfile.mkdtemp())   # not a Yo project: prints nothing, no error
         r = subprocess.run(["bash", "-c", cmd], cwd=outside, env=env, capture_output=True, text=True, input="{}")
         self.assertEqual((r.stdout, r.stderr), ("", ""))
-        old = json.loads((self.d / ".claude/settings.json").read_text())
+        old = json.loads((self.d / ".claude/settings.local.json").read_text())
         old["statusLine"]["command"] = 'python3 "${CLAUDE_PROJECT_DIR:-.}/scripts/yo" statusline'
-        (self.d / ".claude/settings.json").write_text(json.dumps(old))
+        (self.d / ".claude/settings.local.json").write_text(json.dumps(old))
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse"], check=True, capture_output=True)
-        self.assertEqual(json.loads((self.d / ".claude/settings.json").read_text())["statusLine"]["command"], cmd)  # old one refreshed
+        self.assertEqual(json.loads((self.d / ".claude/settings.local.json").read_text())["statusLine"]["command"], cmd)  # old one refreshed
 
     def test_init_idempotent_and_merges(self):
-        s = json.loads((self.d / ".claude/settings.json").read_text())
+        s = json.loads((self.d / ".claude/settings.local.json").read_text())
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse"], check=True, capture_output=True)
-        s2 = json.loads((self.d / ".claude/settings.json").read_text())
+        s2 = json.loads((self.d / ".claude/settings.local.json").read_text())
         self.assertEqual(s, s2); self.assertEqual(len(s2["hooks"]["Stop"]), 1)
         self.assertEqual((self.d / "CLAUDE.md").read_text().count("yo:begin"), 1)
 
@@ -706,29 +706,29 @@ class Flow(unittest.TestCase):
                          ("build", "yo-build"), ("try", "yo-try"), ("ship-it", "yo-ship"), ("park", "yo-park-it"),
                          ("clauder-exit", "yo-exit"), ("clauder-enter", "yo"), ("yo-enter", "yo")):
             o = self.prompt(f"/{old} x"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn(f"Type /{new}", o["reason"])
-        self.assertEqual(len([p for p in (self.d / "yo-work/talk-to-me").iterdir() if p.name != ".gitkeep"]), 1)  # nothing was opened by an old name
+        self.assertEqual(len([p for p in (self.d / ".yo/talk-to-me").iterdir() if p.name != ".gitkeep"]), 1)  # nothing was opened by an old name
 
     def test_talk_is_discussion_only_and_propose_needs_a_thread(self):
         o = self.prompt("/yo an idea")
-        self.assertNotIn("yo-work/proposals", o["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn(".yo/proposals", o["hookSpecificOutput"]["additionalContext"])
         T = self.nm("an idea")
-        self.assertFalse(self.deny(f"yo-work/talk-to-me/{T}/code/x.md")); self.assertTrue(self.deny("yo-work/changes/C-001.md"))
+        self.assertFalse(self.deny(f".yo/talk-to-me/{T}/code/x.md")); self.assertTrue(self.deny(".yo/changes/C-001.md"))
         r = subprocess.run([sys.executable, str(self.cl), "new", "C", "--from", T, "--title", "t"], cwd=self.d, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)  # a proposal is drafted only under /yo-propose
         self.hook("stop")
         self.prompt("/yo-propose use dark colours")
-        self.assertFalse(self.deny("yo-work/changes/C-001.md")); self.assertTrue(self.deny("SPEC.md"))
-        self.assertIn("use dark colours", (self.d / f"yo-work/talk-to-me/{T}/{T}.md").read_text())
+        self.assertFalse(self.deny(".yo/changes/C-001.md")); self.assertTrue(self.deny("SPEC.md"))
+        self.assertIn("use dark colours", (self.d / f".yo/talk-to-me/{T}/{T}.md").read_text())
 
     def test_rejected_keeps_thread_and_records_reason(self):
         self.prompt("/yo change"); self.newp("Add dark mode")
         T = self.nm("change")
-        code = self.d / f"yo-work/talk-to-me/{T}/code"; code.mkdir(parents=True, exist_ok=True)
+        code = self.d / f".yo/talk-to-me/{T}/code"; code.mkdir(parents=True, exist_ok=True)
         (code / "SPEC.md").write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(code / "SPEC.md")); self.hook("stop")
         o = self.prompt("/yo-rejected too vague"); self.assertTrue(o["reason"].startswith("\u2713 Rejected C-001"))
         st = self.state(); self.assertIsNone(st["proposal"]); self.assertEqual(st["thread"], T)
-        text = (self.d / "yo-work/changes/C-001.md").read_text()
+        text = (self.d / ".yo/changes/C-001.md").read_text()
         self.assertIn("status: rejected", text); self.assertIn("too vague", text)
         self.assertTrue(self.prompt("/yo-approved")["reason"].startswith("\u2717 "))  # nothing live to approve
         self.assertTrue(self.prompt("/yo-rejected")["reason"].startswith("\u2717 "))
@@ -747,19 +747,20 @@ class Flow(unittest.TestCase):
         (d / ".claude/commands/build.md").write_text("---\ndescription: my own build\n---\n")
         (d / ".claude/agents").mkdir(exist_ok=True)
         (d / ".claude/agents/clauder-teller.md").write_text("---\ndescription: Read-only investigator for /tell-me. Finds facts in the code, SPEC.md and work/ wiki; changes nothing.\n---\n")
-        sj = d / ".claude/settings.json"; s = json.loads(sj.read_text())
+        sj = d / ".claude/settings.json"; s = json.loads((d / ".claude/settings.local.json").read_text())
         s["hooks"]["Stop"][0]["hooks"][0]["command"] = 'python3 "$CLAUDE_PROJECT_DIR/scripts/clauder" hook stop'
         s["permissions"]["deny"].append("Edit(/scripts/clauder)"); sj.write_text(json.dumps(s))
         cm = d / "CLAUDE.md"; cm.write_text("mine\n\n<!-- clauder:begin (managed block; refresh with `clauder init --update`) -->\nold\n<!-- clauder:end -->\n")
         st = self.state(); st["current"] = {"cmd": "tell-me", "id": "Q-001", "awaiting": False}
-        (d / "yo-work/state.json").write_text(json.dumps(st))
+        (d / ".yo/state.json").write_text(json.dumps(st))
         subprocess.run([sys.executable, str(BIN), "init", str(d), "--update", "--no-analyse"], check=True, capture_output=True)
         self.assertFalse((d / "scripts/clauder").exists()); self.assertFalse((d / ".claude/commands/talk-to-me.md").exists())
         self.assertFalse((d / ".claude/agents/clauder-teller.md").exists()); self.assertFalse((d / ".claude/agents/yo-teller.md").exists())
         self.assertTrue((d / ".claude/commands/build.md").exists())  # not ours: left alone
-        s = json.loads(sj.read_text()); blob = json.dumps(s)
+        self.assertFalse(sj.exists())   # Yo's entries moved out of the shared settings file
+        s = json.loads((d / ".claude/settings.local.json").read_text()); blob = json.dumps(s)
         self.assertNotIn("scripts/clauder", blob); self.assertEqual(len(s["hooks"]["Stop"]), 1)
-        self.assertIn("Edit(/yo-work/scripts/yo)", s["permissions"]["deny"])
+        self.assertIn("Edit(/.yo/scripts/yo)", s["permissions"]["deny"])
         text = cm.read_text(); self.assertTrue(text.startswith("mine")); self.assertNotIn("clauder", text); self.assertEqual(text.count("yo:begin"), 1)
         self.assertEqual(self.state()["current"]["cmd"], "yo")  # saved state is carried over
 
@@ -782,7 +783,7 @@ class Flow(unittest.TestCase):
         self.assertNotIn("abort", o["reason"]); self.assertNotIn("reply:", o["reason"])
         self.assertIn("waiting for you: say /yo-build again", self.prompt("/yo-status")["reason"])
         o = self.prompt("/yo-build use postgres, not sqlite")
-        self.assertIn("use postgres, not sqlite", (self.d / "yo-work/changes/C-001.md").read_text())
+        self.assertIn("use postgres, not sqlite", (self.d / ".yo/changes/C-001.md").read_text())
         self.assertFalse(self.state()["current"]["awaiting"])
         self.assertIn("confirm", o["hookSpecificOutput"]["additionalContext"])
         self.assertTrue(self.blocked(self.prompt("/yo-build again")))   # still working: the hint is /yo-exit, not abort
@@ -796,18 +797,18 @@ class Flow(unittest.TestCase):
         sh = lambda *a: subprocess.run(a, cwd=self.d, check=True, capture_output=True)
         st = self.state(); st["live"] = "C-002"; st["candidate"] = None
         for i, s_ in (("C-001", "retired"), ("C-002", "live")):
-            p = self.d / f"yo-work/changes/{i}.md"
+            p = self.d / f".yo/changes/{i}.md"
             p.write_text(f"---\nid: {i}\ntype: change\nstatus: {s_}\ndate: 2026-01-01\ntitle: t\n---\n# {i}\n")
-        (self.d / "yo-work/state.json").write_text(json.dumps(st))
+        (self.d / ".yo/state.json").write_text(json.dumps(st))
         o = self.prompt("/yo-ship roll it back please")
         ctx = o["hookSpecificOutput"]["additionalContext"]
         self.assertIn("roll back", ctx); self.assertIn("ship.sh rollback", ctx); self.assertIn("confirmation", ctx)
-        self.assertIn("roll it back please", (self.d / "yo-work/changes/C-002.md").read_text())
+        self.assertIn("roll it back please", (self.d / ".yo/changes/C-002.md").read_text())
 
     def test_claude_knows_yo_while_it_is_off(self):
         self.assertIn("answer questions about Yo plainly", (self.d / "CLAUDE.md").read_text())
         self.assertIn("/yo", (self.d / "CLAUDE.md").read_text()); self.assertIn("no banner mark", (self.d / "CLAUDE.md").read_text())
-        rules = (self.d / "yo-work/rules.md").read_text()
+        rules = (self.d / ".yo/rules.md").read_text()
         self.assertIn("answer questions about Yo plainly", rules); self.assertNotIn("yo-enter", rules)
         self.assertFalse((self.d / ".claude/commands/yo-enter.md").exists())
         old = self.d / ".claude/commands/yo-enter.md"                       # an install from before: update removes it
@@ -825,7 +826,7 @@ class Flow(unittest.TestCase):
         self.assertIsNone(ask(good))
         o = ask("Plain words, no banner."); self.assertEqual(o["decision"], "block"); self.assertIn("banner", o["raw"])
         self.assertIsNone(self.hook("stop", transcript_path=str(tp), stop_hook_active=True))   # asked once per turn
-        self.assertIn("banner-missing", (self.d / "yo-work/log.tsv").read_text())
+        self.assertIn("banner-missing", (self.d / ".yo/log.tsv").read_text())
         tool_only = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}})
         tp.write_text(tool_only + "\n"); self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
         self.assertIsNone(self.hook("stop", transcript_path=str(self.d / "missing.jsonl")))     # unreadable: no check
@@ -837,18 +838,18 @@ class Flow(unittest.TestCase):
     def test_hook_records_commands_it_answers_in_the_thread(self):
         self.prompt("/yo a topic"); self.hook("stop")
         self.prompt("/yo-park-it spec: later"); self.prompt("/yo-status")
-        t = (self.d / f"yo-work/talk-to-me/{self.nm('a topic')}/{self.nm('a topic')}.md").read_text()
+        t = (self.d / f".yo/talk-to-me/{self.nm('a topic')}/{self.nm('a topic')}.md").read_text()
         self.assertIn("## Yo\n> /yo-park-it spec: later", t); self.assertIn("> /yo-status", t); self.assertIn("Parked", t)
         self.newp("A change"); scratch = self.d / "s.txt"; scratch.write_text((self.d / "SPEC.md").read_text() + "\n- more\n")
         self.run_cl("diff", self.state()["proposal"], str(scratch)); self.hook("stop")
         self.prompt("/yo-approved")       # closes the thread: the reply goes into the change file
-        self.assertIn("> /yo-approved", (self.d / "yo-work/changes/C-001.md").read_text())
+        self.assertIn("> /yo-approved", (self.d / ".yo/changes/C-001.md").read_text())
 
     def test_hook_errors_are_logged_blocked_and_shown(self):
-        st = self.state(); st["thread"] = "no-such-thread"; (self.d / "yo-work/state.json").write_text(json.dumps(st))
+        st = self.state(); st["thread"] = "no-such-thread"; (self.d / ".yo/state.json").write_text(json.dumps(st))
         o = self.hook("prompt", prompt="/yo-propose notes")      # a bug while handling: blocked, not passed through
         self.assertEqual(o["decision"], "block"); self.assertIn("hit an error", o["reason"]); self.assertIn("Nothing was changed", o["reason"])
-        self.assertIn("hook-error", (self.d / "yo-work/log.tsv").read_text())
+        self.assertIn("hook-error", (self.d / ".yo/log.tsv").read_text())
         self.assertIn("prompt:", self.state()["hook_error"])
 
     def test_introduction_once_per_session(self):
@@ -868,10 +869,73 @@ class Flow(unittest.TestCase):
         self.assertIn("proposal C-001", out); self.assertIn("+ How it behaves, changed.", out); self.assertIn("- How the product should behave.", out)
         self.assertIn("  ## Build and release", out)                    # unchanged lines are shown too
         d = self.run_cl("spec", "--once", "--diff"); self.assertIn("+ - extra", d); self.assertLess(len(d), len(out))
-        prop = (self.d / "yo-work/PROPOSED.txt").read_text()
+        prop = (self.d / ".yo/PROPOSED.txt").read_text()
         self.assertIn("How it behaves, changed.", prop); self.assertNotIn("+ ", prop.splitlines()[0])
         self.assertIn("How the product should behave.", (self.d / "SPEC.md").read_text())   # SPEC.md itself is untouched
-        self.assertTrue(self.deny("yo-work/PROPOSED.txt"))
+        self.assertTrue(self.deny(".yo/PROPOSED.txt"))
+
+    # ---- C-039: Yo's files stay out of git, the vault is .yo/ with a SPEC.md mirror
+
+    def test_yo_files_are_excluded_from_git_and_a_hook_refuses_them(self):
+        g = lambda *a: subprocess.run(["git", *a], cwd=self.d, capture_output=True, text=True)
+        ex = (self.d / ".git/info/exclude").read_text()
+        for line in ("/.yo/", "/.claude/commands/yo*.md", "/.claude/settings.local.json"):
+            self.assertIn(line, ex)
+        self.assertEqual(g("ls-files", ".yo").stdout.strip(), "")                 # nothing of Yo is tracked
+        self.assertEqual(g("status", "--porcelain").stdout.strip(), "")           # and the tree shows no Yo files
+        self.assertEqual(g("add", ".yo/state.json").returncode, 1)                # git itself refuses an ignored path
+        g("add", "-f", ".yo/state.json"); (self.d / "x.txt").write_text("x"); g("add", "x.txt")
+        c = g("commit", "-qm", "sneaky"); self.assertNotEqual(c.returncode, 0); self.assertIn("refusing to commit", c.stderr)
+        g("reset", "-q", ".yo")
+        self.assertEqual(g("commit", "-qm", "fine").returncode, 0)
+        before = (self.d / ".git/info/exclude").read_text(); (self.d / ".git/hooks/pre-commit").read_text()
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse"], check=True, capture_output=True)
+        self.assertEqual((self.d / ".git/info/exclude").read_text(), before)      # idempotent
+        self.assertEqual((self.d / ".git/hooks/pre-commit").read_text().count("# yo pre-commit"), 1)
+
+    def test_approval_commits_only_spec_md(self):
+        self.prompt("/yo a topic"); self.newp("Add a line")
+        scratch = self.d / "s.txt"; scratch.write_text((self.d / "SPEC.md").read_text() + "\n- extra\n")
+        self.run_cl("diff", self.state()["proposal"], str(scratch)); self.hook("stop")
+        (self.d / "other.txt").write_text("not yours")
+        subprocess.run(["git", "add", "other.txt"], cwd=self.d)
+        self.prompt("/yo-approved")
+        shown = subprocess.run(["git", "show", "--stat", "--format=%s", "HEAD"], cwd=self.d, capture_output=True, text=True).stdout
+        self.assertIn("SPEC.md", shown); self.assertNotIn(".yo/", shown); self.assertNotIn("other.txt", shown)
+
+    def test_spec_mirror_in_the_yo_folder(self):
+        m = self.d / ".yo/SPEC.md"; self.hook("stop")   # written at the end of a turn
+        self.assertIn("read-only mirror", m.read_text()); self.assertIn("## Build and release", m.read_text())
+        (self.d / "SPEC.md").write_text(SPEC0 + "\nnew line\n"); self.hook("stop")
+        self.assertIn("new line", m.read_text())
+        self.assertTrue(self.deny(".yo/SPEC.md"))
+        self.assertEqual(self.run_cl("check").strip().splitlines()[-1], "ok")     # the copy is not a second note
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse", "--link-spec"], check=True, capture_output=True)
+        self.assertTrue(m.is_symlink()); (self.d / "SPEC.md").write_text(SPEC0); self.hook("stop"); self.assertTrue(m.is_symlink())
+
+    def test_update_moves_yo_work_to_a_hidden_untracked_folder(self):
+        d = self.d; g = lambda *a: subprocess.run(["git", *a], cwd=d, capture_output=True, text=True)
+        shutil.move(str(d / ".yo"), str(d / "yo-work"))
+        (d / ".git/info/exclude").write_text(""); (d / ".git/hooks/pre-commit").unlink()
+        (d / ".claude/settings.json").write_text((d / ".claude/settings.local.json").read_text().replace(".yo/scripts", "yo-work/scripts"))
+        (d / ".claude/settings.local.json").unlink()
+        (d / ".gitignore").write_text("node_modules/\nyo-work/NOW.txt  # yo\n")
+        g("add", "-f", "-A"); g("commit", "-qm", "old layout")
+        self.assertIn("yo-work/state.json", g("ls-files").stdout)
+        r = subprocess.run([sys.executable, str(BIN), "init", str(d), "--update", "--no-analyse"], capture_output=True, text=True); self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((d / "yo-work").exists()); self.assertTrue((d / ".yo/state.json").exists())
+        self.assertNotIn("yo-work/", g("ls-files").stdout); self.assertNotIn(".yo/", g("ls-files").stdout)
+        self.assertEqual((d / ".gitignore").read_text(), "node_modules/\n")
+        self.assertFalse((d / ".claude/settings.json").exists())
+        self.assertIn(".yo/scripts/yo", (d / ".claude/settings.local.json").read_text())
+        self.assertIn("stopped tracking", r.stdout); self.assertIn("kept out of git", r.stdout)
+
+    def test_uninstall_removes_the_git_lines_and_local_settings(self):
+        r = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "uninstall", "--yes"], cwd=self.d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((self.d / ".yo").exists()); self.assertFalse((self.d / ".claude/settings.local.json").exists())
+        self.assertNotIn("/.yo/", (self.d / ".git/info/exclude").read_text())
+        self.assertFalse((self.d / ".git/hooks/pre-commit").exists()); self.assertTrue((self.d / "SPEC.md").exists())
 
     def test_exit_clears_a_command_left_running(self):
         self.prompt("/yo-build fix: a defect")              # running, never finished (as after a crash)
@@ -946,39 +1010,39 @@ class Learn(unittest.TestCase):
             env["PATH"] = str(self.bin) + ":/usr/bin:/bin"   # no `claude`
         return subprocess.run([sys.executable, str(BIN), "init", str(self.d), *a], capture_output=True, text=True, env=env, check=True)
 
-    def state(self): return json.loads((self.d / "yo-work/state.json").read_text())
-    def yo(self, *a): return subprocess.run([sys.executable, str(self.d / "yo-work/scripts/yo"), *a], cwd=self.d, capture_output=True, text=True)
+    def state(self): return json.loads((self.d / ".yo/state.json").read_text())
+    def yo(self, *a): return subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), *a], cwd=self.d, capture_output=True, text=True)
     def hook(self, ev, **d):
-        r = subprocess.run([sys.executable, str(self.d / "yo-work/scripts/yo"), "hook", ev],
+        r = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "hook", ev],
                            input=json.dumps({"cwd": str(self.d), "session_id": "s", **d}), capture_output=True, text=True, cwd=self.d)
         return Flow.unbanner(json.loads(r.stdout)) if r.stdout.strip() else None
 
     def test_everything_yo_adds_is_in_one_folder(self):
         self.init()
         top = {p.name for p in self.d.iterdir()} - {".git", "README.md", "package.json", "app.js", "archive"}
-        self.assertEqual(top, {"yo-work", ".claude", "CLAUDE.md", ".gitignore", "SPEC.md"})
-        self.assertTrue((self.d / "yo-work/scripts/yo").exists() and (self.d / "yo-work/RUNBOOK.md").exists())
+        self.assertEqual(top, {".yo", ".claude", "CLAUDE.md", "SPEC.md"})
+        self.assertTrue((self.d / ".yo/scripts/yo").exists() and (self.d / ".yo/RUNBOOK.md").exists())
         self.assertFalse((self.d / "scripts").exists() or (self.d / "RUNBOOK.md").exists() or (self.d / "work").exists())
 
     def test_no_spec_gets_a_first_spec_proposal_from_documents(self):
         out = self.init().stdout
         self.assertIn("never your source code", out)
         st = self.state(); c = st["proposal"]; self.assertTrue(c)
-        body = (self.d / f"yo-work/changes/{c}.md").read_text()
+        body = (self.d / f".yo/changes/{c}.md").read_text()
         self.assertIn("## Build and release", body); self.assertIn("`npm run build` (source: package.json)", body)
-        self.assertIn("README.md", (self.d / "yo-work/talk-to-me" / st["thread"] / f"{st['thread']}.md").read_text())
+        self.assertIn("README.md", (self.d / ".yo/talk-to-me" / st["thread"] / f"{st['thread']}.md").read_text())
         self.assertNotIn("SECRET_CODE", body)                                    # code is not read
         self.assertNotIn("Build and release", (self.d / "SPEC.md").read_text())  # SPEC changes only on /yo-approved
 
     def test_claude_draft_is_used_when_available(self):
         self.init(claude=True)
-        body = (self.d / f"yo-work/changes/{self.state()['proposal']}.md").read_text()
+        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
         self.assertIn("Sells things", body); self.assertIn("yo-sources:", body)
 
     def test_existing_spec_gets_only_the_section(self):
         (self.d / "SPEC.md").write_text("# Mine\n\nKeep this.\n\n## Approvals\n\n- [[P-001]] x\n")
         self.init()
-        body = (self.d / f"yo-work/changes/{self.state()['proposal']}.md").read_text()
+        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
         self.assertIn("+## Build and release", body); self.assertNotIn("-Keep this", body)
 
     def test_approving_unlocks_build_and_update_notices_changes(self):
@@ -1001,7 +1065,7 @@ class Learn(unittest.TestCase):
         self.init("--no-analyse")
         r = self.yo("uninstall", "--yes")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse((self.d / "yo-work").exists())
+        self.assertFalse((self.d / ".yo").exists())
         self.assertEqual((self.d / "CLAUDE.md").read_text().strip(), "mine"); self.assertEqual((self.d / ".gitignore").read_text().strip(), "node_modules")
         self.assertEqual(json.loads((self.d / ".claude/settings.json").read_text()), {"permissions": {"allow": ["Bash(ls)"]}})
         self.assertFalse(list((self.d / ".claude").glob("commands/*")) or list((self.d / ".claude").glob("agents/*")))
@@ -1010,12 +1074,12 @@ class Learn(unittest.TestCase):
     def test_old_work_folder_is_migrated(self):
         self.init("--no-analyse")
         sh = lambda *a: subprocess.run(a, cwd=self.d, check=True, capture_output=True)
-        shutil.move(str(self.d / "yo-work"), str(self.d / "work"))     # as an install from before yo-work/
+        shutil.move(str(self.d / ".yo"), str(self.d / "work"))     # as an install from before .yo/
         (self.d / "scripts").mkdir(); (self.d / "scripts/yo").write_text("old"); (self.d / "scripts/test.sh").write_text("#!/bin/sh\n")
         (self.d / "RUNBOOK.md").write_text("# Runbook\n\nEvery release step, so a human can ship without Claude.\n")
         (self.d / ".gitignore").write_text("work/NOW.txt\n"); sh("git", "add", "-A"); sh("git", "commit", "-qm", "old")
         self.init("--update", "--no-analyse")
-        self.assertTrue((self.d / "yo-work/state.json").exists()); self.assertFalse((self.d / "work").exists())
+        self.assertTrue((self.d / ".yo/state.json").exists()); self.assertFalse((self.d / "work").exists())
         self.assertFalse((self.d / "scripts/yo").exists() or (self.d / "RUNBOOK.md").exists())
         self.assertTrue((self.d / "scripts/test.sh").exists())                     # the project's own script stays
         self.assertNotIn("work/NOW.txt", (self.d / ".gitignore").read_text().split())

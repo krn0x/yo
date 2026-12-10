@@ -4,9 +4,9 @@ argument-hint: [fix: defect or parked item title]
 ---
 /yo-build $ARGUMENTS
 
-1. Restate in a few lines what you will build. Run `yo-work/scripts/yo branch <C>` (the change number in the `[yo]` line; it needs no number from the human).
-2. For `fix:` cite the `SPEC.md` clause the product violates in the Build section of `yo-work/changes/<C>.md`. No clause means a spec gap: stop and say "use /yo".
-3. If `SPEC.md` is ambiguous, stop and ask; the answer goes through `/yo`, `/yo-propose` then `/yo-approved`. For other questions the human answers by typing `/yo-build` again with a sentence. If they tell you to stop, run `yo-work/scripts/yo stop <C>`.
+1. Restate in a few lines what you will build. Run `.yo/scripts/yo branch <C>` (the change number in the `[yo]` line; it needs no number from the human).
+2. For `fix:` cite the `SPEC.md` clause the product violates in the Build section of `.yo/changes/<C>.md`. No clause means a spec gap: stop and say "use /yo".
+3. If `SPEC.md` is ambiguous, stop and ask; the answer goes through `/yo`, `/yo-propose` then `/yo-approved`. For other questions the human answers by typing `/yo-build` again with a sentence. If they tell you to stop, run `.yo/scripts/yo stop <C>`.
 4. Build and test unattended. The next version is `SPEC.md` now versus `SPEC.md` at the last release tag.
-5. Write the Build section of `yo-work/changes/<C>.md`: what was built, tests, result, links to the real names (for example `[[C-012]]`, never a placeholder). Never edit `SPEC.md`.
-6. Finish: `yo-work/scripts/yo build-done <C> pass` (tests green) or `fail`. Never ship.
+5. Write the Build section of `.yo/changes/<C>.md`: what was built, tests, result, links to the real names (for example `[[C-012]]`, never a placeholder). Never edit `SPEC.md`.
+6. Finish: `.yo/scripts/yo build-done <C> pass` (tests green) or `fail`. Never ship.

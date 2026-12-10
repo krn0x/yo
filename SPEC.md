@@ -207,7 +207,7 @@ Hook failures. The hook catches its own errors. It logs each to `log.tsv` as `ho
 - The human reads any record locally: `.yo/INDEX.txt`, `.yo/changes/C-n.md`, etc.
 - Chat replies are a pointer plus one line; detail lives in the file.
 - Claude reads `state.json` and `INDEX.txt` at session start and follows `[[ID]]` wikilinks only when the task touches that item. It never bulk-reads `.yo/` history, and never reads `archive/` or the parking lot unless asked. The wiki is how Claude makes sense of past conversations and artifacts.
-- **Related items in context.** So that the wiki is used, not only kept, the hook adds one `related:` line to the `[yo]` context of `/yo`, `/yo-propose` and `/yo-build`: the names of items the current thread or change links to and that link to it (from the backlinks in `INDEX.txt`), and items whose titles share a meaningful word with the message (changes, threads, experiments and parked items alike; common words such as "the", "fix" or "yo" do not count), neighbours first, newest first, at most eight names with their titles and no file contents. Claude opens one with `.yo/scripts/yo show <name>` only when it matters. No line when nothing is related.
+- **Related items in context.** So that the wiki is used, not only kept, the hook adds one `related:` line to the `[yo]` context of `/yo`, `/yo-propose` and `/yo-build`: the names of items the current thread or change links to and that link to it (from the backlinks in `INDEX.txt`), and items whose titles share a meaningful word with the message (changes, threads, experiments and parked items alike; common words such as "the", "fix" or "yo" do not count), neighbours first, newest first, at most eight names with their titles and no file contents. Words match by stem ("relay" and "relayed" are one word). Withdrawn changes are left out: each was replaced by a later proposal that contains it. Rejected changes stay, marked "(rejected)", because a rejection is a decision Claude should see before proposing the same idea again. Claude opens one with `.yo/scripts/yo show <name>` only when it matters. No line when nothing is related.
 - Start a fresh session (`/clear`) after each completed loop; state is in files.
 - Mechanical work (reports, ship scripts) runs from scripts and schedules, on a cheaper model where a model is needed at all.
 
@@ -288,6 +288,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-040]] Yo restores its command files when git removes them
 - [[C-042]] Welcome, plain words, and every hook result relayed by Claude in the banner
 - [[C-047]] Tool hook on every tool, no self-started Yo commands, easier park, related items
+- [[C-049]] Related items leave out withdrawn changes and mark rejected ones
 
 ## 15. Build and release
 

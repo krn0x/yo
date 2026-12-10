@@ -329,3 +329,12 @@
 2026-12-10T09:45:45	948df310-201e-4799-80ee-8cf97c8af84f	yo-approved	C-038	approved	/yo-approved
 2026-12-10T09:46:01	948df310-201e-4799-80ee-8cf97c8af84f	yo-build	C-038	accepted	/yo-build
 2026-12-10T09:51:06	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	C-038	accepted	/yo-ship
+2026-12-10T09:52:08	948df310-201e-4799-80ee-8cf97c8af84f	yo-exit	-	off	/yo-exit
+2026-12-10T09:52:29	948df310-201e-4799-80ee-8cf97c8af84f	yo	-	on	/yo
+2026-12-10T09:52:29	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-4	accepted	/yo
+2026-12-10T09:53:55	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-4	accepted	/yo what's the git status
+2026-12-10T09:55:07	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-4	accepted	/yo you need to make sure the yo folder is git-ignored. people abuse and shit in
+2026-12-10T09:56:34	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-4	accepted	/yo i'm planning to go live with this one day on a public repo, so i want no his
+2026-12-10T09:58:27	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-4	accepted	/yo note that any user would be worried that a non-dot-folder has been added (yo
+2026-12-10T10:00:19	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-4	accepted	/yo we opened obsidian in the repo root, which i think we should not. what's the
+2026-12-10T10:01:04	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-4	accepted	/yo-propose

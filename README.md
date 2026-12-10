@@ -24,13 +24,15 @@ While `/yo-build`, `/yo-try` or `/yo-ship` runs, only `/yo-park-it` and `/yo-sta
 `.yo/INDEX.txt` lists every item with status and backlinks. It is plain text on purpose: a Markdown index would link to every item and swamp Obsidian's graph. A change has one number, `[[C-012]]`, from proposal to release (that number is also its tag); threads, experiments and parked items are named by their title, such as `[[pricing]]` (the date is in the file's header; a clash gets `-2`, and so does a name Obsidian would treat as `SPEC` or `README`; `yo init --update` drops the date from older names). Records from before this scheme (`P-`, `B-`, `V-`, `T-`...) stay as history. Wikilinks work in Obsidian. `.yo/scripts/yo show|links|check`.
 
 ## What is enforced
+Writes outside the project are held back (except the temp folder, this project's memory folder under `~/.claude/projects/` and `~/.claude/plans/`). A `- Protect:` line in Build and release lists paths and command words Yo must never touch (for example `~/projects/app-live, systemctl, rsync`); init proposes one from the documents and `CLAUDE.md`. The tool hook refuses any shell command or write that names one, even while Yo is off, and approval refuses a Test or Deploy command that does. It is a tripwire, not a sandbox: a script can reach a protected path without naming it, so try Yo on a precious project in a clone with no remote. `yo init` commits its `CLAUDE.md` block alone (unless you had uncommitted edits there).
+
 Hooks: reject non-commands and illegal moves, assign numbers and names, record text verbatim, block writes outside the command's allowlist. Bash writes are not path-gated, so a post-turn audit compares each turn's changed files with the allowlist, logs `violation` lines in `.yo/log.tsv` and shows a `⚠` line in hook messages and `/yo-status`. It detects and does not revert.
 
 ## File names
 No two Markdown files share a name, so each wikilink is one node: `<experiment>-result.md`; a thread's scratch copy of the spec is `<thread>-SPEC.txt`, plain text so it is not a graph node; header links are quoted. `yo init --update` runs `.yo/scripts/yo migrate`, and upgrades projects that still use the old name `clauder`, which renames old files and quotes old headers.
 
 ## Releasing
-`.yo/scripts/ship.sh` merges the candidate, tags it with its change number, deploys and commits its own state; it refuses a candidate with no product commits. `.yo/scripts/ship.sh rollback` reverses the product files of the live merge, not `.yo/` or `SPEC.md`.
+`.yo/scripts/ship.sh` tests the candidate on its build branch, merges it into the main branch, tags it with its change number and deploys. It runs only `.yo/scripts/test.sh` and `deploy.sh`, which Yo generates from the spec's Build and release lines `- Test: `cmd`` (or `- Test: none`) and `- Deploy (outward): `cmd``, at init and at every approval. It refuses: no test step, no product commits, a main branch that moved since the build started, a missing main branch. The main branch is found at init (`main`, else `master`, else the current branch) and kept in `.yo/config.json`. `.yo/scripts/ship.sh rollback` reverses the product files of the live merge, not `.yo/` or `SPEC.md`.
 
 ## Test
 `python3 -I -m unittest discover -s tests`

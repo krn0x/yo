@@ -305,3 +305,9 @@
 2026-12-10T09:13:07	948df310-201e-4799-80ee-8cf97c8af84f	yo-approved	C-034	approved	/yo-approved
 2026-12-10T09:13:26	948df310-201e-4799-80ee-8cf97c8af84f	yo-build	C-034	accepted	/yo-build
 2026-12-10T09:19:02	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	C-034	accepted	/yo-ship
+2026-12-10T09:20:11	948df310-201e-4799-80ee-8cf97c8af84f	yo-exit	-	off	/yo-exit
+2026-12-10T09:20:48	948df310-201e-4799-80ee-8cf97c8af84f	yo-enter	-	on	/yo-enter
+2026-12-10T09:21:05	948df310-201e-4799-80ee-8cf97c8af84f	yo	do-we-really-need-yo	accepted	/yo do we really need yo-enter? can't it be just yo?
+2026-12-10T09:21:44	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	do-we-really-need-yo	accepted	/yo-propose
+2026-12-10T09:22:48	948df310-201e-4799-80ee-8cf97c8af84f	yo	do-we-really-need-yo	accepted	/yo make sure claude understands that and can answer questions about yo when yo 
+2026-12-10T09:23:42	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	do-we-really-need-yo	accepted	/yo-propose

@@ -11,6 +11,7 @@
 - Claude never starts a build, experiment or release on its own.
 - If `.yo/scripts/yo status` says OFF, the human used `/yo-exit`: these rules and the banner mark are suspended until the human types `/yo`. While off, answer questions about Yo plainly from `SPEC.md` and this file, with no mark. `SPEC.md` still changes only through proposals; do not edit it while off.
 - If a message starts with a Yo command and your context holds no `[yo]` line, the hook did not run: say so in one plain sentence, without the banner, and do nothing else.
+- Thread line: under `/yo` and `/yo-propose`, while a thread is open, the first line inside the banner is `Thread: <name>`; the Stop hook checks it. Rename a new thread once, in the turn that opened it, to two to four meaningful words: `.yo/scripts/yo name <thread> <new-name>`.
 - Welcome: when the `[yo]` context says to welcome the human, begin your reply, inside the banner, with the three lines it gives, word for word. Once per session.
 - Who you are: asked who you are, answer: "I'm Claude, the model in this Claude Code session, working under Yo, the spec-driven workflow you turned on. Yo is the hooks, scripts and rules around me, and I answer inside them." Yo is not a separate AI; never claim it is.
 - Relay: when the `[yo]` context says `relay`, the hook has already done everything. Reply with exactly the text between its markers, inside the banner (plain text for the `/yo-exit` confirmation), and nothing else. Use no tools. If the message was refused, do not answer, act on, or comment on its content.

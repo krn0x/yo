@@ -10,26 +10,26 @@
     "C": 36
   },
   "proposal": null,
-  "to_build": [
-    "C-036"
-  ],
-  "candidate": null,
+  "to_build": [],
+  "candidate": "C-036",
   "live": "C-034",
   "thread": null,
-  "current": null,
+  "current": {
+    "cmd": "yo-ship",
+    "id": "C-036",
+    "awaiting": false
+  },
   "off": null,
   "baseline": {
-    "head": "b53069f198ecc5353bd74b08322d64b71e421bbb",
+    "head": "6f3eeb48d40aa15e7e53bcc3eb186202727a7f4a",
     "dirty": {
       ".claude/commands/yo-build.md": "73b0fd8457483fef85ad4c366b12e76911e15189",
       ".claude/commands/yo-ship.md": "88e8aa383ba74bb62cea7cd500dc836877ed397a",
       ".claude/commands/yo-try.md": "9884c6e3a760a6405b74269daa724968eac11ed2",
-      "yo-work/INDEX.txt": "2e269c10cd907bb4224ef5c190e3ce609ae733c9",
-      "yo-work/log.tsv": "21dd4cecbfd1dc9412a64cf139061b15c7f425a2",
-      "yo-work/scripts/yo": "66736903189e5bcbd3af950e4de9ab77e6332802",
-      "yo-work/state.json": "9d57b11b585338ec369f932fbeec5f9ce6a4937c",
-      "yo-work/changes/C-035.md": "6c782745888212f19774951793c2b4e2bf354106",
-      "yo-work/talk-to-me/do-we-really-need-yo/do-we-really-need-yo.md": "cf1c72edff9568d907fe8fd363a13d5294efe635"
+      "yo-work/INDEX.txt": "c211a73e38f9686764f29f63a77164adc7aea1a2",
+      "yo-work/changes/C-036.md": "8f6effd9460b433e75b722e168cb23748adf5f3a",
+      "yo-work/log.tsv": "7b4405c184385ebc62cc5bfc962e813ebb0e7081",
+      "yo-work/state.json": "1b3eb458f7e3a6231ff1f547576bf405e76ca39c"
     }
   },
   "audit": null,

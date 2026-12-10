@@ -32,13 +32,13 @@ SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked",
             "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
             "P": "Proposals (before C-n)", "B": "Builds (before C-n)", "V": "Versions (before C-n)"}
 CMDS = ["yo", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-ship",
-        "yo-park-it", "yo-status", "yo-exit", "yo-enter"]
+        "yo-park-it", "yo-status", "yo-exit"]
 # The commands before the rename. Not accepted; the hook names the new one.
 # Retired names: not accepted; the hook names the command to use.
-RETIRED = {"yo-talk-to-me", "yo-tell-me"}
+RETIRED = {"yo-talk-to-me", "yo-tell-me", "yo-enter"}
 OLD = {"talk-to-me": "yo", "yo-talk-to-me": "yo", "tell-me": "yo", "yo-tell-me": "yo", "approved": "yo-approved", "build": "yo-build",
        "try": "yo-try", "ship-it": "yo-ship", "ship": "yo-ship", "park": "yo-park-it",
-       "clauder-exit": "yo-exit", "clauder-enter": "yo-enter"}
+       "clauder-exit": "yo-exit", "clauder-enter": "yo", "yo-enter": "yo"}
 # Old managed files and the description line that proves a file is ours, so a user's own command is never deleted.
 OLD_FILES = {
     "commands/talk-to-me.md": "Discuss an idea or change; may end in one spec proposal",
@@ -51,6 +51,7 @@ OLD_FILES = {
     "commands/park.md": "Park an idea or defect verbatim (handled by a hook, no model call)",
     "commands/clauder-exit.md": "Turn clauder off and work as regular Claude Code (handled by a hook, no model call)",
     "commands/clauder-enter.md": "Turn clauder back on after /clauder-exit (handled by a hook, no model call)",
+    "commands/yo-enter.md": "Turn Yo back on after /yo-exit (handled by a hook, no model call)",
     "commands/yo-talk-to-me.md": "Discuss an idea or change about the spec (discussion only; /yo-propose drafts proposals)",
     "commands/yo-tell-me.md": "Answer one question. No spec change, no build",
     "agents/yo-teller.md": "Read-only investigator for /yo-tell-me. Finds facts in the code, SPEC.md and work/ wiki; changes nothing.",
@@ -357,7 +358,7 @@ def spec_sha(root):
 
 def footer(st, root):
     if st.get("off"):
-        return "Yo is OFF (nothing is enforced) · next: /yo-enter"
+        return "Yo is OFF (nothing is enforced) · next: /yo"
     warn = f" · ⚠ {len(st['audit']['files'])} file(s) outside the allowlist (see log.tsv)" if st.get("audit") else ""
     return (f"Pending: proposal {1 if st['proposal'] else 0}/1 · to build {len(st['to_build'])} · "
             f"candidate {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st, root))}{warn}")
@@ -569,7 +570,7 @@ def banner(text, width=64):
 def warn_line(st):
     """One line, only when something needs the human's eye: Yo is off, or the audit found stray files."""
     if st.get("off"):
-        return "⚠ Yo is OFF: nothing is enforced. /yo-enter turns it back on."
+        return "⚠ Yo is OFF: nothing is enforced. /yo turns it back on."
     if st.get("audit"):
         n = len(st["audit"]["files"])
         return f"⚠ {n} file{'s' if n != 1 else ''} changed outside what the last command may write. See /yo-status."
@@ -617,21 +618,23 @@ def on_prompt(root, data):
     st = load(root)
     m = re.match(r"/(?:yo:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
     name = m.group(1) if m else None
-    esc = name if name in ("yo-exit", "yo-enter") else None
-    if st.get("off"):  # escape hatch: only /yo-enter is ours; everything else goes to Claude unchanged
-        if esc == "yo-enter":
+    esc = name if name == "yo-exit" else None
+    entered = ""   # set when a /yo turns Yo back on: the turn then goes on as an ordinary /yo
+    if st.get("off"):  # escape hatch: only /yo (which turns Yo on) and /yo-exit are ours; everything else goes to Claude unchanged
+        if name == "yo":
             changed = spec_sha(root) != st["off"].get("spec_sha")
             st["off"] = None
             save(root, st)
-            log(root, sid, esc, None, "on, spec changed while off" if changed else "on", prompt)
-            warn = (" Warning: SPEC.md changed while Yo was off. Propose it with /yo and /yo-propose, "
-                    "or revert it (git checkout SPEC.md).") if changed else ""
-            return block(st, f"Yo is ON.{warn}", ok=True)
-        if esc == "yo-exit":
-            return block(st, "Yo is already off. Type /yo-enter to turn it back on.")
-        if name == "clauder-enter":
-            return block(st, "/clauder-enter has a new name. Type /yo-enter instead.")
-        return None
+            log(root, sid, "yo", None, "on, spec changed while off" if changed else "on", prompt)
+            entered = "Yo was OFF and is now ON." + (
+                " SPEC.md changed while Yo was off: say so, and that the change goes through /yo and /yo-propose or is "
+                "reverted (git checkout SPEC.md)." if changed else "")
+        elif esc == "yo-exit":
+            return block(st, "Yo is already off. Type /yo to turn it back on.")
+        elif name in ("yo-enter", "clauder-enter"):
+            return block(st, f"/{name} is retired. Type /yo to turn Yo back on.")
+        else:
+            return None
     if prompt.startswith("<task-notification>"):
         # Not a human message: Claude Code reports a finished background task (a sub-agent). Let it through.
         # If it arrives after a turn-scoped command ended, reopen that command so its final answer is the one kept.
@@ -645,8 +648,6 @@ def on_prompt(root, data):
     if st.get("last_turn"):
         st["last_turn"] = None
         save(root, st)
-    if esc == "yo-enter":
-        return block(st, "Yo is already on. Nothing to do.")
     if esc == "yo-exit":
         cur = st["current"]
         cleared = ""
@@ -659,7 +660,7 @@ def on_prompt(root, data):
         st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
         save(root, st)
         log(root, sid, esc, None, "off", prompt)
-        return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo-enter to turn it back on." + cleared, ok=True)
+        return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo to turn it back on." + cleared, ok=True)
     if not m:
         log(root, sid, "-", None, "rejected", prompt)
         return block(st, "I didn't run that: a message has to start with a command. Begin with " + CMD_LIST + ".")
@@ -744,6 +745,7 @@ def on_prompt(root, data):
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
+        note = (entered + " " if entered else "") + note
         return context(f"[yo] {note} File: yo-work/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only: write no proposal (the human uses /yo-propose for that). "
                        f"May write: yo-work/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
@@ -1041,7 +1043,7 @@ def cmd_statusline():
         return
     st = load(root)
     if st.get("off"):
-        print("yo │ OFF │ /yo-enter to return")
+        print("yo │ OFF │ /yo to return")
         return
     cur = st["current"]
     # Only what asks something of the human, plus the mode and the live change. The queues and the open thread stay

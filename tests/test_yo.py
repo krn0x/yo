@@ -315,9 +315,9 @@ class Flow(unittest.TestCase):
         log = lambda: (self.d / "yo-work/log.tsv").read_text().splitlines()
         # exit clears a command left as running, so nothing traps the project
         self.prompt("/yo-try an idea")
-        self.hook("stop"); self.prompt("/yo-enter")
+        self.hook("stop")
         o = self.prompt("/yo-exit"); self.assertTrue(o["reason"].startswith("\u2713 Yo is OFF")); self.assertIn("I cleared it", o["reason"])
-        self.assertIsNone(self.state()["current"]); self.prompt("/yo-enter")
+        self.assertIsNone(self.state()["current"]); self.prompt("/yo back"); self.hook("stop")
         # exit
         o = self.prompt("/yo-exit"); self.assertTrue(o["reason"].startswith("\u2713 Yo is OFF"))
         self.assertIn("OFF", o["reason"].splitlines()[-1]); self.assertIsNotNone(self.state()["off"])
@@ -334,16 +334,22 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.prompt("/yo-exit")["reason"].startswith("\u2717 Yo is already off"))
         # off survives a new process (it is in state.json), the spec changes while off
         (self.d / "SPEC.md").write_text((self.d / "SPEC.md").read_text() + "\nsneaky\n")
-        o = self.prompt("/yo-enter"); self.assertTrue(o["reason"].startswith("\u2713 Yo is ON"))
-        self.assertIn("SPEC.md changed", o["reason"]); self.assertIsNone(self.state()["off"])
-        self.assertEqual(len(log()), n + 1)
+        self.assertTrue(self.prompt("/yo-enter")["reason"].startswith("\u2717 /yo-enter is retired. Type /yo"))   # still off
+        self.assertIsNotNone(self.state()["off"])
+        o = self.prompt("/yo hello again")                      # /yo turns Yo on and goes on as an ordinary /yo
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Yo was OFF and is now ON", ctx); self.assertIn("SPEC.md changed", ctx)
+        self.assertIsNone(self.state()["off"]); self.assertEqual(self.state()["current"]["cmd"], "yo")
+        self.assertEqual(len(log()), n + 2)                     # the turn-on line and the thread's accepted line
+        self.hook("stop")
         self.assertTrue(self.blocked(self.prompt("hello")))  # enforcement is back
-        self.assertTrue(self.prompt("/yo-enter")["reason"].startswith("\u2717 Yo is already on"))
+        self.assertTrue(self.prompt("/yo-enter")["reason"].startswith("\u2717 /yo-enter is retired"))
         self.assertTrue(self.deny("SPEC.md"))
         # a round trip with no spec change gives no warning
-        self.prompt("/yo-exit"); o = self.prompt("/yo-enter")
-        self.assertNotIn("changed", o["reason"])
-        self.assertTrue(any("yo-exit" in l for l in log()) and any("yo-enter" in l for l in log()))
+        self.prompt("/yo-exit"); o = self.prompt("/yo again")
+        self.assertIn("Yo was OFF and is now ON.", o["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn("SPEC.md changed", o["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue(any("yo-exit" in l for l in log()))
 
     def test_old_state_without_off_still_loads(self):
         s = self.state(); s.pop("off", None); (self.d / "yo-work/state.json").write_text(json.dumps(s))
@@ -577,7 +583,7 @@ class Flow(unittest.TestCase):
         v = [l.split("\t") for l in (self.d / "yo-work/log.tsv").read_text().splitlines() if "\tviolation\t" in l]
         self.assertEqual([x[-1] for x in v], ["SPEC.md", "src/a.py"])
         self.assertIn("\u26a0 2 file(s) outside the allowlist", self.run_cl("status"))
-        self.assertIn("\u26a0 2 files", self.prompt("/yo-enter")["reason"])
+        self.assertIn("2 file(s) outside the allowlist", self.prompt("/yo-status")["reason"])
         # a clean turn clears the warning; earlier dirt is not flagged again
         self.prompt("/yo anything"); self.hook("stop")
         self.assertIsNone(self.state()["audit"]); self.assertNotIn("\u26a0", self.run_cl("status"))
@@ -696,7 +702,7 @@ class Flow(unittest.TestCase):
         self.hook("stop")
         for old, new in (("talk-to-me", "yo"), ("yo-talk-to-me", "yo"), ("tell-me", "yo"), ("yo-tell-me", "yo"), ("approved", "yo-approved"),
                          ("build", "yo-build"), ("try", "yo-try"), ("ship-it", "yo-ship"), ("park", "yo-park-it"),
-                         ("clauder-exit", "yo-exit"), ("clauder-enter", "yo-enter")):
+                         ("clauder-exit", "yo-exit"), ("clauder-enter", "yo"), ("yo-enter", "yo")):
             o = self.prompt(f"/{old} x"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn(f"Type /{new}", o["reason"])
         self.assertEqual(len([p for p in (self.d / "yo-work/talk-to-me").iterdir() if p.name != ".gitkeep"]), 1)  # nothing was opened by an old name
 
@@ -795,6 +801,18 @@ class Flow(unittest.TestCase):
         ctx = o["hookSpecificOutput"]["additionalContext"]
         self.assertIn("roll back", ctx); self.assertIn("ship.sh rollback", ctx); self.assertIn("confirmation", ctx)
         self.assertIn("roll it back please", (self.d / "yo-work/changes/C-002.md").read_text())
+
+    def test_claude_knows_yo_while_it_is_off(self):
+        self.assertIn("answer questions about Yo plainly", (self.d / "CLAUDE.md").read_text())
+        self.assertIn("/yo", (self.d / "CLAUDE.md").read_text()); self.assertIn("no banner mark", (self.d / "CLAUDE.md").read_text())
+        rules = (self.d / "yo-work/rules.md").read_text()
+        self.assertIn("answer questions about Yo plainly", rules); self.assertNotIn("yo-enter", rules)
+        self.assertFalse((self.d / ".claude/commands/yo-enter.md").exists())
+        old = self.d / ".claude/commands/yo-enter.md"                       # an install from before: update removes it
+        old.write_text("---\ndescription: Turn Yo back on after /yo-exit (handled by a hook, no model call)\n---\n")
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse"], check=True, capture_output=True)
+        self.assertFalse(old.exists())
+        self.prompt("/yo-exit"); self.assertIsNone(self.prompt("what is yo?"))     # the hook adds nothing while off
 
     def test_exit_clears_a_command_left_running(self):
         self.prompt("/yo-build fix: a defect")              # running, never finished (as after a crash)

@@ -326,3 +326,6 @@
 2026-12-10T09:41:11	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-3	accepted	/yo-propose
 2026-12-10T09:43:54	948df310-201e-4799-80ee-8cf97c8af84f	yo	thread-3	accepted	/yo one more thing. i need to be able to see the full text of the new SPEC.md yo
 2026-12-10T09:45:20	948df310-201e-4799-80ee-8cf97c8af84f	yo-propose	thread-3	accepted	/yo-propose
+2026-12-10T09:45:45	948df310-201e-4799-80ee-8cf97c8af84f	yo-approved	C-038	approved	/yo-approved
+2026-12-10T09:46:01	948df310-201e-4799-80ee-8cf97c8af84f	yo-build	C-038	accepted	/yo-build
+2026-12-10T09:51:06	948df310-201e-4799-80ee-8cf97c8af84f	yo-ship	C-038	accepted	/yo-ship

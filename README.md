@@ -36,3 +36,5 @@ No two Markdown files share a name, so each wikilink is one node: `<experiment>-
 `python3 -I -m unittest discover -s tests`
 
 `yo uninstall` removes everything Yo added: the yo-work/ folder and a few marked files Claude Code needs outside it (`.claude/` yo- files and hooks, one block in `CLAUDE.md`, one `.gitignore` line). `SPEC.md` and your product stay. `yo init --no-analyse` skips the reading; `yo init --update` migrates an old `work/` folder.
+
+`yo spec` (second terminal) shows the whole SPEC.md as it would be if the live proposal were approved, additions green and removals red, redrawn when anything changes; `yo spec --diff` shows only the changes. The hook also writes the same text to `yo-work/PROPOSED.txt` for an editor pane. While Yo is on every reply carries the banner (the Stop hook checks the last message), and the hook records each command it answers in the thread.

@@ -1,6 +1,6 @@
 ---
-description: Show the open thread, proposal, queue, candidate and live version (handled by a hook, no model call)
+description: Show the open thread, proposal, what is approved, what is ready to ship, and the live version (answered by the hook)
 ---
-/yo-status
+/yo-statusThe hook reads the state.
 
-A hook prints the state without a model call. If you see this text, the hook is not installed: run `.yo/scripts/yo status` and tell the human.
+The hook reads the state. The hook has already done this and gives you a `[yo] relay` line: reply with exactly its text, inside the banner, and nothing else. Use no tools. If your context has no `[yo]` line, the hook did not run: say so in one plain sentence and do nothing else.

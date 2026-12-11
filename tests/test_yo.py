@@ -607,7 +607,7 @@ class Flow(unittest.TestCase):
         (other / "2026-01-01-older-SPEC.md").write_text("old copy\n")
         out = self.run_cl("migrate")
         self.assertIn(f"{T}-SPEC.txt", out); self.assertIn("2026-01-01-older-SPEC.txt", out)
-        self.assertEqual([p.name for p in (self.d / ".yo").rglob("*-SPEC.md")], [])    # none left to be a node in the graph
+        self.assertEqual([p.name for p in (self.d / ".yo/threads").rglob("*-SPEC.md")], [])    # none left to be a node in the graph
         self.assertEqual((code / f"{T}-SPEC.txt").read_text(), "old copy\n")
         self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")
 
@@ -988,19 +988,26 @@ class Flow(unittest.TestCase):
         self.hook("stop", session_id="s2")
         self.assertNotIn("Welcome", self.hook("prompt", prompt="/yo more", session_id="s2")["hookSpecificOutput"]["additionalContext"])
 
-    def test_yo_spec_shows_the_proposed_spec_and_proposed_txt(self):
-        self.assertIn("no proposal is live", self.run_cl("spec", "--once"))
+    def test_show_proposal_prints_the_whole_proposed_spec(self):   # C-076: PROPOSED-SPEC.md and yo show-proposal
+        out = self.run_cl("show-proposal")
+        self.assertIn("No proposal is live", out.splitlines()[0]); self.assertIn("How the product should behave.", out)
         self.prompt("/yo a topic"); self.newp("Add a line")
         scratch = self.d / "s.txt"; scratch.write_text((self.d / "SPEC.md").read_text().replace("How the product should behave.", "How it behaves, changed.") + "\n- extra\n")
         self.run_cl("diff", self.state()["proposal"], str(scratch)); self.hook("stop")
-        out = self.run_cl("spec", "--once")
-        self.assertIn("proposal C-001", out); self.assertIn("+ How it behaves, changed.", out); self.assertIn("- How the product should behave.", out)
-        self.assertIn("  ## Build and release", out)                    # unchanged lines are shown too
-        d = self.run_cl("spec", "--once", "--diff"); self.assertIn("+ - extra", d); self.assertLess(len(d), len(out))
-        prop = (self.d / ".yo/PROPOSED.txt").read_text()
-        self.assertIn("How it behaves, changed.", prop); self.assertNotIn("+ ", prop.splitlines()[0])
+        out = self.run_cl("show-proposal")
+        self.assertIn("C-001", out.splitlines()[0]); self.assertIn("How it behaves, changed.", out); self.assertIn("## Build and release", out)
+        self.assertNotIn("How the product should behave.", out); self.assertNotIn("+ ", out)    # the spec itself, not a diff
+        self.assertEqual((self.d / ".yo/PROPOSED-SPEC.md").read_text(), out)
         self.assertIn("How the product should behave.", (self.d / "SPEC.md").read_text())   # SPEC.md itself is untouched
-        self.assertTrue(self.deny(".yo/PROPOSED.txt"))
+        self.assertTrue(self.deny(".yo/PROPOSED-SPEC.md"))
+        r = subprocess.run([sys.executable, str(self.cl), "spec"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("retired", r.stderr + r.stdout)
+        self.prompt("/yo-rejected no")
+        self.assertIn("No proposal is live", (self.d / ".yo/PROPOSED-SPEC.md").read_text().splitlines()[0])
+        st = self.prompt("/yo-status")["reason"]
+        self.assertNotIn("show-proposal", st)
+        self.prompt("/yo again"); self.newp("Another")
+        self.assertIn("yo show-proposal", self.prompt("/yo-status")["reason"])
 
     # ---- C-039: Yo's files stay out of git, the vault is .yo/ with a SPEC.md mirror
 
@@ -1452,7 +1459,7 @@ class Gate(Flow):
         (self.d / "SPEC.md").write_text("# Spec\n")
         o = self.prompt("/yo-build fix: x")
         self.assertTrue(self.blocked(o)); self.assertTrue(o["reason"].startswith("✗"), o["reason"])
-        self.assertIn("Build and release", o["reason"])
+        self.assertIn("Build, test and ship", o["reason"])
         self.assertTrue(self.blocked(self.prompt("/yo-ship")))     # nothing to ship either: no candidate
         self.assertIsNone(self.state()["current"])
 
@@ -1639,10 +1646,12 @@ class Learn(unittest.TestCase):
         self.assertIn("never your source code", out)
         st = self.state(); c = st["proposal"]; self.assertTrue(c)
         body = (self.d / f".yo/changes/{c}.md").read_text()
-        self.assertIn("## Build and release", body); self.assertIn("`npm run build` (source: package.json)", body)
+        self.assertIn("## Build, test and ship", body); self.assertIn("+- Build: `npm run build`", body)
+        self.assertNotIn("(source:", body)                                      # evidence lives in init-report.md, not SPEC.md
+        rep = (self.d / ".yo/init-report.md").read_text(); self.assertIn("`npm run build`, from package.json", rep)
         self.assertIn("README.md", (self.d / ".yo/threads" / st["thread"] / f"{st['thread']}.md").read_text())
         self.assertNotIn("SECRET_CODE", body)                                    # code is not read
-        self.assertNotIn("Build and release", (self.d / "SPEC.md").read_text())  # SPEC changes only on /yo-approved
+        self.assertNotIn("Build, test and ship", (self.d / "SPEC.md").read_text())  # SPEC changes only on /yo-approved
 
     def test_claude_draft_is_used_when_available(self):
         self.init(claude=True)
@@ -1653,12 +1662,15 @@ class Learn(unittest.TestCase):
         (self.d / "SPEC.md").write_text("# Mine\n\nKeep this.\n\n## Approvals\n\n- [[P-001]] x\n")
         self.init()
         body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
-        self.assertIn("+## Build and release", body); self.assertNotIn("-Keep this", body)
+        self.assertIn("+## Build, test and ship", body); self.assertNotIn("-Keep this", body)
+        self.assertIn("+### Test", body); self.assertIn("+- Test: `npm test`", body); self.assertNotIn("(source:", body)
 
     def test_approving_unlocks_build_and_update_notices_changes(self):
+        (self.d / "Makefile").write_text("release:\n\techo r\n")      # Ship is settled, so the setup proposal can be approved
         self.init()
         self.assertIn("approved", self.hook("prompt", prompt="/yo-approved")["reason"].lower())
-        self.assertIn("## Build and release", (self.d / "SPEC.md").read_text())
+        self.assertIn("## Build, test and ship", (self.d / "SPEC.md").read_text())
+        self.assertEqual(self.state()["to_build"], [])                 # nothing to build: done on approval
         (self.d / "package.json").write_text('{"scripts": {"build": "vite build"}}')
         o = self.hook("prompt", prompt="/yo-build fix: x")
         self.assertEqual(o["decision"], "block"); self.assertIn("has changed", o["reason"])
@@ -1697,6 +1709,148 @@ class Learn(unittest.TestCase):
 
 
 
+FAKE_CLAUDE_NEW = """#!/usr/bin/env bash
+cat <<'END'
+## Build, test and ship
+
+### Build
+
+- Build: `make`
+
+### Test
+
+The unit tests pass.
+
+- Test: `make test`
+
+### Ship
+
+Unknown.
+
+<!-- yo-report -->
+- Build: `make`: the Makefile has a default target.
+- Ship: nothing in the documents.
+<!-- yo-purposes -->
+README.md: the shop's guide
+END
+"""
+
+
+class SetupC076(unittest.TestCase):
+    """C-076: Build, test and ship as three parts, settled in a setup conversation; nothing-to-build changes; the test baseline."""
+    setUp, init, state, yo, hook = Learn.setUp, Learn.init, Learn.state, Learn.yo, Learn.hook
+    def hookp(self, text): return self.hook("prompt", prompt=text)
+
+    def test_init_shows_numbered_progress(self):
+        out = self.init().stdout
+        for n, w in ((1, "installing commands and hooks"), (2, "reading"), (3, "writing the setup proposal"), (4, "seeding"), (5, "done")):
+            self.assertIn(f"[{n}/5] {w}", out)
+        self.assertLess(out.index("[1/5]"), out.index("[5/5]"))
+
+    def test_claude_draft_in_the_new_form_and_its_report(self):
+        (self.bin / "claude").write_text(FAKE_CLAUDE_NEW); (self.bin / "claude").chmod(0o755)
+        env = {**os.environ, "PATH": f"{self.bin}:/usr/bin:/bin"}
+        (self.d / "SPEC.md").write_text("# Mine\n\nKeep this.\n")
+        out = subprocess.run([sys.executable, str(BIN), "init", str(self.d)], capture_output=True, text=True, env=env, check=True).stdout
+        self.assertIn("took 0:0", out)                                     # not a terminal: the time once, at the end
+        spec = self.yo("show-proposal").stdout
+        self.assertIn("### Build\n\n- Build: `make`", spec); self.assertIn("- Test: `make test`", spec)
+        self.assertNotIn("yo-report", spec); self.assertNotIn("default target", spec)
+        self.assertIn("the Makefile has a default target", (self.d / ".yo/init-report.md").read_text())
+        self.assertIn("Ship still says Unknown", out)
+
+    def test_claude_that_hangs_is_stopped(self):
+        (self.bin / "claude").write_text("#!/bin/sh\nsleep 30\n"); (self.bin / "claude").chmod(0o755)
+        env = {**os.environ, "PATH": f"{self.bin}:/usr/bin:/bin", "YO_CLAUDE_LIMIT": "1"}
+        out = subprocess.run([sys.executable, str(BIN), "init", str(self.d)], capture_output=True, text=True, env=env, check=True).stdout
+        self.assertIn("still running after 1 seconds: stopped it", out)
+        self.assertIn("- Test: `npm test`", self.yo("show-proposal").stdout)   # the proposal from the files alone
+
+    def test_claude_md_is_read_without_yos_block(self):
+        (self.d / "CLAUDE.md").write_text("# Rules\nWork happens on develop.\n")
+        self.init()
+        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
+        self.assertRegex(body, r"yo-sources: CLAUDE\.md=\w+")
+        self.assertIn("- CLAUDE.md", (self.d / ".yo/init-report.md").read_text())
+        self.hookp("/yo-rejected"); self.init("--update")                 # Yo's own block changed nothing it learned from
+        self.assertNotIn("has changed", self.hookp("/yo-status")["reason"])
+
+    def test_unknown_parts_are_settled_before_approval(self):
+        self.init(); st = self.state(); c = st["proposal"]
+        self.assertIn("Ship", self.hookp("/yo-status")["reason"].split("Still Unknown:")[1])
+        o = self.hookp("/yo-approved")
+        self.assertEqual(o["decision"], "block"); self.assertIn("Ship part still says `Unknown.`", o["reason"])
+        ctx = self.hookp("/yo what about shipping")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("one phase at a time", ctx); self.assertIn("Unknown.` for Ship", ctx)
+        self.hook("stop")
+        self.assertIn("additionalContext", json.dumps(self.hookp("/yo-propose")))
+        before = self.yo("show-proposal").stdout.split("\n\n", 1)[1]           # Claude revises the setup proposal's spec
+        out = self.yo("new", "C", "--from", st["thread"], "--title", "setup with answers").stdout
+        self.assertIn("build: none", out)
+        c2 = self.state()["proposal"]; self.assertNotEqual(c, c2)
+        draft = self.d / "draft.txt"
+        draft.write_text(before.replace("Unknown.\n\n## Approvals", "- Outward steps: none.\n\n## Approvals"))
+        self.assertEqual(self.yo("diff", c2, str(draft)).returncode, 0); self.hook("stop")
+        o = self.hookp("/yo-approved")
+        self.assertIn("Nothing to build: it is done", o["reason"]); self.assertIn("test baseline is running", o["reason"])
+        self.assertEqual(read_status(self.d / f".yo/changes/{c2}.md"), "done"); self.assertEqual(self.state()["to_build"], [])
+        import time
+        for _ in range(100):
+            if "running" not in (self.d / ".yo/baseline.txt").read_text():
+                break
+            time.sleep(0.1)
+        self.assertIn("result: failed", (self.d / ".yo/baseline.txt").read_text())   # no jest here: a known failure from the start
+        self.assertIn("baseline:", self.hookp("/yo-status")["reason"])
+
+    def test_old_heading_keeps_working_until_update_proposes_the_new_form(self):
+        (self.d / "SPEC.md").write_text("# Mine\n\n## Build and release\n\n- Test: `true`\n\n## Approvals\n\n")
+        self.init("--no-analyse")
+        self.assertIsNone(self.state()["proposal"])
+        self.init("--update")
+        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
+        self.assertIn("-## Build and release", body); self.assertIn("+## Build, test and ship", body)
+        self.assertIn("Yo updates Build, test and ship", body)
+
+
+class BaselineAndReadonlyC076(unittest.TestCase):
+    setUp, hook, prompt, run_cl, state, bash_denied, unbanner = (Flow.setUp, Flow.hook, Flow.prompt, Flow.run_cl, Flow.state,
+                                                                 Flow.bash_denied, staticmethod(Flow.unbanner))
+    def test_no_build_change_is_done_on_approval(self):
+        self.prompt("/yo wording"); self.hook("stop"); self.prompt("/yo-propose")
+        self.run_cl("new", "C", "--from", self.state()["thread"], "--title", "wording", "--no-build")
+        c = self.state()["proposal"]
+        f = self.d / "x.txt"; f.write_text((self.d / "SPEC.md").read_text().replace("should behave", "behaves")); self.run_cl("diff", c, str(f))
+        self.hook("stop")
+        o = self.prompt("/yo-approved")
+        self.assertIn("Nothing to build", o["reason"]); self.assertNotIn("/yo-build", o["reason"])
+        self.assertEqual(read_status(self.d / f".yo/changes/{c}.md"), "done"); self.assertEqual(self.state()["to_build"], [])
+
+    def test_propose_reply_names_show_proposal(self):
+        self.prompt("/yo x"); self.hook("stop")
+        ctx = self.prompt("/yo-propose")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("yo show-proposal", ctx); self.assertIn("--no-build", ctx)
+
+    def test_git_remote_and_tag_listing_are_read_only(self):
+        self.prompt("/yo look")
+        for c in ("git remote", "git remote -v", "git tag", "git tag -l 'v*'", "git tag --list C-0*", ".yo/scripts/yo show-proposal"):
+            self.assertFalse(self.bash_denied(c), c)
+        for c in ("git remote add o x", "git remote remove o", "git tag v1", "git tag -d v1", "git tag -l -d v1"):
+            self.assertTrue(self.bash_denied(c), c)
+
+    def test_baseline_names_known_failures_in_status_and_builds(self):
+        (self.d / ".yo/baseline.log").write_text("FAIL: test_a (t.T)\nERROR: test_b (t.T)\nFAILED tests/x.py::test_c\n--- FAIL: TestD\n")
+        self.run_cl("baseline-record", "1", "2026-12-11 10:00")
+        b = (self.d / ".yo/baseline.txt").read_text()
+        for n in ("test_a (t.T)", "test_b (t.T)", "tests/x.py::test_c", "TestD"):
+            self.assertIn(n, b)
+        self.assertIn("4 failures, known from the start", self.prompt("/yo-status")["reason"])
+        self.assertIn("known from the test baseline", self.run_cl("baseline-known"))
+        o = self.prompt("/yo-build fix: x"); c = self.state()["current"]["id"]
+        self.assertIn("name these as known", o["hookSpecificOutput"]["additionalContext"])
+        self.run_cl("build-done", c, "fail")
+        self.assertIn("Known from the baseline (failing before this build): test_a (t.T)", (self.d / f".yo/changes/{c}.md").read_text())
+
+
 class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md
     def cmds(self):
         import importlib.machinery, importlib.util
@@ -1730,6 +1884,18 @@ class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md
         self.assertIsNone(m.readonly_bash("git -C x log | head -2 && sed -n 1p f 2>&1"))
         for c in ("git branch -D x", "find . -exec rm {} ;", "FOO=1 ls", "python3 x.py", "tee f", "cat a >> b"):
             self.assertIsNotNone(m.readonly_bash(c), c)
+
+    def test_documents_name_the_new_section_and_show_proposal(self):   # C-076
+        texts = [REPO / "README.md"] + sorted((REPO / "template").rglob("*.md")) + [REPO / "template/scripts/ship.sh"]
+        for f in texts:
+            t = f.read_text()
+            self.assertNotIn("PROPOSED.txt", t, f.name); self.assertNotRegex(t, r"`yo spec`|yo spec --", f.name)
+            for line in t.splitlines():   # the old section name only where it is called the older form
+                if "Build and release" in line:
+                    self.assertRegex(line, r"older|old form|old `", f"{f.name}: {line[:80]}")
+        self.assertIn("show-proposal", (REPO / "README.md").read_text())
+        self.assertIn("show-proposal", (REPO / "template/commands/yo-propose.md").read_text())
+        self.assertIn("show-proposal", (REPO / "template/rules.template.md").read_text())
 
 
 if __name__ == "__main__":

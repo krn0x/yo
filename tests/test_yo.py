@@ -1322,6 +1322,13 @@ class Learn(unittest.TestCase):
         self.assertNotIn("[[mem-paper]]", (k / "mem-go-live.md").read_text())
         self.assertEqual(self.yo("check").stdout.strip().splitlines()[-1], "ok")
 
+    def test_init_asks_for_a_new_session_only_when_needed(self):
+        self.assertIn("Start a new Claude Code session", self.init("--no-analyse").stdout)          # fresh install
+        self.assertIn("No restart needed", self.init("--update", "--no-analyse").stdout)          # nothing session-level changed
+        (self.d / ".claude/commands/yo.md").write_text("edited")                                  # init rewrites it: changed
+        self.assertIn("Start a new Claude Code session", self.init("--update", "--no-analyse").stdout)
+        self.assertIn("No restart needed", self.init("--update", "--no-analyse").stdout)
+
     def test_python_with_uv_lock_uses_uv_run(self):
         (self.d / "package.json").unlink(); (self.d / "pyproject.toml").write_text("[project]\ndeps=['pytest']\n"); (self.d / "uv.lock").write_text("")
         self.init()

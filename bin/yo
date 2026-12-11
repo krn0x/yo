@@ -2293,6 +2293,26 @@ def protect_git(proj):
     return notes
 
 
+def session_fingerprint(proj):
+    """What Claude Code reads only at session start (SPEC section 10): Yo's hook entries and status line, the yo command
+    and agent files, and the Yo block in CLAUDE.md. A change in any of them needs a new session."""
+    proj, parts = Path(proj), []
+    try:
+        sj = json.loads((proj / ".claude" / "settings.local.json").read_text())
+    except (OSError, ValueError):
+        sj = {}
+    hooks = {ev: [h for h in hs if "yo" in json.dumps(h)] for ev, hs in (sj.get("hooks") or {}).items()}
+    parts.append(json.dumps([hooks, sj.get("statusLine")], sort_keys=True))
+    for pat in ("commands/yo*.md", "agents/yo-*.md"):
+        for f in sorted((proj / ".claude").glob(pat)):
+            parts.append(f.name + f.read_text())
+    cm = proj / "CLAUDE.md"
+    t = cm.read_text() if cm.exists() else ""
+    m = re.search(re.escape(BEGIN) + r".*?" + re.escape(END), t, re.S)
+    parts.append(m.group(0) if m else "")
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
 def cmd_init(args):
     update = "--update" in args
     analyse = "--no-analyse" not in args
@@ -2306,6 +2326,8 @@ def cmd_init(args):
     # An update commits what it changed, but only from a clean tree, so the human's own work is never swept in.
     in_git = (proj / ".git").exists() or git(proj, "rev-parse", "--git-dir").returncode == 0
     was_clean = in_git and git(proj, "status", "--porcelain").stdout.strip() == ""
+    fresh_install = not any((proj / d / "state.json").exists() for d in (WORK, "yo-work", "work"))
+    fp_before = session_fingerprint(proj)
     removed = migrate_work_folder(proj)
     (proj / WORK / "scripts").mkdir(parents=True, exist_ok=True)
     shutil.copy2(__file__, proj / WORK / "scripts" / "yo")
@@ -2436,7 +2458,10 @@ def cmd_init(args):
             print("  nothing changed, nothing to commit")
     if note:
         print("  note: " + note)
-    print("  Start a new Claude Code session in that folder. Every message must now start with a command.")
+    if fresh_install or session_fingerprint(proj) != fp_before:
+        print("  Start a new Claude Code session in that folder (/exit, then claude). Every message must now start with a command.")
+    else:
+        print("  No restart needed: the commands, hooks and CLAUDE.md block are unchanged, and the hooks run the updated script on their next use.")
 
 
 def cmd_uninstall(args):

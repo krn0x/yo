@@ -11,3 +11,4 @@ argument-hint: [fix: defect or parked item title]
 4. Build and test unattended. The next version is `SPEC.md` now versus `SPEC.md` at the last release tag.
 5. Write the Build section of `.yo/changes/<C>.md`: what was built, tests, result, links to the real names (for example `[[C-012]]`, never a placeholder). Never edit `SPEC.md`.
 6. Finish: `.yo/scripts/yo build-done <C> pass` (tests green) or `fail`. Never ship.
+7. After a pass, say in plain words what the script printed: the build is committed on its own branch, the human's work is not changed yet, and they can read what was built with the `git diff` it names.

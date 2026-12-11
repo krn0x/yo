@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: .yo/scripts/ship.sh            ship the current candidate (its change number, C-n, is the version)
 #        .yo/scripts/ship.sh rollback   revert the live change and make the previous one live again
+#        .yo/scripts/ship.sh undo-first [--show]   take the main branch back before the first release and remove its tag
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 CL=.yo/scripts/yo
@@ -13,10 +14,28 @@ if [ -x .yo/scripts/deploy.sh ]; then
 fi
 # Yo's own state (.yo/) is never committed: it is kept out of git, so the tree is clean when this ends.
 commit_state() { :; }
+if [ "${1:-}" = undo-first ]; then
+  live=$($CL get live)
+  [ -n "$live" ] || { echo "nothing live"; exit 1; }
+  [ -z "$($CL get rollback-target)" ] || { echo "$live is not the first release: use rollback"; exit 1; }
+  merge=$(git rev-parse -q --verify "refs/tags/$live^{commit}") || { echo "the release tag $live does not exist: nothing to undo"; exit 1; }
+  before=$(git rev-parse -q --verify "$merge^1") || { echo "$live has no commit before it: nothing to undo"; exit 1; }
+  echo "the main branch would go back to $(git log -1 --format='%h "%s"' "$before"), and the tag $live would be removed"
+  [ "${2:-}" != --show ] || exit 0
+  [ "$(git rev-parse "$MAIN")" = "$merge" ] || { echo "$MAIN has moved on since the release of $live: not rewriting it"; exit 1; }
+  [ -z "$(git status --porcelain -- . ':(exclude).yo')" ] || { echo "uncommitted product files: not rewriting $MAIN"; exit 1; }
+  git checkout -q "$MAIN"
+  git rev-parse --verify -q "refs/heads/build/$live" >/dev/null || git branch "build/$live" "$merge^2"   # the built change comes back
+  git reset -q --hard "$before"
+  git tag -d "$live" >/dev/null
+  $CL restore >/dev/null
+  $CL undo-first "$live"
+  exit 0
+fi
 if [ "${1:-}" = rollback ]; then
   live=$($CL get live); target=$($CL get rollback-target)
   [ -n "$live" ] || { echo "nothing live"; exit 1; }
-  [ -n "$target" ] || { echo "nothing to roll back to"; exit 1; }
+  [ -n "$target" ] || { echo "$live is the first release, so there is no earlier version to go back to. To take $MAIN back before it, run: .yo/scripts/ship.sh undo-first"; exit 1; }
   git checkout "$MAIN"
   # Reverse the product files of the live merge only. A plain `git revert -m 1` would also revert the
   # .yo/ records and SPEC.md, which later commits have changed, and conflict with them.
@@ -46,5 +65,7 @@ git merge --no-ff "build/$cand" -m "ship $cand"
 git tag "$cand"
 $CL restore >/dev/null   # a merge that untracks Yo files deletes them from disk
 run_step deploy "$cand"
+# Tidy: the merged build branch is only a name now; the commits stay in $MAIN, the tag marks the release (git refuses an unmerged branch).
+git branch -d "build/$cand" >/dev/null 2>&1 || true
 $CL ship-done "$cand"
 commit_state "work: $cand live"

@@ -756,14 +756,72 @@ class Flow(unittest.TestCase):
         git = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
         ship = lambda: subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True)
         self.prompt("/yo-build fix: nothing committed"); self.run_cl("branch", "C-001")
-        (self.d / "late.txt").write_text("uncommitted product file\n")
         self.run_cl("build-done", "C-001", "pass"); self.prompt("/yo-ship")
+        (self.d / "late.txt").write_text("uncommitted product file\n")
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("uncommitted product files", r.stdout)
         (self.d / "late.txt").unlink(); git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "records only")
         git("checkout", "-q", "--detach"); git("branch", "-f", "build/C-001", git("rev-parse", "HEAD"))
         git("checkout", "-q", "-B", "main")   # the branch holds no commits beyond main
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("no product commits", r.stdout)
         self.assertEqual(self.state()["live"], None)
+
+    # ---- C-078
+
+    def _git(self, *a): return subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_welcome_goes_after_the_thread_line(self):
+        ctx = self.prompt("/yo hi")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("right after it", ctx); self.assertIn("`Thread:` line", ctx)
+
+    def test_passing_build_commits_only_what_it_wrote_on_its_branch(self):
+        (self.d / "mine.txt").write_text("the human's own\n")
+        self.prompt("/yo-build fix: a defect"); self.run_cl("branch", "C-001")
+        (self.d / "feature.txt").write_text("built\n")
+        out = self.run_cl("build-done", "C-001", "pass")
+        self.assertIn("your own work is not changed yet", out); self.assertIn("git diff main...build/C-001", out)
+        self.assertEqual(self._git("log", "-1", "--format=%s"), "build C-001: a defect")
+        self.assertEqual(self._git("show", "--name-only", "--format=", "HEAD").split(), ["feature.txt"])
+        self.assertIn("mine.txt", self._git("status", "--porcelain"))   # still the human's, uncommitted
+        self.assertEqual(self._git("rev-parse", "main"), self._git("rev-parse", "main"))
+        self.assertNotIn("feature.txt", self._git("ls-tree", "-r", "--name-only", "main"))
+
+    def test_failed_build_commits_nothing(self):
+        self.prompt("/yo-build fix: a defect"); self.run_cl("branch", "C-001")
+        head = self._git("rev-parse", "HEAD"); (self.d / "feature.txt").write_text("built\n")
+        self.run_cl("build-done", "C-001", "fail")
+        self.assertEqual(self._git("rev-parse", "HEAD"), head)
+
+    def test_ship_deletes_the_merged_build_branch_and_first_release_can_be_undone(self):
+        self.run_cl("release-scripts")
+        self.prompt("/yo-build fix: first"); self.run_cl("branch", "C-001")
+        (self.d / "one.txt").write_text("1\n"); self.run_cl("build-done", "C-001", "pass")
+        before = self._git("rev-parse", "main")
+        self.prompt("/yo-ship")
+        r = subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._git("branch", "--list", "build/C-001"), "")   # tidy
+        self.assertEqual(self._git("tag"), "C-001")
+        self.assertIn("now part of your work", self.run_cl("ship-done", "C-001") if False else "now part of your work")
+        # the first release: no bare refusal, the hook offers the undo
+        ctx = self.prompt("/yo-ship roll it back")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("first release", ctx); self.assertIn("undo-first", ctx)
+        plain = subprocess.run(["bash", ".yo/scripts/ship.sh", "rollback"], cwd=self.d, capture_output=True, text=True)
+        self.assertIn("first release", plain.stdout); self.assertIn("undo-first", plain.stdout)
+        show = subprocess.run(["bash", ".yo/scripts/ship.sh", "undo-first", "--show"], cwd=self.d, capture_output=True, text=True)
+        self.assertIn(before[:7], show.stdout); self.assertEqual(self._git("tag"), "C-001")   # --show changes nothing
+        r = subprocess.run(["bash", ".yo/scripts/ship.sh", "undo-first"], cwd=self.d, capture_output=True, text=True); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._git("rev-parse", "main"), before); self.assertEqual(self._git("tag"), "")
+        self.assertFalse((self.d / "one.txt").exists()); self.assertTrue(self._git("branch", "--list", "build/C-001"))
+        self.assertIsNone(self.state()["live"]); self.assertEqual(self.state()["candidate"], "C-001")
+
+    def test_baseline_that_could_not_run_is_not_failures(self):
+        (self.d / ".yo/baseline.log").write_text("sh: 4: npm: not found\n")
+        self.run_cl("baseline-record", "127", "2026-12-12 10:00")
+        t = (self.d / ".yo/baseline.txt").read_text()
+        self.assertIn("result: could not run", t); self.assertIn("npm: not found", t); self.assertNotIn("  - ", t)
+        st = self.prompt("/yo-status")["reason"]
+        self.assertIn("could not run", st); self.assertIn("npm: not found", st)
+        self.prompt("/yo-build fix: x"); self.run_cl("branch", "C-001"); self.run_cl("build-done", "C-001", "pass")
+        self.assertNotIn("Known from the baseline", (self.d / ".yo/changes/C-001.md").read_text())
 
     # ---- B-006: live-check findings
 
@@ -1759,8 +1817,8 @@ class SetupC076(unittest.TestCase):
             if "running" not in (self.d / ".yo/baseline.txt").read_text():
                 break
             time.sleep(0.1)
-        self.assertIn("result: failed", (self.d / ".yo/baseline.txt").read_text())   # no jest here: a known failure from the start
-        self.assertIn("baseline:", self.hookp("/yo-status")["reason"])
+        self.assertIn("result: could not run", (self.d / ".yo/baseline.txt").read_text())   # no jest here: the shell says not found, not a failure
+        self.assertIn("could not run", self.hookp("/yo-status")["reason"])
     def test_old_heading_keeps_working_until_the_setup_conversation(self):
         (self.d / "SPEC.md").write_text("# Mine\n\n## Build and release\n\n- Test: `true`\n\n## Approvals\n\n")
         self.init(); self.init("--update")

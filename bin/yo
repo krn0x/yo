@@ -739,8 +739,34 @@ def build_done(root, st, bid, result):
     if b["state"] == "failed" and "Known from the baseline" not in body:   # a known failure is on record, never a surprise
         body = body.rstrip("\n") + "\n\nKnown from the baseline (failing before this build): " + (", ".join(b["failing"]) or "see .yo/baseline.log") + "\n"
     write_fm(item_path(root, bid), meta, body)
+    info = commit_build(root, st, bid, meta) if result == "pass" else ""
     st["current"] = None
     save(root, st)
+    return info
+
+
+def commit_build(root, st, bid, meta):
+    """A passing build is committed on build/C-n: exactly the files the build wrote (the before-and-after record of the
+    command), never the human's own uncommitted changes, never .yo/ or SPEC.md (SPEC section 6)."""
+    root = Path(root)
+    if not (root / ".git").exists():
+        return ""
+    br, mb = f"build/{bid}", main_branch(root)
+    if current_branch(root) != br and git(root, "checkout", "-q", br).returncode:
+        return f"Not committed: could not switch to {br}."
+    base, now = st.get("baseline"), snapshot(root)
+    if not base or not now:
+        return ""
+    files = sorted(p for p, h in now["dirty"].items()
+                   if base["dirty"].get(p) != h and p != "SPEC.md" and not p.startswith(WORK + "/") and not p.startswith(".yo/"))
+    msg = f"build {bid}: {meta.get('title', bid)}"
+    if files:
+        git(root, "add", "-A", "--", *files)
+        c = git(root, "commit", "-q", "-m", msg, "--", *files)
+        if c.returncode:
+            return f"Not committed: {c.stderr.strip() or c.stdout.strip()}"
+    return (f"Built and tested; your own work is not changed yet. Read what was built with `git diff {mb}...{br}` if you want."
+            + ("" if files else " (The build wrote no files, or had already committed them.)"))
 
 
 def ship_done(root, st, vid, rollback_of=None):
@@ -751,6 +777,16 @@ def ship_done(root, st, vid, rollback_of=None):
     st["live"] = vid
     if not rollback_of:
         st["candidate"] = None
+    st["current"] = None
+    save(root, st)
+
+
+def undo_first(root, st, vid):
+    """The first release was taken back (ship.sh undo-first): nothing is live, and the change is ready to ship again."""
+    set_meta(root, vid, status="built")
+    if st["live"] == vid:
+        st["live"] = None
+    st["candidate"] = vid
     st["current"] = None
     save(root, st)
 
@@ -1015,9 +1051,11 @@ def baseline(root):
     if not f.exists():
         return {"state": "none", "failing": [], "when": ""}
     t = f.read_text()
-    m = re.search(r"(?m)^result: (\w+)", t)
+    m = re.search(r"(?m)^result: ([\w ]+?)\s*$", t)
     w = re.search(r"(?m)^(?:started|ran): (.+)$", t)
+    why = re.search(r"(?m)^why: (.+)$", t)
     return {"state": m.group(1) if m else "none", "when": w.group(1).strip() if w else "",
+            "why": why.group(1).strip() if why else "",
             "failing": [l[4:].strip() for l in t.splitlines() if l.startswith("  - ")]}
 
 
@@ -1029,6 +1067,9 @@ def baseline_line(root):
         n = len(b["failing"])
         return (f"the test baseline has {n or 'some'} failure{'s' if n != 1 else ''}, known from the start: "
                 + (", ".join(b["failing"][:5]) + (" ..." if n > 5 else "") if n else "see .yo/baseline.log"))
+    if b["state"] == "could not run":
+        return ("the test command could not run" + (f": {b['why']}" if b["why"] else "")
+                + ". Fix the Test line (or the tool it needs), then it can be run again; no failures are recorded from this")
     return ""
 
 
@@ -1066,9 +1107,15 @@ def record_baseline(root, rc, started):
             if m not in failing:
                 failing.append(m)
     res = "passed" if str(rc) == "0" else "failed"
+    why = ""
+    if str(rc) in ("126", "127"):   # the shell could not start the command or a tool in it: not a failing test (SPEC section 10)
+        res, failing = "could not run", []
+        msgs = [l.strip() for l in out.splitlines() if re.search(r"not found|not executable|Permission denied|No such file", l)]
+        why = (msgs[-1] if msgs else f"the shell exited {rc}")[:200]
     (root / WORK / "baseline.txt").write_text(
         f"# The test baseline: test.sh run once on the main branch when the setup was approved. Output: .yo/baseline.log\n"
         f"result: {res}\nran: {started}, ended {time.strftime('%Y-%m-%d %H:%M')}\nexit: {rc}\n"
+        + (f"why: {why}\n" if why else "")
         + ("failing (known from the start):\n" + "".join(f"  - {x}\n" for x in failing) if res == "failed" else ""))
     return res, failing
 
@@ -1412,8 +1459,9 @@ def on_prompt(root, data):
         r = retired_versions(root)
         cand = st["candidate"] if st["candidate"] and status_of(root, st["candidate"]) == "built" else None
         back = (st["live"], r[-1]) if st["live"] and r else None
-        if not cand and not back:
-            return reject("Nothing to ship: no build has passed its tests, and there is no earlier version to go back to. "
+        first = st["live"] if st["live"] and not r else None   # the first release: nothing earlier to go back to
+        if not cand and not back and not first:
+            return reject("Nothing to ship: no build has passed its tests, and nothing is live. "
                           "Type /yo-build first.")
         v = cand or st["live"]
         options = []
@@ -1421,6 +1469,13 @@ def on_prompt(root, data):
             options.append(f"ship the candidate {cand}: run `.yo/scripts/ship.sh` after stating what ships (the spec delta since the last release tag)")
         if back:
             options.append(f"roll back: live {back[0]} goes back to {back[1]}, by `.yo/scripts/ship.sh rollback`")
+        if first:
+            options.append(f"undo the first release (only if the sentence asks to roll back or undo): {first} is the first release, so there "
+                           f"is no earlier version to go back to. Say that in plain words, then offer the undo. Run "
+                           f"`.yo/scripts/ship.sh undo-first --show` to name the commit the main branch would go back to (the one "
+                           f"before the release merge) with its message. Because this rewrites the main branch and removes the release "
+                           f"tag {first}, ask the human to confirm and stop; only when they say yes (by /yo-ship again) run "
+                           f"`.yo/scripts/ship.sh undo-first`. No other tag is touched")
         extra = ("Read the human's sentence, if any, and do what it says. Options: " + "; or ".join(options) + ". "
                  "A bare /yo-ship is the go-ahead to ship the candidate. A rollback needs the human's confirmation first: "
                  "say what you understood and stop, and they confirm by saying /yo-ship again. If the sentence is unclear, "
@@ -1917,7 +1972,8 @@ def on_pretool(root, data):
 WELCOME = ("Yo is on: you shape SPEC.md with Claude, and Claude builds and ships from it.\n"
            "Talk with /yo. When an idea is ready, /yo-propose drafts it and /yo-approved puts it in SPEC.md.\n"
            "/yo-build makes it, /yo-ship releases it. /yo-status shows where you are; /yo-exit turns Yo off.")
-INTRO = "Welcome the human once: begin your reply, inside the banner, with these three lines word for word:\n" + WELCOME
+INTRO = ("Welcome the human once: put these three lines inside the banner, word for word, as the first thing in your reply, or, "
+         "when your reply has a `Thread:` line, right after it, so the thread line is still the first line after the yo mark:\n" + WELCOME)
 RELAY_OPEN, RELAY_CLOSE = "<<<yo-relay", "yo-relay>>>"
 
 
@@ -3111,7 +3167,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall")
+              "migrate build-done ship-done undo-first finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall")
         return
     c, a = argv[0], argv[1:]
     if c == "init":
@@ -3236,11 +3292,17 @@ def main(argv):
             sys.exit(r.returncode)
         print("no git repository: skipping branch")
     elif c == "build-done":
-        build_done(root, st, a[0], a[1])
+        info = build_done(root, st, a[0], a[1])
+        print(footer(load(root), root))
+        if info:
+            print(info)
+    elif c == "undo-first":   # run by ship.sh after it took the main branch back before the first release
+        undo_first(root, st, a[0])
         print(footer(load(root), root))
     elif c == "ship-done":
         ship_done(root, st, a[0], a[a.index("--rollback-of") + 1] if "--rollback-of" in a else None)
         print(footer(load(root), root))
+        print(f"{a[0]} is now part of your work." if "--rollback-of" not in a else f"Back to {a[0]}: the change is out of your work.")
         c = clear_saving(st.get("transcript"))
         if c:
             print(c)

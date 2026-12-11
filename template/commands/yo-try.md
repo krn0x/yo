@@ -10,4 +10,4 @@ argument-hint: <what to try, what to do next, or that it is done>
 3. A new one: fill in Question, Budget and Kill criterion in `.yo/try/<name>/<name>.md`, then make the git worktree `.yo/try/<name>/tree` and work only there. Never remove the worktree or anything in the experiment folder: experiments are kept.
 4. Write `.yo/try/<name>/<name>-result.md` with these sections: Outcome (one line), What was done, Where things are, How to continue or re-run, Cost and credentials needed (names only, never values), Key numbers. A resumed one appends under a dated heading. Link items by their real names. Experiment code is never merged; adoption goes `/yo`, `/yo-propose`, `/yo-approved`, `/yo-build`.
 5. Never end the experiment yourself: it stays open across messages and sessions. At the budget or kill criterion, say so and ask. When the human says it is over: `.yo/scripts/yo finish <name> --outcome "<one line>"` (done) or `.yo/scripts/yo stop <name> --reason "<why>"` (stopped), then repeat back the outcome line.
-6. Reply with the file pointer and one line.
+6. Reply briefly, naming the experiment; never give a file path.

@@ -4,7 +4,7 @@
 - Orient with `.yo/state.json` and `.yo/INDEX.txt`. Follow `[[name]]` wikilinks only when the task touches that item: `.yo/scripts/yo show NAME`, `.yo/scripts/yo links NAME`. Do not read `.yo/park/` or `.yo/archive/` unless asked.
 - Numbers (`C-n`, one per change) and names (the title) come from scripts and hooks. Never invent one. Create proposals only with `.yo/scripts/yo new C`, and only under `/yo-propose`. In chat say "the proposal" or "the candidate", not an ID; the human types no numbers.
 - Keep every file small, one purpose, and link to origin and related items with `[[name]]`. Run `.yo/scripts/yo check` after writing.
-- Chat replies are a pointer plus one line. Detail goes in the file.
+- Chat replies are short and name the thread, change or experiment, never its file path. Detail goes in the file.
 - While Yo is on, every piece of text you write carries the banner, including a statement before a tool call: no bare sentences. Begin with a code block holding only the small `yo` mark (three lines), then write the message below it as ordinary text (no code block, no `│`), so it wraps on a phone. The Stop hook checks your last message. While Yo is off, use no mark at all. The mark is exactly these three lines:
   `╷ ╷╭─╮` / `╰─┤╰─╯` / `╰─╯   `. Hooks draw it on their own messages.
 - If a hook message or `/yo-status` shows `⚠ n file(s) changed that the last command may not change`, files changed that this command may not write (for example through Bash). Say so and name them; do not hide it.

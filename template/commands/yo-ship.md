@@ -9,3 +9,4 @@ argument-hint: [anything you want to say]
 1. State what ships: the spec delta since the last release, linking the real change (for example `[[C-012]]`, never a placeholder).
 2. Run the script from the `[yo]` context line (`.yo/scripts/ship.sh`, or `.yo/scripts/ship.sh rollback`); steps are in `.yo/RUNBOOK.md`. Yo's own state is kept out of git, so the script commits none. If it fails, stop and report; do not hand-edit state.
 3. Write the Ship section of the change file named in the `[yo]` line (`.yo/changes/<C>.md`): what shipped, spec delta, documents produced, rollback notes.
+4. If the script printed a `/clear now saves …` line, end your reply with that line, word for word.

@@ -24,10 +24,10 @@ from pathlib import Path
 # P, B and V (and numbered T, Q, X, K) are read as history from projects that used them.
 KINDS = {"C": "change", "T": "thread", "X": "experiment", "K": "parked", "N": "seeded", "QNA": "qna",
          "Q": "question", "P": "proposal", "B": "build", "V": "version"}
-DIR_KIND = {"changes": "C", "talk-to-me": "T", "qna": "QNA", "tell-me": "Q", "try": "X", "park": "K", "known": "N",
+DIR_KIND = {"changes": "C", "threads": "T", "qna": "QNA", "tell-me": "Q", "try": "X", "park": "K", "known": "N",
             "proposals": "P", "build": "B", "ship": "V"}
 DIRS = {**{k: d for d, k in DIR_KIND.items()}, "A": "tell-me"}
-NEW_DIRS = ["changes", "talk-to-me", "try", "park"]
+NEW_DIRS = ["changes", "threads", "try", "park"]
 INITIAL = {"C": "proposed", "T": "open", "X": "open", "K": "open"}
 SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked", "N": "Seeded notes (what the project knew before Yo)",
             "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
@@ -76,7 +76,7 @@ ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md",
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
-                 "try": None, "held": None, "try_msg": None}
+                 "try": None, "held": None, "try_msg": None, "transcript": None}
 
 
 HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may run (SPEC section 9)
@@ -150,7 +150,7 @@ def find_root(start):
 def named_path(root, n):
     """The file of a thread, question, experiment or parked item named by date and title."""
     w = Path(root) / WORK
-    cands = [w / "talk-to-me" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md", w / "known" / f"{n}.md"]
+    cands = [w / "threads" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md", w / "known" / f"{n}.md"]
     if n.endswith("-result"):
         cands.append(w / "try" / n[:-len("-result")] / f"{n}.md")
     return next((c for c in cands if c.exists()), w / "_missing" / f"{n}.md")
@@ -186,7 +186,7 @@ def name_taken(root, name):
     root = Path(root)
     if name in RESERVED or re.fullmatch(r"(?i)(qna|[ctpqxbvka])-\d+", name):
         return True
-    if item_path(root, name).exists() or any((root / WORK / d / name).exists() for d in ("talk-to-me", "try")):
+    if item_path(root, name).exists() or any((root / WORK / d / name).exists() for d in ("threads", "try")):
         return True
     return any(f.stem.lower() == name for f in root.glob("*.md"))
 
@@ -729,7 +729,7 @@ def ship_done(root, st, vid, rollback_of=None):
     save(root, st)
 
 
-def rename_thread(root, st, old, new, sub="talk-to-me"):
+def rename_thread(root, st, old, new, sub="threads"):
     """Give a new thread or experiment its meaningful name (SPEC sections 5 and 6): rename its folder and files and
     rewrite every link to it."""
     w = Path(root) / WORK
@@ -820,6 +820,41 @@ def warn_line(st):
     return ""
 
 
+CLEAR_MIN = 10_000
+
+
+def clear_saving(transcript_path):
+    """SPEC section 9: what /clear would save, from the session transcript: the context the latest turn carried
+    against the context of the session's first turn. None when the saving is small or the transcript unreadable."""
+    try:
+        lines = Path(transcript_path).read_text().splitlines() if transcript_path else []
+    except OSError:
+        return None
+    sizes = []
+    for l in lines:
+        try:
+            d = json.loads(l)
+        except ValueError:
+            continue
+        msg = d.get("message") if isinstance(d, dict) else None
+        u = msg.get("usage") if isinstance(msg, dict) else None
+        if d.get("isSidechain") or not isinstance(u, dict):
+            continue
+        n = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        if n:
+            sizes.append(n)
+    if len(sizes) < 2 or sizes[-1] - sizes[0] < CLEAR_MIN:
+        return None
+    k = lambda n: f"{round(n / 1000)}k"
+    return (f"/clear now saves ~{k(sizes[-1] - sizes[0])} tokens a message ({k(sizes[-1])} → {k(sizes[0])}); "
+            "everything is in Yo.")
+
+
+def clear_line(st):
+    c = clear_saving(st.get("transcript"))
+    return f"\n{c}" if c else ""
+
+
 def block(st, msg, ok=False, plain=False):
     """A reply the hook gives without a model call: a done or refused mark, then plain sentences.
     `plain` leaves the banner off: the /yo-exit confirmation, because Yo is off from that moment."""
@@ -866,6 +901,9 @@ def on_prompt(root, data):
     m = re.match(r"/(?:yo:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
     name = m.group(1) if m else None
     esc = name if name == "yo-exit" else None
+    if data.get("transcript_path") and st.get("transcript") != data["transcript_path"]:
+        st["transcript"] = data["transcript_path"]   # so `yo ship-done`, run by the script, can say what /clear saves
+        save(root, st)
     entered = ""   # set when a /yo turns Yo back on: the turn then goes on as an ordinary /yo
     if st.get("off"):  # escape hatch: only /yo (which turns Yo on) and /yo-exit are ours; everything else goes to Claude unchanged
         if name == "yo":
@@ -1033,7 +1071,7 @@ def on_prompt(root, data):
             st["thread"] = None
             save(root, st)
             log(root, sid, name, k, "accepted", prompt)
-            return block(st, f"Parked the thread {t} as {k} ({kind}) and closed it. Your next /yo starts a new thread; /yo {k} brings this one back.", ok=True)
+            return block(st, f"Parked the thread {t} as {k} ({kind}) and closed it. Your next /yo starts a new thread; /yo {k} brings this one back.{clear_line(st)}", ok=True)
         k = mk(root, st, "K", text, {"kind": kind}, f"## Text\n{quote(text)}\n")
         save(root, st)
         log(root, sid, name, k, "accepted", prompt)
@@ -1065,9 +1103,9 @@ def on_prompt(root, data):
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
         note = (entered + " " if entered else "") + note
-        return context(f"[yo] {note} File: .yo/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
+        return context(f"[yo] {note} File: .yo/threads/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only: write no proposal (the human uses /yo-propose for that). "
-                       f"May write: .yo/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
+                       f"May write: .yo/threads/{t}/. The thread closes by itself; the human need not close it. "
                        f"Make `Thread: <name>` the first line after the yo mark. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
@@ -1082,11 +1120,11 @@ def on_prompt(root, data):
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
-        return context(f"[yo] Draft one proposal from open thread {t} (.yo/talk-to-me/{t}/{t}.md). Copy SPEC.md to "
-                       f".yo/talk-to-me/{t}/code/{t}-SPEC.txt, edit the copy, then run "
+        return context(f"[yo] Draft one proposal from open thread {t} (.yo/threads/{t}/{t}.md). Copy SPEC.md to "
+                       f".yo/threads/{t}/code/{t}-SPEC.txt, edit the copy, then run "
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
-                       f"(a new one withdraws it). May write: .yo/talk-to-me/{t}/, .yo/changes/. Never edit SPEC.md. "
+                       f"(a new one withdraws it). May write: .yo/threads/{t}/, .yo/changes/. Never edit SPEC.md. "
                        f"Make `Thread: {t}` the first line after the yo mark. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
@@ -1117,7 +1155,7 @@ def on_prompt(root, data):
         if not ok:
             return reject(info)
         nxt = "\nNext: /yo-build when you want it built."
-        return block(st, f"Approved {prop}. {info}{nxt}", ok=True)
+        return block(st, f"Approved {prop}. {info}{nxt}{clear_line(st)}", ok=True)
 
     if name == "yo-build":
         fix = re.match(r"fix\s*:\s*(.+)", args, re.S)
@@ -1444,8 +1482,8 @@ def protected(rel):
 
 def allowed_text(c, i):
     """What a command may write, in words, for a write denial."""
-    return {"yo": f"only .yo/talk-to-me/{i}/ and the seeded notes in .yo/known/ may change",
-            "yo-propose": f"only .yo/talk-to-me/{i}/ and .yo/changes/ may change",
+    return {"yo": f"only .yo/threads/{i}/ and the seeded notes in .yo/known/ may change",
+            "yo-propose": f"only .yo/threads/{i}/ and .yo/changes/ may change",
             "yo-try": f"only .yo/try/{i}/ may change" if i else "nothing may change until the experiment is started or resumed (yo try-new or yo try-resume)",
             "yo-build": f"only the product files and .yo/changes/{i}.md may change",
             "yo-ship": f"only release files and .yo/changes/{i}.md may change"}.get(c, "nothing may be written")
@@ -1454,9 +1492,9 @@ def allowed_text(c, i):
 def cmd_allows(c, i, rel):
     """The write allowlist of section 8."""
     if c == "yo":
-        return rel.startswith((f".yo/talk-to-me/{i}/", ".yo/known/"))
+        return rel.startswith((f".yo/threads/{i}/", ".yo/known/"))
     if c == "yo-propose":
-        return rel.startswith(f".yo/talk-to-me/{i}/") or rel.startswith(".yo/changes/")
+        return rel.startswith(f".yo/threads/{i}/") or rel.startswith(".yo/changes/")
     if c == "yo-try":
         return bool(i) and rel.startswith(f".yo/try/{i}/")
     if c == "yo-build":
@@ -1776,7 +1814,7 @@ def migrate_names(root):
     root, done, mapping = Path(root), [], {}
     work = root / WORK
     cands = []
-    for d in ("talk-to-me", "try"):
+    for d in ("threads", "try"):
         if (work / d).exists():
             cands += [p for p in sorted((work / d).iterdir()) if p.is_dir() and DATED_RE.fullmatch(p.name)]
     if (work / "park").exists():
@@ -1883,6 +1921,7 @@ def migrate(root):
     if (work / "NOW.txt").exists():   # replaced by HISTORY.txt (C-067); it was only a copy of the open thread
         (work / "NOW.txt").unlink()
         done.append("removed .yo/NOW.txt (replaced by .yo/HISTORY.txt)")
+    done += migrate_threads_folder(root)
     for q in sorted((work / "tell-me").glob("Q-*")):
         old, a = q / "answer.md", "A-" + q.name[2:]
         if old.exists() and not (q / f"{a}.md").exists():
@@ -1896,7 +1935,7 @@ def migrate(root):
         if old.exists() and not new.exists():
             old.rename(new)
             done.append(f"{old.relative_to(root)} -> {new.name}")
-    for t in sorted(p for p in (work / "talk-to-me").iterdir() if p.is_dir()):
+    for t in sorted(p for p in (work / "threads").glob("*") if p.is_dir()):
         # The scratch copy of the spec is plain text, so Obsidian does not draw it as a node in the graph.
         cands = [t / "code" / "SPEC.md"] + sorted((t / "code").glob("*-SPEC.md"))
         for old in cands:
@@ -2362,6 +2401,36 @@ def learn_project(proj, update=False, analyse=True):
 
 # ---------------------------------------------------------------- init
 
+OLD_THREADS = re.compile(r"(?<![\w-])talk-to-me/")
+
+
+def migrate_threads_folder(root):
+    """C-069: `.yo/talk-to-me/` became `.yo/threads/`; move it and rewrite the old path in Yo's records.
+    log.tsv is history and keeps the paths it recorded. Worktrees under try/*/tree are not Yo's records."""
+    work, done = Path(root) / WORK, []
+    old, new = work / "talk-to-me", work / "threads"
+    if not old.is_dir() or new.exists():
+        return done
+    old.rename(new)
+    done.append(".yo/talk-to-me/ -> .yo/threads/")
+    n = 0
+    for f in sorted(work.rglob("*")):
+        rel = f.relative_to(work).parts
+        if not f.is_file() or f.suffix not in (".md", ".txt") or (len(rel) > 2 and rel[0] == "try" and rel[2] == "tree"):
+            continue
+        try:
+            text = f.read_text()
+        except (UnicodeDecodeError, OSError):
+            continue
+        fixed = OLD_THREADS.sub("threads/", text)
+        if fixed != text:
+            f.write_text(fixed)
+            n += 1
+    if n:
+        done.append(f"rewrote talk-to-me/ to threads/ in {n} record(s)")
+    return done
+
+
 def migrate_work_folder(proj):
     """A project from before .yo/: move `work/` and Yo's scripts into one folder, rewrite what points at them."""
     proj, done = Path(proj), []
@@ -2389,7 +2458,7 @@ def migrate_work_folder(proj):
 
 
 def yo_ignore_lines():
-    return ["talk-to-me/*/code/", "try/*/tree/", "HISTORY.txt", "NOW.txt", "PROPOSED.txt", "SPEC.md"]
+    return ["threads/*/code/", "try/*/tree/", "HISTORY.txt", "NOW.txt", "PROPOSED.txt", "SPEC.md"]
 
 
 GIT_MARK = "# yo"
@@ -2830,6 +2899,9 @@ def main(argv):
     elif c == "ship-done":
         ship_done(root, st, a[0], a[a.index("--rollback-of") + 1] if "--rollback-of" in a else None)
         print(footer(load(root), root))
+        c = clear_saving(st.get("transcript"))
+        if c:
+            print(c)
     elif c == "release-scripts":   # what init and /yo-approved do: rewrite test.sh, deploy.sh and protect from SPEC.md
         plan = write_release_scripts(root)
         print("problems: " + "; ".join(plan["problems"]) if plan["problems"] else

@@ -57,6 +57,7 @@ While a build, experiment or release runs, you can still use `/yo-status` and `/
 - Every Yo message starts with a small `yo` mark, with the text below it so it reads well on a phone.
 - When you talk with `/yo`, each reply starts with `Thread: <name>`, and the status line shows the open conversation and what is waiting.
 - Answers Yo gives itself (status, approvals, refusals) show at once, green for done and red for refused, without using a model turn.
+- After `/yo-approved`, `/yo-ship` and a bare `/yo-park-it`, Yo tells you what a `/clear` would save, for example `/clear now saves ~31k tokens a message (65k → 34k); everything is in Yo.` Clearing is up to you; nothing is lost, because Yo keeps the conversation and the work. The line is left out when the saving is small.
 - **Working from your phone** (Claude Code Remote Control)? Hook messages don't show there. Set `"relay": true` in `.yo/config.json` and Claude repeats each answer as an ordinary reply.
 
 ## The knowledge graph
@@ -81,7 +82,7 @@ Everything Yo keeps is in a hidden `.yo/` folder that is never committed or push
 
 | In `.yo/` | What |
 |---|---|
-| `talk-to-me/` | Your conversations (threads), word for word |
+| `threads/` | Your conversations (threads), word for word |
 | `changes/` | Every change, `C-n`, from proposal to release |
 | `try/` | Experiments: each with its question, result and worktree, all kept |
 | `park/` | Ideas parked for later |

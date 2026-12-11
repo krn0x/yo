@@ -6,10 +6,13 @@ Every release step, so a human can ship without Claude. State lives in `.yo/stat
 1. `.yo/scripts/yo status` shows the candidate (`C-n`) and `.yo/scripts/yo get live`.
 2. The version is the change's number: candidate `C-n` ships as tag `C-n`. Nothing to name or number.
 3. The `/yo-ship` hook only opens the release. Without Claude, run `.yo/scripts/ship.sh` and then `.yo/scripts/yo check`.
-4. `.yo/scripts/ship.sh` refuses: a missing main branch, uncommitted product files, a branch with no product commits, a missing `test.sh`, a main branch that moved since the build branch was made, and a `deploy.sh` that names a Protect entry. Then it runs `.yo/scripts/test.sh` on `build/C-n`, merges it into main, tags `C-n`, runs `.yo/scripts/deploy.sh C-n` (only when the spec has a `- Deploy (outward):` line), then `.yo/scripts/yo ship-done C-n`. Yo's own state is never committed: `.yo/` is kept out of git.
+4. `.yo/scripts/ship.sh` refuses: a missing main branch, uncommitted product files, a branch with no product commits, a missing `test.sh`, a main branch that moved since the build branch was made, and a `deploy.sh` that names a Protect entry. Then it runs `.yo/scripts/test.sh` on `build/C-n`, merges it into main, tags `C-n`, runs `.yo/scripts/deploy.sh C-n` (only when the spec has a `- Deploy (outward):` line), then deletes the merged `build/C-n` branch (the commits stay in main, the tag marks the release) and runs `.yo/scripts/yo ship-done C-n`. Yo's own state is never committed: `.yo/` is kept out of git.
 
 ## Roll back
 `.yo/scripts/ship.sh rollback` reverses the product files of the live change's merge (not `.yo/` or `SPEC.md`), commits that, runs `.yo/scripts/deploy.sh`, marks the live change rolled back and the previous one live again. The rolled-back change stays approved in `SPEC.md`; rebuild it with `/yo-build` when ready.
+
+## The first release
+There is no earlier version to roll back to. To undo it, `.yo/scripts/ship.sh undo-first --show` names the commit before the release merge; `.yo/scripts/ship.sh undo-first` takes the main branch back to it (refused if main has moved on or product files are uncommitted) and removes the release tag. The change comes back as ready to ship, on its `build/C-n` branch. It rewrites main, so confirm first.
 
 ## Reports and release package
 Add scheduled scripts under `.yo/scripts/` (cron or CI). They write to `reports/` and `release/` and never touch `SPEC.md`.

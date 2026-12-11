@@ -11,5 +11,5 @@ The hook confirmed an open thread; its name is in the `[yo]` context line.
 2. Run `.yo/scripts/yo new C --from <thread> --title "<intent, one line>"`, then `.yo/scripts/yo diff <C> <edited copy>`. The proposal is a new change, `C-n`.
    `diff` also adds this proposal's `- [[C-n]] <intent>` line to the Approvals list in `SPEC.md`; do not add it yourself.
 3. A new proposal withdraws the previous one. Edit the proposal file only to refine the intent line.
-4. Record the proposal in the thread note with its `[[C-n]]` link. Never edit `SPEC.md` itself. Never build.
+4. Name the proposal `C-n` in your reply (the hook records the reply in the thread, with the link). Never edit `SPEC.md` itself. Never build.
 5. Reply: start with the line `Thread: <name>`, then the file pointer plus one line.

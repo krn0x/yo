@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -70,12 +71,15 @@ DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)")   # the
 RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats these as the same note as SPEC.md and the like
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 WORK = ".yo"   # everything Yo adds to a project lives in this one folder (SPEC section 4)
-ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/NOW.txt", ".yo/PROPOSED.txt", ".yo/SPEC.md", ".yo/config.json",
+ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/PROPOSED.txt", ".yo/SPEC.md", ".yo/config.json",
                ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
                  "try": None, "held": None, "try_msg": None}
+
+
+HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may run (SPEC section 9)
 
 
 def die(msg, code=1):
@@ -194,6 +198,8 @@ def new_name(root, title):
     n, name = 1, base
     while name_taken(root, name):
         n += 1
+        if n > 1000:   # never search forever (SPEC section 9)
+            raise RuntimeError(f"no free name for {base!r} in 1000 tries")
         name = f"{base}-{n}"
     return name
 
@@ -364,7 +370,7 @@ def footer(st, root):
         return "Yo is OFF (nothing is enforced) · next: /yo"
     warn = f" · ⚠ {len(st['audit']['files'])} file(s) changed that the last command may not change (see log.tsv)" if st.get("audit") else ""
     tr = f"trying: {st['try']} · " if st.get("try") else ""
-    return (f"{tr}Thread: {st.get('thread') or 'none'} · Waiting: proposal {1 if st['proposal'] else 0}/1 · approved, ready to build {len(st['to_build'])} · "
+    return (f"Thread: {st.get('thread') or 'none'} · {tr}Waiting: proposal {1 if st['proposal'] else 0}/1 · approved, ready to build {len(st['to_build'])} · "
             f"ready to ship {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st, root))}{warn}")
 
 
@@ -1330,14 +1336,44 @@ def has_banner(text):
     return end > 0 and MARK[0].strip() in t[:end]
 
 
-def write_now(root, st):
-    """.yo/NOW.txt: a live copy of the open thread for reading beside Claude. No model tokens; the thread file stays the record."""
-    t = st.get("thread")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def history(root, head, text):
+    """.yo/HISTORY.txt: everything said in the session chat while Yo is on, appended by the hooks (SPEC section 9).
+    No model tokens; never trimmed; tool calls are not in it."""
+    try:
+        body = "\n".join(body_lines(ANSI.sub("", text or ""))).strip("\n")
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        with open(Path(root) / WORK / "HISTORY.txt", "a") as f:
+            f.write(f"\n── {stamp} · {head}\n{body}\n")
+    except OSError:
+        pass
+
+
+def linkify(root, text, skip=()):
+    """Change numbers and existing item names in a reply become wikilinks (only names with a hyphen, so plain words stay)."""
+    names = {i for i in all_items(root) if i not in skip and (ID_RE.fullmatch(i) or "-" in i)}
+    if not names:
+        return text
+    pat = re.compile(r"(?<![\[\w/.-])(" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![\]\w/-])")
+    return pat.sub(lambda m: f"[[{m.group(1)}]]", text)
+
+
+def record_reply(root, t, text):
+    """Claude's final reply in a /yo or /yo-propose turn goes into the thread file, by the hook (SPEC section 9)."""
     p = item_path(root, t) if t else None
-    text = p.read_text() if p and p.exists() else "No thread is open. /yo starts one.\n"
-    now = Path(root) / WORK / "NOW.txt"
-    if not now.exists() or now.read_text() != text:
-        now.write_text(text)
+    if not p or not p.exists():
+        return
+    lines = body_lines(text)
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if lines and lines[0].strip().startswith(f"Thread: {t}"):
+        lines.pop(0)
+    body = linkify(root, "\n".join(lines).strip(), skip=(t,))
+    if body:
+        with open(p, "a") as f:
+            f.write(f"\n## Claude\n{body}\n")
 
 
 def on_stop(root, data):
@@ -1357,15 +1393,19 @@ def on_stop(root, data):
                 st["held"] = None
         save(root, st)
         if not st.get("off"):
-            write_now(root, st)
+            history(root, "Claude (relay)", rel)
         return None
-    if st.get("off"):
+    if st.get("off"):   # nobody draws the mark while Yo is off: the one thing checked then (SPEC section 7)
+        if not data.get("stop_hook_active") and (data.get("transcript_path") or data.get("last_assistant_message")):
+            text = last_assistant_text(data.get("transcript_path"), data)
+            if text is not None and has_banner(text):
+                return {"decision": "block", "reason": "Yo is off, so replies carry no yo mark. Resend that reply as plain text without the mark, otherwise unchanged."}
         return
-    write_now(root, st)
     write_proposed(root, st)
     write_mirror(root)
     cur = st["current"]
     talk = cur and cur["cmd"] in ("yo", "yo-propose") and st.get("thread")
+    talk_thread = st.get("thread") if talk else None
     if not data.get("stop_hook_active"):
         st["nameable"] = None   # a thread is renamed only in the turn that opened it
     if cur:
@@ -1381,14 +1421,20 @@ def on_stop(root, data):
             cur["awaiting"] = True
         save(root, st)
     # Every reply carries the banner while Yo is on. Checked once per turn (stop_hook_active means Claude is already redoing it).
-    if not data.get("stop_hook_active") and data.get("transcript_path"):
-        text = last_assistant_text(data["transcript_path"], data)
-        if text is not None and not has_banner(text):
+    text = None
+    if data.get("transcript_path") or data.get("last_assistant_message"):
+        text = last_assistant_text(data.get("transcript_path"), data)
+    if not data.get("stop_hook_active") and text is not None:
+        if not has_banner(text):
             log(root, data.get("session_id"), "stop", None, "banner-missing", oneline(text, 60))
             return {"decision": "block", "reason": LAST_BANNER_ASK}
-        if text is not None and talk and not thread_line_ok(text, st["thread"]):
+        if talk and not thread_line_ok(text, st["thread"]):
             log(root, data.get("session_id"), "stop", None, "thread-line-missing", oneline(text, 60))
             return {"decision": "block", "reason": f"Your reply must have `Thread: {st['thread']}` as the first line after the yo mark. Resend it with that first line, otherwise unchanged."}
+    if text is not None:   # the reply that ends the turn, as the human saw it: history, and the thread's record
+        history(root, "Claude", text)
+        if talk_thread:
+            record_reply(root, talk_thread, text)
     save(root, st)
 
 
@@ -1422,7 +1468,7 @@ def cmd_allows(c, i, rel):
 
 # ---- post-turn audit: finds writes the tool hook cannot see, such as Bash
 
-EXEMPT = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/NOW.txt", ".yo/PROPOSED.txt", ".yo/SPEC.md")  # written by the hooks themselves
+EXEMPT = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/NOW.txt", ".yo/PROPOSED.txt", ".yo/SPEC.md")  # written by the hooks themselves
 
 
 def snapshot(root):
@@ -1601,7 +1647,15 @@ def cmd_hook(ev):
     root = find_root(data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if not root:
         return
+
+    def too_long(*_):
+        raise TimeoutError(f"the hook ran longer than {HOOK_LIMIT} seconds")
+    if hasattr(signal, "SIGALRM"):   # a hook never spins on unseen (SPEC section 9)
+        signal.signal(signal.SIGALRM, too_long)
+        signal.alarm(HOOK_LIMIT)
     try:
+        if os.environ.get("YO_TEST_SLOW"):   # tests only: stands in for a hook that hangs
+            time.sleep(float(os.environ["YO_TEST_SLOW"]))
         if ev == "prompt":
             st0 = load(root)
             if st0.get("relay"):   # a new message starts a new turn: a relay left from an interrupted turn ends here
@@ -1618,7 +1672,22 @@ def cmd_hook(ev):
                     save(root, st)
                     print(json.dumps(relay({"_text": st["relay"], "_plain": False}, refused_text=True)))
                     return
+        was_off = bool(load(root).get("off"))
         out = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop}[ev](root, data)
+        if ev == "prompt":
+            st1 = load(root)
+            if not (was_off and st1.get("off")):   # history only while Yo is on, the exit and the return included
+                prompt = (data.get("prompt") or "").strip()
+                if not prompt.startswith(("<task-notification>", "<agent-message", "<cross-session-message", "[SYSTEM NOTIFICATION")):
+                    item = (st1.get("current") or {}).get("id") or st1.get("thread") or ""
+                    word = prompt.split(maxsplit=1)[0] if prompt.startswith("/") else "message"
+                    history(root, f"{word} {item}".strip() + " · human", prompt)
+                    if out and out.get("decision") == "block":
+                        history(root, "Yo", out.get("_text") or out.get("reason", ""))
+        if ev == "pretool" and out and not load(root).get("off"):
+            h = out.get("hookSpecificOutput") or {}
+            if h.get("permissionDecision") == "deny":
+                history(root, "Yo (held back)", h.get("permissionDecisionReason", ""))
         if ev == "prompt" and out:
             st = load(root)
             prompt = (data.get("prompt") or "").strip()
@@ -1649,9 +1718,14 @@ def cmd_hook(ev):
         except Exception:
             off = False
         if ev == "prompt" and not off:
+            if hasattr(signal, "SIGALRM"):
+                signal.alarm(0)
             print(json.dumps({"decision": "block", "reason": banner(
                 "✗ Yo hit an error and did not run that. Nothing was changed. The details are in .yo/log.tsv and /yo-status.")}))
         return
+    finally:
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
     if out:
         print(json.dumps(out))
 
@@ -1673,16 +1747,16 @@ def cmd_statusline():
     cur = st["current"]
     if cur and cur["cmd"] == "yo-try":   # an experiment turn: show what it runs alongside
         cur = st.get("held")
-    tr = f"trying: {st['try']} │ " if st.get("try") else ""   # the open experiment comes first (SPEC section 6)
-    # Only what asks something of the human, plus the mode and the live change. The queues and the open thread stay
-    # in the reply footer and `/yo-status`. Only change numbers (C-n) are printed, never long date-and-title names.
-    live = f"live {st['live'] or '-'}"
+    # yo │ doing now │ trying: <name> │ waiting for you │ live (SPEC section 8). Only change numbers, never long names.
     if cur:
         num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""
-        mode = "talking" if cur["cmd"] == "yo" else f"{cur['cmd']}{num}"   # never "yo │ yo"
-        print(f"{tr}yo │ {mode}{' (waiting for you)' if cur.get('awaiting') else ''} │ {live}")
-        return
-    queued = [c for c in st["to_build"]]
+        doing = {"yo": "talking", "yo-propose": "proposing", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
+            cur["cmd"], cur["cmd"])
+        if cur.get("awaiting"):
+            doing += ", waiting for your answer"
+    else:
+        doing = "idle"
+    queued = [c for c in st["to_build"] if not (cur and cur.get("id") == c)]   # the one being built is "doing", not waiting
     if st["proposal"]:
         waiting = f"{st['proposal']} proposed: approve or reject"
     elif st["candidate"]:
@@ -1691,7 +1765,8 @@ def cmd_statusline():
         waiting = (f"{queued[0]} approved" if len(queued) == 1 else f"{len(queued)} changes approved") + ": ready to build"
     else:
         waiting = "nothing waiting"
-    print(f"{tr}yo │ idle │ {waiting} │ {live}")
+    parts = ["yo", doing] + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"live {st['live'] or '-'}"]
+    print(" │ ".join(parts))
 
 
 # ---------------------------------------------------------------- migrate
@@ -1805,6 +1880,9 @@ def migrate(root):
     """Bring an existing .yo/ log to the current file names and header quoting. Idempotent."""
     root, done = Path(root), []
     work = root / WORK
+    if (work / "NOW.txt").exists():   # replaced by HISTORY.txt (C-067); it was only a copy of the open thread
+        (work / "NOW.txt").unlink()
+        done.append("removed .yo/NOW.txt (replaced by .yo/HISTORY.txt)")
     for q in sorted((work / "tell-me").glob("Q-*")):
         old, a = q / "answer.md", "A-" + q.name[2:]
         if old.exists() and not (q / f"{a}.md").exists():
@@ -1846,7 +1924,7 @@ def migrate(root):
 HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", None, "pretool"),   # every tool: file writes are path-checked, relays and self-started Yo commands refused
          ("Stop", None, "stop")]
-DENY = ["Edit(/.yo/state.json)", "Edit(/.yo/log.tsv)", "Edit(/.yo/INDEX.txt)", "Edit(/.yo/INDEX.md)", "Edit(/.yo/NOW.txt)", "Edit(/.yo/PROPOSED.txt)", "Edit(/.yo/SPEC.md)", "Edit(/.yo/config.json)",
+DENY = ["Edit(/.yo/state.json)", "Edit(/.yo/log.tsv)", "Edit(/.yo/INDEX.txt)", "Edit(/.yo/INDEX.md)", "Edit(/.yo/HISTORY.txt)", "Edit(/.yo/PROPOSED.txt)", "Edit(/.yo/SPEC.md)", "Edit(/.yo/config.json)",
         "Edit(/.claude/**)", "Edit(/.yo/scripts/yo)", "Edit(/.yo/commands/**)", "Edit(/.yo/agents/**)"]
 OLD_DENY = ["Edit(/scripts/clauder)", "Edit(/scripts/yo)", "Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)",
             "Edit(/work/INDEX.md)", "Edit(/work/NOW.txt)", "Edit(/work/config.json)"]   # before .yo/
@@ -2311,7 +2389,7 @@ def migrate_work_folder(proj):
 
 
 def yo_ignore_lines():
-    return ["talk-to-me/*/code/", "try/*/tree/", "NOW.txt", "PROPOSED.txt", "SPEC.md"]
+    return ["talk-to-me/*/code/", "try/*/tree/", "HISTORY.txt", "NOW.txt", "PROPOSED.txt", "SPEC.md"]
 
 
 GIT_MARK = "# yo"
@@ -2720,14 +2798,20 @@ def main(argv):
             except KeyboardInterrupt:
                 print()
     elif c == "watch":
-        now = root / WORK / "NOW.txt"
-        last = None
+        h = root / WORK / "HISTORY.txt"   # follows the session's history as it grows (SPEC section 9)
         try:
+            while not h.exists():
+                time.sleep(1)
+            text = h.read_text()
+            print("\n".join(text.splitlines()[-int(a[0]) if a and a[0].isdigit() else -60:]), flush=True)
+            pos = len(text.encode())
             while True:
-                cur = now.read_text() if now.exists() else ".yo/NOW.txt does not exist yet: it is written when a Claude turn ends.\n"
-                if cur != last:
-                    print("\033[2J\033[H" + cur, end="", flush=True)
-                    last = cur
+                size = h.stat().st_size
+                if size > pos:
+                    with open(h, "rb") as f:
+                        f.seek(pos)
+                        print(f.read().decode(errors="replace"), end="", flush=True)
+                    pos = size
                 time.sleep(1)
         except KeyboardInterrupt:
             print()
@@ -2767,10 +2851,13 @@ def main(argv):
             die(f"{new} is already taken: pick another")
         if new != old:
             rename_thread(root, st, old, new)
+            if re.fullmatch(r"thread(-\d+)?", read_fm(item_path(root, new))[0].get("title", "")):   # a bare /yo's placeholder
+                set_meta(root, new, title=new)
+                p = item_path(root, new)
+                p.write_text(re.sub(r"(?m)^# thread(-\d+)?$", f"# {new}", p.read_text(), count=1))
         st["nameable"] = None
         save(root, st)
         make_index(root)
-        write_now(root, st)
         print(f"thread named {new}")
     elif c == "restore":
         r = restore_commands(root)

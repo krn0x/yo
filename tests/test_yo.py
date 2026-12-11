@@ -154,26 +154,63 @@ class Flow(unittest.TestCase):
         r = sh(sys.executable, str(self.cl), "self-update", cwd=self.d)                     # a project's copy has no template/
         self.assertNotEqual(r.returncode, 0); self.assertIn("not a Yo checkout", r.stderr)
 
-    def test_now_txt_mirrors_the_open_thread_after_each_turn(self):
-        now = self.d / ".yo" / "NOW.txt"
-        self.hook("stop")
-        self.assertIn("No thread is open", now.read_text())
-        self.prompt("/yo what is the plan")
-        t = self.state()["thread"]
-        f = self.d / ".yo" / "talk-to-me" / t / f"{t}.md"
-        f.write_text(f.read_text() + "\n## Claude\nthe full answer\n")
-        self.hook("stop")
-        self.assertEqual(now.read_text(), f.read_text())
-        self.assertIn("NOW.txt", (self.d / ".yo/.gitignore").read_text())
-        self.assertTrue(self.deny(".yo/NOW.txt"))
+    MARKED = "```\n\u2577 \u2577\u256d\u2500\u256e\n\u2570\u2500\u2524\u2570\u2500\u256f\n\u2570\u2500\u256f\n```\n"
 
-    def test_watch_prints_now_txt(self):
-        (self.d / ".yo" / "NOW.txt").write_text("hello from the thread\n")
+    def test_history_keeps_the_chat_and_the_thread_gets_the_reply(self):
+        h = self.d / ".yo" / "HISTORY.txt"
+        self.prompt("/yo what is the plan"); t = self.state()["thread"]
+        self.run_cl("name", t, "plan-talk"); t = "plan-talk"
+        m = (self.d / f".yo/talk-to-me/{t}/{t}.md").read_text()
+        self.hook("stop", last_assistant_message=self.MARKED + f"Thread: {t}\nThe plan is C-999 and plan-talk.\n")
+        f = (self.d / f".yo/talk-to-me/{t}/{t}.md").read_text()
+        self.assertIn("## Claude\nThe plan is C-999 and plan-talk.", f)            # no mark, no Thread line, no self-link
+        self.prompt("/yo-status")
+        x = h.read_text()
+        for s in ("/yo what-is-the-plan", "/yo-status plan-talk", "what is the plan", "The plan is C-999", "Yo", "thread:"):
+            self.assertIn(s, x)
+        self.assertNotIn("\u2577 \u2577", x)                                          # the mark is not copied
+        self.assertTrue(self.deny(".yo/HISTORY.txt")); self.assertIn("HISTORY.txt", (self.d / ".yo/.gitignore").read_text())
+        self.assertFalse((self.d / ".yo/NOW.txt").exists())
+
+    def test_reply_links_known_items(self):
+        self.prompt("/yo first"); self.newp("A change")                                # makes C-001
+        self.hook("stop", last_assistant_message=self.MARKED + f"Thread: {self.state()['thread']}\nDrafted C-001, see [[C-001]] too.")
+        f = item_text = (self.d / f".yo/talk-to-me/{self.nm('first')}/{self.nm('first')}.md").read_text()
+        self.assertIn("Drafted [[C-001]], see [[C-001]] too.", f)
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+
+    def test_no_mark_while_off(self):
+        self.prompt("/yo-exit")
+        o = self.hook("stop", last_assistant_message=self.MARKED + "hello")
+        self.assertEqual(o["decision"], "block"); self.assertIn("plain text", o["reason"])
+        self.assertIsNone(self.hook("stop", last_assistant_message="hello"))
+        self.assertIsNone(self.hook("stop", last_assistant_message=self.MARKED + "x", stop_hook_active=True))
+
+    def test_a_bare_yo_thread_gets_its_new_name_as_title(self):
+        self.prompt("/yo"); t = self.state()["thread"]
+        self.run_cl("name", t, "status-overview")
+        m = (self.d / ".yo/talk-to-me/status-overview/status-overview.md").read_text()
+        self.assertIn("title: status-overview", m.replace('"', "")); self.assertIn("# status-overview", m)
+
+    def test_a_slow_hook_stops_itself(self):
+        r = subprocess.run([sys.executable, str(self.cl), "hook", "prompt"], cwd=self.d, capture_output=True, text=True, timeout=30,
+                           input=json.dumps({"cwd": str(self.d), "session_id": "s1", "prompt": "/yo hi", "transcript_path": "/nonexistent"}),
+                           env={**os.environ, "YO_HOOK_LIMIT": "1", "YO_TEST_SLOW": "3"})
+        self.assertIn("Yo hit an error", r.stdout)
+        self.assertIn("longer than 1 seconds", self.state()["hook_error"])
+
+    def test_one_letter_titles_get_a_name(self):
+        for _ in range(3):
+            self.prompt("/yo x"); self.hook("stop"); self.prompt("/yo-park-it")
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+
+    def test_watch_follows_history(self):
+        (self.d / ".yo" / "HISTORY.txt").write_text("hello from the chat\n")
         p = subprocess.Popen([sys.executable, str(self.cl), "watch"], cwd=self.d, stdout=subprocess.PIPE, text=True)
         try:
             import select
             self.assertTrue(select.select([p.stdout], [], [], 5)[0])
-            self.assertIn("hello from the thread", p.stdout.readline())
+            self.assertIn("hello from the chat", p.stdout.readline())
         finally:
             p.terminate(); p.wait(); p.stdout.close()
 
@@ -507,7 +544,7 @@ class Flow(unittest.TestCase):
         today = datetime.date.today().isoformat()
         self.prompt("/yo a rather long topic about many things")
         out = line(); self.assertNotIn(today, out); self.assertNotIn("thread", out)      # never a long name, no thread field
-        self.assertEqual(out, "yo \u2502 talking \u2502 live -")                              # never "yo \u2502 yo"
+        self.assertEqual(out, "yo \u2502 talking \u2502 nothing waiting \u2502 live -")            # never "yo \u2502 yo"
         self.hook("stop"); self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live -")
         self.newp("a change"); new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(new)); self.hook("stop")
@@ -515,8 +552,8 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-approved")
         self.assertEqual(line(), "yo \u2502 idle \u2502 C-001 approved: ready to build \u2502 live -")
         self.prompt("/yo-build"); out = line()                                               # running: the mode, not a queue
-        self.assertEqual(out, "yo \u2502 yo-build C-001 \u2502 live -")
-        self.hook("stop"); self.assertIn("(waiting for you)", line())
+        self.assertEqual(out, "yo \u2502 building C-001 \u2502 nothing waiting \u2502 live -")
+        self.hook("stop"); self.assertIn("building C-001, waiting for your answer", line())
         self.run_cl("build-done", "C-001", "pass")
         self.assertEqual(line(), "yo \u2502 idle \u2502 C-001 built: ready to ship \u2502 live -")
         self.run_cl("ship-done", "C-001")
@@ -1101,8 +1138,8 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.state()["try"], x); self.assertIsNone(self.state()["current"])   # open after the turn
         line = lambda: subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                                       capture_output=True, text=True).stdout
-        self.assertTrue(line().startswith(f"trying: {x} "))
-        self.assertTrue(self.run_cl("status").startswith(f"trying: {x} · Thread:"))
+        self.assertIn(f" \u2502 trying: {x} \u2502 ", line()); self.assertTrue(line().startswith("yo \u2502 "))
+        self.assertTrue(self.run_cl("status").startswith(f"Thread: none · trying: {x} · "))
         # discussion, and the next /yo-try continues it whatever it says
         self.assertFalse(self.blocked(self.prompt("/yo something else"))); self.hook("stop")
         o = self.prompt("/yo-try now try sarvam instead")
@@ -1124,7 +1161,7 @@ class Flow(unittest.TestCase):
         m = (self.d / f".yo/try/{x}/{x}.md").read_text()
         self.assertRegex(m, rf"(?m)^title: \"?{x}: 212 videos via Sarvam"); self.assertIn("status: concluded", m)
         self.assertIsNone(self.state()["try"]); self.assertTrue((self.d / f".yo/try/{x}/tree").exists())
-        self.assertFalse(line().startswith("trying:"))
+        self.assertNotIn("trying:", line())
         # found by its Outcome line, and resumed by Claude (the human never names it)
         o = self.prompt("/yo-try more whisper tests")
         self.assertIn(x, o["hookSpecificOutput"]["additionalContext"])

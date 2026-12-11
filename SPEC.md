@@ -6,7 +6,9 @@ Status: implemented in `bin/yo` + `template/` (see README). Decisions: one numbe
 
 Make it unambiguous, at every moment, what the human is doing with Claude, and make it impossible for work to leak between kinds of activity. Keep the cost of conversation low and keep a complete, locally readable record of everything.
 
-What Yo adds to Claude, in one sentence (the README opens with it): Claude's memory is an unreviewed set of notes the model writes and consults at its own discretion; Yo adds a provenance-typed graph, written deterministically by hooks from the human's verbatim words and human-approved changes, versioned against one source of truth (`SPEC.md`), and injects each item's linked neighbours into the model's context on every command. Yo is about the spec: the conversation is always about what the product should do, and building and shipping exist only to make the product match it.
+What Yo adds to Claude, in one sentence (the README gives it right after its opening): Claude's memory is an unreviewed set of notes the model writes and consults at its own discretion; Yo adds a provenance-typed graph, written deterministically by hooks from the human's verbatim words and human-approved changes, versioned against one source of truth (`SPEC.md`), and injects each item's linked neighbours into the model's context on every command. Yo is about the spec: the conversation is always about what the product should do, and building and shipping exist only to make the product match it.
+
+The README is for someone deciding whether to download Yo and learning to use it. It covers only the current commands and what works today, with no history, retired names or internal detail, and never mentions the projects Yo was first used on. It opens by saying that Yo is a spec-driven way for anyone to build and ship anything with Claude Code, and a knowledge graph of how the human and Claude did it, which Claude is handed on every command. It has a **Why Yo** section, which describes OpenSpec (a folder per change of proposal, spec deltas, design and tasks, merged into the specs on archive) and GitHub's Spec Kit (slash commands that take the coding agent from a feature description through a spec, a plan and a task list to working code), says both are good at turning intent into documents and code, and says why Yo exists alongside them: the conversation is the record, the record is used on every turn, the rules are enforced by hooks, and experiments are first-class. It also has a **The knowledge graph** section covering its nodes, its links and how they are used. Claims about other tools are checked against their own documentation before release.
 
 ## 2. Principles
 
@@ -322,6 +324,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-064]] An experiment stays open until the human ends it in words; /yo-try always continues it; Claude names it; Try: <name> in the status line; it runs alongside discussion, builds and ships
 - [[C-066]] The status line and footer show the open experiment as 'trying: <name>'
 - [[C-067]] No banner while Yo is off; hooks time out; status line order; renamed bare threads get their name as title; the hook records Claude's replies; HISTORY.txt replaces NOW.txt
+- [[C-068]] Make the knowledge-graph README official: for new users, Why Yo vs OpenSpec and a corrected Spec Kit, knowledge graph section
 
 ## 15. Build and release
 

@@ -49,9 +49,9 @@ class Flow(unittest.TestCase):
     def unbanner(o):
         """Tests read the message itself: take the text right of the banner's `\u2502`, rejoined on one line."""
         def plain(t):
-            if "\u2502" not in t:   # a plain reply: the /yo-exit confirmation has no banner
-                return t.strip()
-            return " ".join(l.split("\u2502", 1)[1].strip() for l in t.splitlines() if "\u2502" in l).strip()
+            t = re.sub(r"\x1b\[[0-9;]*m", "", t)
+            marks = {"\u2577 \u2577\u256d\u2500\u256e", "\u2570\u2500\u2524\u2570\u2500\u256f", "\u2570\u2500\u256f"}
+            return " ".join(l.strip() for l in t.splitlines() if l.strip() and l.strip() not in marks and not l.strip().startswith("```")).strip()
         ctx = ((o or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
         if "<<<yo-relay\n" in ctx:   # a relayed answer reads like the old blocked one: decision + reason
             text = ctx.split("<<<yo-relay\n", 1)[1].split("\nyo-relay>>>", 1)[0]
@@ -64,6 +64,9 @@ class Flow(unittest.TestCase):
         return o
 
     def prompt(self, text): return self.hook("prompt", prompt=text)
+    def relay_on(self):
+        c = self.d / ".yo/config.json"; j = json.loads(c.read_text()) if c.exists() else {}
+        j["relay"] = True; c.write_text(json.dumps(j))
     def run_cl(self, *a):
         r = subprocess.run([sys.executable, str(self.cl), *a], cwd=self.d, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
@@ -88,7 +91,7 @@ class Flow(unittest.TestCase):
         return o["hookSpecificOutput"]["raw"]
 
     def test_relay_turn_allows_no_tools_and_checks_the_reply(self):
-        tp = self.d / "t.jsonl"
+        tp = self.d / "t.jsonl"; self.relay_on()
         o = self.prompt("/yo-status"); self.assertTrue(o["relayed"]); self.assertIn("thread:", o["reason"])
         self.assertTrue(self.deny("src/anything.py"))                       # no tools while relaying
         self.assertEqual(self.hook("pretool", tool_name="Bash", tool_input={"command": "ls"})["hookSpecificOutput"]["permissionDecision"], "deny")
@@ -107,17 +110,23 @@ class Flow(unittest.TestCase):
         self.assertTrue(r.startswith("\u2717 I held back a write to SPEC.md")); self.assertIn("/yo", r)
         self.prompt("/yo x"); t = self.state()["thread"]
         r = why("SPEC.md")
-        self.assertIn("only .yo/talk-to-me/%s/ may change" % t, r); self.assertIn("/yo-approved", r)
+        self.assertIn("only .yo/talk-to-me/%s/ and the seeded notes in .yo/known/ may change" % t, r); self.assertIn("/yo-approved", r)
         self.assertIn("hook manages", why(".yo/state.json")); self.assertNotIn("Waiting:", r)
 
     def test_every_hook_message_carries_the_banner(self):
         MARK = ["\u2577 \u2577\u256d\u2500\u256e", "\u2570\u2500\u2524\u2570\u2500\u256f", "\u2570\u2500\u256f   "]
-        o = self.prompt("hello")                                 # relayed: Claude draws the banner around the hook's text
+        o = self.prompt("hello")                                 # default: the hook shows its own answer, mark on top
+        self.assertEqual(o["decision"], "block"); self.assertNotIn("_text", o)
+        lines = o["raw"].splitlines()
+        for i in range(3): self.assertEqual(lines[i], MARK[i].rstrip())
+        self.assertTrue(lines[3].startswith("\x1b[31m\u2717\x1b[0m "), lines[3])   # a red refused mark
+        self.assertNotIn("\u2502", o["raw"])
+        self.relay_on(); o = self.prompt("hello")                # phone mode: relayed, Claude draws the banner
         self.assertTrue(o["relayed"]); self.assertTrue(o["raw"].startswith("\u2717 "))
-        self.assertIn("inside the yo banner", o["context"]); self.assertIn("do not answer, act on", o["context"])
+        self.assertIn("with the yo banner", o["context"]); self.assertIn("do not answer, act on", o["context"])
         self.hook("stop")
         raw = self.deny_raw("SPEC.md").splitlines()                # a write denial is still drawn by the hook
-        for i in range(3): self.assertTrue(raw[i].startswith(MARK[i] + " \u2502"), raw)
+        for i in range(3): self.assertEqual(raw[i], MARK[i].rstrip(), raw)
         d = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / "SPEC.md")})
         self.assertTrue(d["hookSpecificOutput"]["raw"].startswith(MARK[0]))
 
@@ -847,8 +856,10 @@ class Flow(unittest.TestCase):
         def ask(text):
             tp.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}) + "\n")
             return self.hook("stop", transcript_path=str(tp))
-        good = "```\n\u2577 \u2577\u256d\u2500\u256e \u2502 hi\n```"
+        self.relay_on()
+        good = "```\n\u2577 \u2577\u256d\u2500\u256e\n\u2570\u2500\u2524\u2570\u2500\u256f\n\u2570\u2500\u256f\n```\nhi"
         self.assertIsNone(ask(good))
+        self.assertIsNotNone(ask("hi\n```\n\u2577 \u2577\u256d\u2500\u256e\n```"))            # the mark must come first
         o = ask("Plain words, no banner."); self.assertEqual(o["decision"], "block"); self.assertIn("banner", o["raw"])
         self.assertIsNone(self.hook("stop", transcript_path=str(tp), stop_hook_active=True))   # asked once per turn
         self.assertIn("banner-missing", (self.d / ".yo/log.tsv").read_text())
@@ -1000,7 +1011,7 @@ class Flow(unittest.TestCase):
         self.assertTrue((cmds / "yo-ship.md").exists()); self.assertEqual(g("status", "--porcelain"), "")
 
     def test_stop_checks_only_the_reply_to_the_latest_message(self):
-        tp = self.d / "t.jsonl"
+        tp = self.d / "t.jsonl"; self.relay_on()
         ent = lambda role, content: json.dumps({"type": role, "message": {"role": role, "content": content}})
         old_reply = ent("assistant", [{"type": "text", "text": "```\n\u2577 \u2577\u256d\u2500\u256e \u2502 Installed.\n```"}])
         human = ent("user", "/yo-status")
@@ -1282,6 +1293,32 @@ class Learn(unittest.TestCase):
         self.init()
         body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
         self.assertRegex(body, r"\+- Protect: ~/live/shop, systemctl, rsync|\+- Protect: ~/live/shop, rsync, systemctl")
+
+    def test_init_seeds_the_wiki_from_memory_and_documents(self):
+        home = Path(tempfile.mkdtemp())
+        mem = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.d.resolve())) / "memory"; mem.mkdir(parents=True)
+        (mem / "go-live.md").write_text("---\nname: go-live\ndescription: Paper first\n---\nSee [[paper]] and [[gone]].\n")
+        (mem / "paper.md").write_text("---\nname: paper\n---\nPaper.\n"); (mem / "MEMORY.md").write_text("index")
+        (self.d / "README.md").write_text("# Shop\nSee the go-live note.\n")
+        env = {**os.environ, "HOME": str(home), "PATH": str(self.bin) + ":/usr/bin:/bin"}
+        run = lambda: subprocess.run([sys.executable, str(BIN), "init", str(self.d)], capture_output=True, text=True, env=env, check=True)
+        self.assertIn("seeded 3 note(s)", run().stdout)
+        k = self.d / ".yo/known"
+        self.assertEqual(sorted(p.stem for p in k.glob("*.md")), ["doc-readme-md", "mem-go-live", "mem-paper"])
+        g = (k / "mem-go-live.md").read_text(); self.assertIn("[[mem-paper]]", g); self.assertIn("and gone.", g); self.assertIn("status: unreviewed", g)
+        r = (k / "doc-readme-md.md").read_text(); self.assertIn("Purpose: Shop", r); self.assertIn("[[mem-go-live]]", r)
+        self.assertEqual(self.yo("check").stdout.strip().splitlines()[-1], "ok")
+        o = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "hook", "prompt"], input=json.dumps({"cwd": str(self.d), "session_id": "s", "prompt": "/yo the go-live plan"}),
+                           capture_output=True, text=True, cwd=self.d, env=env).stdout
+        ctx = json.loads(o)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("doc-readme-md", ctx); self.assertIn("mem-go-live (Paper first) (unreviewed)", ctx)
+        (k / "doc-readme-md.md").write_text(r.replace("Purpose: Shop", "Purpose: the shop's guide").replace("status: unreviewed", "status: reviewed"))
+        (self.d / "README.md").write_text("# Shop v2\n"); (mem / "paper.md").unlink()
+        run()
+        r = (k / "doc-readme-md.md").read_text(); self.assertIn("Purpose: the shop's guide", r); self.assertIn("status: reviewed", r)
+        self.assertFalse((k / "mem-paper.md").exists())
+        self.assertNotIn("[[mem-paper]]", (k / "mem-go-live.md").read_text())
+        self.assertEqual(self.yo("check").stdout.strip().splitlines()[-1], "ok")
 
     def test_python_with_uv_lock_uses_uv_run(self):
         (self.d / "package.json").unlink(); (self.d / "pyproject.toml").write_text("[project]\ndeps=['pytest']\n"); (self.d / "uv.lock").write_text("")

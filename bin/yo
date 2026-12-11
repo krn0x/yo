@@ -756,15 +756,16 @@ def retired_versions(root):
 MARK = ["╷ ╷╭─╮", "╰─┤╰─╯", "╰─╯   "]   # a small lowercase "yo"
 
 
-GREEN, RED, RESET = "\x1b[32m", "\x1b[31m", "\x1b[0m"
+GREEN, RED, YELLOW, RESET = "\x1b[32m", "\x1b[31m", "\x1b[33m", "\x1b[0m"
 
 
 def banner(text, colour=True):
     """The yo mark on top, the message below it as ordinary lines (SPEC section 7). A hook-drawn result colours its
     done or refused mark when Claude Code renders colour (C-054)."""
-    if colour:
-        text = re.sub(r"^✓", GREEN + "✓" + RESET, text, count=1)
-        text = re.sub(r"^✗", RED + "✗" + RESET, text, count=1)
+    if colour:   # the whole message: green after ✓, red after ✗, a ⚠ line yellow; set again on every line (C-055)
+        base = GREEN if text.startswith("✓") else RED if text.startswith("✗") else ""
+        text = "\n".join((YELLOW if l.startswith("⚠") else base) + l + RESET if l and (base or l.startswith("⚠")) else l
+                         for l in text.split("\n"))
     return "\n".join(m.rstrip() for m in MARK) + "\n" + text
 
 

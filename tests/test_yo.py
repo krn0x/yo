@@ -119,7 +119,8 @@ class Flow(unittest.TestCase):
         self.assertEqual(o["decision"], "block"); self.assertNotIn("_text", o)
         lines = o["raw"].splitlines()
         for i in range(3): self.assertEqual(lines[i], MARK[i].rstrip())
-        self.assertTrue(lines[3].startswith("\x1b[31m\u2717\x1b[0m "), lines[3])   # a red refused mark
+        self.assertTrue(lines[3].startswith("\x1b[31m\u2717 ") and lines[3].endswith("\x1b[0m"), lines[3])   # all red
+        self.assertTrue(all(l.startswith("\x1b[31m") for l in lines[3:] if l), lines)
         self.assertNotIn("\u2502", o["raw"])
         self.relay_on(); o = self.prompt("hello")                # phone mode: relayed, Claude draws the banner
         self.assertTrue(o["relayed"]); self.assertTrue(o["raw"].startswith("\u2717 "))

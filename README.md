@@ -6,7 +6,19 @@ Yo is for anyone who wants to build and ship things in a spec-driven way: an app
 
 Claude's memory is an unreviewed set of notes the model writes and consults at its own discretion; Yo adds a provenance-typed graph, written deterministically by hooks from the human's verbatim words and human-approved changes, versioned against one source of truth (`SPEC.md`), and injects each item's linked neighbours into the model's context on every command.
 
-No wrapper: you keep using `claude`. Yo is hooks, ten slash commands and one Python file (standard library only).
+No wrapper: you keep using `claude`. Yo is hooks, eleven slash commands and one Python file (standard library only).
+
+## What it looks like
+
+```
+/yo should the app remember the last search?     talk it through; Claude reads, writes nothing
+/yo-propose                                      Claude drafts the change to SPEC.md; you read it whole
+/yo-approved                                     you approve: SPEC.md changes, and only now
+/yo-build                                        Claude builds it on its own branch and runs your tests
+/yo-ship                                         tested, merged, tagged: it is now part of your work
+```
+
+Nothing happens that you did not type. Claude never edits `SPEC.md`, builds or releases on its own, and each step is kept, linked to the one before, so later Claude can see how you got here.
 
 ## Why Yo
 
@@ -22,14 +34,26 @@ As far as their documentation describes, neither tool records the conversations,
 ## Install
 
 ```
-git clone <this repo> ~/yo && ~/yo/install.sh   # once: puts `yo` on your PATH
+git clone <the Yo repository> yo && yo/install.sh   # once: puts `yo` on your PATH
 cd your-project && yo init                     # sets Yo up in a project
 claude                                         # start Claude Code as usual
 ```
 
 `yo init` only installs: it runs no model and proposes nothing, and ends with "Start `claude` here and say `/yo`." Setup happens in Claude, where you see it. On your first `/yo`, Claude reads your project's documents and configuration (never your source code; `CLAUDE.md` too, without Yo's own block), tells you what it found for Build, Test and Ship, the main branch and Protect, and asks about what is still open, one question at a time (Build, then Test, then Ship; "none" is an answer). Until then the status line says `not set up: say /yo`, and `/yo-build` and `/yo-ship` say the same. When you're happy, say `/yo-propose`: Claude drafts the "Build, test and ship" section (or a first `SPEC.md`) as an ordinary proposal with nothing to build, and writes where each line came from in `.yo/init-report.md`, not in your spec. `/yo-approved` takes it once no part says `Unknown.`, and runs your tests once in the background, so any test already failing is on record as known from the start. `yo init` also seeds Yo's notes from Claude's memory for the project and from your documents, marked unreviewed until you confirm them.
 
-Later, `yo init --update` refreshes Yo in a project and tells you when a new Claude Code session is needed.
+Later, `yo self-update` updates Yo itself, and `yo init --update` refreshes it in a project and tells you when a new Claude Code session is needed.
+
+The `yo` commands you type in a terminal are few:
+
+| Command | What it does |
+|---|---|
+| `yo init` | Sets Yo up in the current project. It installs and nothing more. |
+| `yo init --update` | Refreshes Yo's files in a project. |
+| `yo self-update` | Updates Yo itself; then run `yo init --update` in each project. |
+| `yo show-proposal` | Shows the whole proposed `SPEC.md`, so you approve the spec, not a diff. |
+| `yo uninstall` | Removes everything Yo added. Your `SPEC.md` and your code stay. |
+
+Everything else you do inside Claude Code, with the commands below.
 
 ## How you work
 
@@ -38,11 +62,11 @@ Every message you send starts with one of eleven commands:
 | Command | What it does |
 |---|---|
 | `/yo <message>` | Talk about the spec: ideas, questions, problems. Claude reads what it needs and writes nothing: no edits, no commands that change anything. |
-| `/yo-propose` | Claude drafts one proposal from the conversation. Read the whole proposed `SPEC.md` with `.yo/scripts/yo show-proposal` (it is also kept in `.yo/PROPOSED-SPEC.md`, for an editor pane or Obsidian): you approve the spec, not a diff. |
+| `/yo-propose` | Claude drafts one proposal from the conversation. Read the whole proposed `SPEC.md` with `yo show-proposal` (it is also kept in `.yo/PROPOSED-SPEC.md`, for an editor pane or Obsidian): you approve the spec, not a diff. |
 | `/yo-approved` | Applies the proposal to `SPEC.md` and commits it. Only you can do this. A proposal that only rewords the spec, with nothing to build, is done right there. |
 | `/yo-rejected [reason]` | Rejects the proposal; the conversation carries on. |
-| `/yo-build` | Claude builds the approved change on its own branch and runs the tests. `/yo-build fix: <defect>` fixes something that breaks the spec. |
-| `/yo-ship` | Tests, merges and tags the built change. `/yo-ship roll it back` returns to the previous version. |
+| `/yo-build` | Claude builds the approved change on its own branch, runs the tests and commits what it built there. Your own work is not changed yet; read it with `git diff main...build/C-n` if you want. `/yo-build fix: <defect>` fixes something that breaks the spec. |
+| `/yo-ship` | Tests, merges and tags the built change, then tidies the finished build branch. `/yo-ship roll it back` returns to the previous version; if it was the first release there is nothing earlier, so Yo says so and offers to take the project back to before it, after you confirm. |
 | `/yo-try <text>` | Starts an experiment in its own git worktree, or continues the open one. It stays open until you say it is done. |
 | `/yo-do <what>` | A one-off job outside this project, such as installing Yo somewhere or setting up another folder. Claude lists the exact actions first, then does only those. It never touches this project; changes here go through `/yo-propose`. |
 | `/yo-park-it <text>` | Notes an idea for later. With no text, parks the current conversation so you can start a new one. |
@@ -99,14 +123,14 @@ Experiments hold real work (long-running jobs, downloaded data, generated output
 
 ## Releasing
 
-Your spec's "Build, test and ship" section names the test command (`- Test: `your test command``) and, only if you want one, a deploy step (`- Deploy (outward): `command``). Yo turns these into scripts. Shipping refuses to go ahead without tests, or if the main branch moved since the build started, so what ships is what was tested. When tests fail, builds and shipping name the failures that were already there at setup as known. A spec that still has the older "Build and release" section keeps working; `yo init --update` proposes the new form.
+Your spec's "Build, test and ship" section names the test command (`- Test: `your test command``) and, only if you want one, a deploy step (`- Deploy (outward): `command``). Yo turns these into scripts. Shipping refuses to go ahead without tests, or if the main branch moved since the build started, so what ships is what was tested. When tests fail, builds and shipping name the failures that were already there at setup as known. If the test command itself could not run (a tool it needs is missing), Yo says so and why, and records no failures. A spec that still has the older "Build and release" section keeps working until you next say `/yo`, when Claude proposes the new form.
 
 ## Safety
 
 - While Yo is on, Claude can't write outside your project (except its own memory and plans folders), except under `/yo-do`, which works only outside it and lists every place it writes before acting.
 - `/yo` is read-only: the hook blocks every file write and every shell command that isn't a plain read (`cat`, `grep`, `ls`, `git log`, `git remote -v`, `git tag -l` and the like).
-- A `- Protect:` line in "Build, test and ship" lists folders and commands Yo must never touch, for example `~/projects/app-live, systemctl, rsync`. It holds even while Yo is off. It is a tripwire, not a sandbox: a script can still reach a protected place without naming it.
-- `yo init` proposes the branch your documents say work happens on as Yo's main branch, never the one that is live, and renames no branch. Run in a clone of a folder on your machine, it protects that original folder too, and when anything is protected it recommends Claude Code's `/sandbox`.
+- A `- Protect:` line in "Build, test and ship" lists folders and commands Yo must never touch, for example `/srv/app-live, systemctl, rsync`. It holds even while Yo is off. It is a tripwire, not a sandbox: a script can still reach a protected place without naming it.
+- In the setup conversation, Claude proposes the branch your documents say work happens on as Yo's main branch, never the one that is live, and renames no branch. If the project is a clone of another folder on your machine, that original is protected too, and when anything is protected Claude recommends Claude Code's `/sandbox`.
 
 ## Remove it
 
@@ -115,4 +139,3 @@ Your spec's "Build, test and ship" section names the test command (`- Test: `you
 ## More
 
 - [SPEC.md](SPEC.md): the full specification, which is also how Yo itself is built.
-- Run Yo's own tests with `python3 -I -m unittest discover -s tests`.

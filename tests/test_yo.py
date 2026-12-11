@@ -1353,6 +1353,10 @@ class Gate(Flow):
         self.assertIn("echo up", (self.d / ".yo/scripts/deploy.sh").read_text())
         self.assertEqual(json.loads((self.d / ".yo/config.json").read_text())["protect"], ["~/live", "systemctl"])
 
+    def test_approval_copies_the_main_branch_line(self):   # C-071
+        self.approve_br("- Test: `echo ok`\n- Main branch: `develop` (the documents say work happens on `develop`)")
+        self.assertEqual(json.loads((self.d / ".yo/config.json").read_text())["main"], "develop")
+
     def test_approval_refuses_a_vague_or_protected_section(self):
         self.assertIn("exactly one command", self.approve_br("- Test: `a` or `b`")["reason"])
         self.assertNotIn("- Test: `a` or `b`", (self.d / "SPEC.md").read_text())
@@ -1548,6 +1552,33 @@ class Learn(unittest.TestCase):
         self.init()
         body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
         self.assertIn("~/backups/shop", body); self.assertNotIn("~/.claude", body)
+
+    def proposal(self): return (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
+
+    def test_init_proposes_the_work_branch_never_the_live_one(self):   # C-071
+        sh = lambda *a: subprocess.run(a, cwd=self.d, check=True, capture_output=True)
+        sh("git", "branch", "develop")
+        (self.d / "CLAUDE.md").write_text("# Rules\nmain is what live runs, develop is all work.\n")
+        out = self.init().stdout
+        self.assertIn("+- Main branch: `develop` (the documents say work happens on `develop` and that `main` is what is live", self.proposal())
+        self.assertIn("main branch proposed: develop", out); self.assertIn("no branch is renamed", out)
+        self.assertEqual(subprocess.run(["git", "branch", "--show-current"], cwd=self.d, capture_output=True, text=True).stdout.strip(), "main")
+        self.assertNotIn("develop", json.loads((self.d / ".yo/config.json").read_text())["main"])   # only approval sets it
+
+    def test_init_marks_an_unsettled_main_branch_unknown(self):
+        self.init()
+        self.assertIn("+- Main branch: `main` (unknown: the documents do not say", self.proposal())
+
+    def test_a_clone_protects_its_original_and_recommends_sandbox(self):   # C-071
+        copy = Path(tempfile.mkdtemp()) / "copy"
+        subprocess.run(["git", "clone", "-q", str(self.d), str(copy)], check=True)
+        subprocess.run(["git", "config", "user.email", "t@t"], cwd=copy); subprocess.run(["git", "config", "user.name", "t"], cwd=copy)
+        env = {**os.environ, "PATH": str(self.bin) + ":/usr/bin:/bin"}
+        out = subprocess.run([sys.executable, str(BIN), "init", str(copy)], capture_output=True, text=True, env=env, check=True).stdout
+        st = json.loads((copy / ".yo/state.json").read_text())
+        body = (copy / f".yo/changes/{st['proposal']}.md").read_text()
+        self.assertRegex(body, r"\+- Protect: " + re.escape(str(self.d)) + r"[ ,(]")
+        self.assertIn("run Claude Code's /sandbox", body); self.assertIn("run Claude Code's /sandbox", out)
 
     def test_python_with_uv_lock_uses_uv_run(self):
         (self.d / "package.json").unlink(); (self.d / "pyproject.toml").write_text("[project]\ndeps=['pytest']\n"); (self.d / "uv.lock").write_text("")

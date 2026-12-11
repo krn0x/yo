@@ -533,13 +533,14 @@ def br_section(spec_text):
 
 LINE_RE = lambda label: re.compile(r"^\s*[-*]\s*\**\s*" + label + r"\s*\**\s*:\s*\**\s*(.*)$", re.M | re.I)
 TEST_LINE, DEPLOY_LINE, PROTECT_LINE = LINE_RE(r"Test"), LINE_RE(r"Deploy\s*\(outward\)"), LINE_RE(r"Protect")
+MAIN_LINE = LINE_RE(r"Main\s+branch")
 
 
 def release_plan(spec_text, root=None):
     """The Build and release section read as Yo runs it (SPEC section 10): test command ("none" allowed), deploy command
     (only from a `- Deploy (outward):` line), protect entries, and problems that make /yo-approved refuse."""
     sect = br_section(spec_text)
-    plan = {"test": None, "deploy": None, "protect": [], "problems": []}
+    plan = {"test": None, "deploy": None, "protect": [], "main": None, "problems": []}
     if sect is None:
         return plan
     t = TEST_LINE.search(sect)
@@ -563,6 +564,10 @@ def release_plan(spec_text, root=None):
     if pl:
         raw = re.sub(r"\(.*?\)", "", pl.group(1))
         plan["protect"] = [x.strip().strip("`").strip() for x in re.split(r"[,;]", raw) if x.strip().strip("`").strip()]
+    mb = MAIN_LINE.search(sect)
+    if mb:   # `- Main branch: `develop` (why)`: the branch Yo builds from and ships into (C-071)
+        name = re.findall(r"`([^`]+)`", mb.group(1)) or re.findall(r"[\w./-]+", re.sub(r"\(.*?\)", "", mb.group(1)))
+        plan["main"] = name[0].strip() if name else None
     for k in ("test", "deploy"):
         c = plan[k]
         if c and c != "none":
@@ -624,8 +629,10 @@ def write_release_scripts(root):
     cfg = root / WORK / "config.json"
     try:
         c = json.loads(cfg.read_text()) if cfg.exists() else {}
-        if c.get("protect") != plan["protect"]:
+        if c.get("protect") != plan["protect"] or (plan["main"] and c.get("main") != plan["main"]):
             c["protect"] = plan["protect"]
+            if plan["main"]:
+                c["main"] = plan["main"]
             cfg.write_text(json.dumps(c, indent=2) + "\n")
     except (OSError, ValueError):
         pass
@@ -2175,10 +2182,81 @@ def scan_protect(proj, files):
         for w in PROTECT_WORDS:
             if re.search(r"(?<![\w.-])" + w + r"(?![\w-])", t) and w not in words:
                 words.append(w)
+    for o in clone_origins(proj):   # a trial copy protects the folder it was cloned from (C-071)
+        if o not in found:
+            found.insert(0, o)
     return found + words
 
 
+def clone_origins(proj):
+    """The local folders this repo was cloned from (remotes that are paths on this machine), written with `~`."""
+    out, home = [], str(Path.home())
+    for name in git(proj, "remote").stdout.split():
+        url = git(proj, "remote", "get-url", name).stdout.strip()
+        url = url[7:] if url.startswith("file://") else url
+        if not url or not (url.startswith(("/", "~")) or url.startswith(".")):
+            continue
+        full = os.path.normpath(os.path.join(str(proj), os.path.expanduser(url)))
+        if full.endswith("/.git"):
+            full = full[:-5]
+        if Path(full).is_dir() and Path(full).resolve() != Path(proj).resolve():
+            short = "~" + full[len(home):] if full.startswith(home + "/") else full
+            if short not in out:
+                out.append(short)
+    return out
+
+
+LIVE_WORDS = re.compile(r"\b(live|production|prod|deployed|deploys|deploy|release|released|releases|releasing)\b", re.I)
+WORK_WORDS = re.compile(r"\b(work|works|working|development|day-to-day|integration)\b", re.I)
+
+
+def propose_main(proj, files):
+    """The branch Yo builds from and ships into, from the documents and CLAUDE.md (C-071): a branch they say work
+    happens on and never one they say is live. Returns (branch, why, settled)."""
+    proj = Path(proj)
+    heads = git(proj, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split()
+    remote = [r.split("/", 1)[1] for r in git(proj, "for-each-ref", "--format=%(refname:short)", "refs/remotes").stdout.split() if "/" in r]
+    heads += [r for r in remote if r != "HEAD" and r not in heads]   # a fresh clone has one local branch; the docs name the rest
+    live, work = {}, {}
+    for f in list(files) + ["CLAUDE.md"]:
+        try:
+            t = (proj / f).read_text(errors="ignore")
+        except OSError:
+            continue
+        t = re.sub(r"<!-- yo:begin.*?<!-- yo:end -->", "", t, flags=re.S)
+        for clause in re.split(r"[,;.()\n]|—| - ", t):
+            for h in heads:
+                if not re.search(r"(?<![\w/.-])`?" + re.escape(h) + r"`?(?![\w/-])", clause):
+                    continue
+                rest = clause
+                for other in heads:
+                    rest = re.sub(r"(?<![\w/.-])" + re.escape(other) + r"(?![\w/-])", " ", rest)
+                if LIVE_WORDS.search(rest):
+                    live[h] = live.get(h, 0) + 1
+                if WORK_WORDS.search(rest):
+                    work[h] = work.get(h, 0) + 1
+    cands = sorted((h for h in work if h not in live), key=lambda h: (-work[h], h not in ("develop", "dev"), h))
+    if cands:
+        h = cands[0]
+        lv = sorted(live)
+        local = git(proj, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split()
+        why = (f"the documents say work happens on `{h}`" + (f" and that {', '.join('`' + x + '`' for x in lv)} is what is live" if lv else "")
+               + "; Yo builds from it and ships into it, and going live stays your own step"
+               + ("" if h in local else f"; it is only on the remote now: run `git switch {h}` before building"))
+        return h, why, True
+    guess = "main" if "main" in heads else "master" if "master" in heads else (current_branch(proj) or "main")
+    if guess in live:
+        why = (f"unknown: the documents say `{guess}` is what is live and name no branch for work; "
+               "write the branch you work on here before approving")
+    else:
+        why = "unknown: the documents do not say which branch work happens on; confirm or change it before approving"
+    return guess, why, False
+
+
 LAST_PURPOSES = {}   # path -> one-line purpose, from the analysis run (C-054)
+LAST_INIT = {}       # what the last learn_project proposed: "main" (branch, why) and "protect" (C-071)
+SANDBOX_NOTE = ("Protect is a tripwire, not a sandbox: a script can reach these without naming them, "
+                "so run Claude Code's /sandbox in this project too")
 SEED_TOUCHED = []    # the seeded notes the last seed_known() wrote anew, changed or removed
 PURPOSE_MARK = "<!-- yo-purposes -->"
 
@@ -2372,10 +2450,16 @@ def learn_project(proj, update=False, analyse=True):
             out, _ = split_purposes(proj, out)
             if out and BR_RE.search(out):
                 body, how = [l for l in out.splitlines() if l.strip() and not BR_RE.match(l)], "by reading the project's documents with `claude`"
-    body = [l for l in body if not SRC_LINE.search(l) and not PROTECT_LINE.match(l)]
+    body = [l for l in body if not SRC_LINE.search(l) and not PROTECT_LINE.match(l) and not MAIN_LINE.match(l)]
+    if (proj / ".git").exists():
+        mb, why, _ = propose_main(proj, files)
+        LAST_INIT["main"] = (mb, why)
+        body.append(f"- Main branch: `{mb}` ({why})")
     prot = scan_protect(proj, files)
+    LAST_INIT["protect"] = prot
     if prot:
-        body.append("- Protect: " + ", ".join(prot) + " (named in the documents: places and commands Yo must never touch; edit before approving)")
+        body.append("- Protect: " + ", ".join(prot) + " (named in the documents, or the folder this copy was cloned from: places and "
+                    "commands Yo must never touch; edit before approving. " + SANDBOX_NOTE + ")")
     section = build_section(proj, files, body)
     if first:
         text = full if full else ("# " + proj.name + "\n\nStatus: first draft written at `yo init`" + " " + how + ". Overview and behaviour are not filled in yet: "
@@ -2657,8 +2741,13 @@ def cmd_init(args):
     if nk:
         print(f"  seeded notes in .yo/known/ (from Claude's memory and your documents): {nk} new, changed or removed; "
               f"{unrev} still unreviewed" + ("; /yo lets you correct them" if unrev else ""))
-    if cj.get("main"):
+    if LAST_INIT.get("main"):
+        mb, why = LAST_INIT["main"]
+        print(f"  main branch proposed: {mb} ({why}). /yo-approved puts it in .yo/config.json; no branch is renamed")
+    elif cj.get("main"):
         print(f"  main branch: {cj['main']} (change \"main\" in .yo/config.json if that is wrong)")
+    if LAST_INIT.get("protect"):
+        print(f"  protect proposed: {', '.join(LAST_INIT['protect'])}. {SANDBOX_NOTE}.")
     if plan["problems"]:
         print("  Build and release: " + "; ".join(plan["problems"]))
     if update and in_git:

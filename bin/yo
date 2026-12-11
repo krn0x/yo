@@ -917,7 +917,7 @@ def status_text(root, st):
         "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
         "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
-    ] + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + ([""] + setup_summary(root, st["proposal"]) if is_setup(root, st["proposal"]) else []))
+    ] + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
 
 
 SETUP_TITLES = ("Yo's first SPEC for this project", "Yo adds Build and release", "Yo updates Build and release",
@@ -926,7 +926,8 @@ PARTS = ("Build", "Test", "Ship")
 
 
 def is_setup(root, pid):
-    """True when the proposal is the one `yo init` left, or Claude's revision of it from the setup conversation (C-074, C-076)."""
+    """True when the proposal is the setup proposal: the Build, test and ship section drafted in the setup conversation (C-077),
+    or one an older `yo init` left."""
     p = item_path(root, pid) if pid else None
     if not (p and p.exists()):
         return False
@@ -963,32 +964,36 @@ def unknown_parts(spec_text):
     return [k for k in PARTS if k not in parts or re.search(r"(?mi)^\s*(?:[-*]\s*)?unknown\.\s*$", parts[k])]
 
 
-def setup_summary(root, pid):
-    """The setup proposal in plain words: what it adds, the three lines worth checking, and the parts still unknown (SPEC section 6)."""
-    meta, body = read_fm(item_path(root, pid))
-    added = [l[1:] for l in body.splitlines() if l.startswith("+") and not l.startswith("+++")]
-    def line(label):
-        rx = LINE_RE(label)
-        for l in added:
-            m = rx.match(l)
-            if m:
-                return oneline(m.group(1).strip(), 220)
-        return "not in the proposal"
-    first = meta.get("title") == SETUP_TITLES[0]
-    st = load(root)
-    unknown = unknown_parts(proposed_spec(root, st)[0]) if st.get("proposal") == pid else []
-    return [f"{pid} is Yo's setup proposal: Yo read your documents (not your code) and wrote "
-            + (f"a first SPEC.md for this project, ending in a {BR_TITLE} section." if first
-               else f"a {BR_TITLE} section for your SPEC.md: how the project is built, what must pass before a ship, and how it ships."),
-            "Nothing happens until you approve it. Worth checking:",
-            "  Main branch: " + line(r"Main\s+branch"),
-            "  Protect: " + line("Protect"),
-            "  Test: " + line("Test"),
-            ("Still Unknown: " + ", ".join(unknown) + ". Yo asks about each in /yo, one question at a time; /yo-propose then revises the "
-             "proposal, and it can be approved once none says Unknown." if unknown else "Every part (Build, Test, Ship) is settled."),
-            f"Read the whole proposed SPEC.md: {SHOW_PROPOSAL}. /yo-approved takes it into SPEC.md; /yo-rejected drops it."]
+def setup_needed(root):
+    """Why the next /yo is the setup conversation (SPEC section 6): "missing" (no Build, test and ship section), "stale" (a file
+    it was learned from changed) or "old" (still the old Build and release form); None when the project is set up."""
+    rs = release_state(root)
+    if rs != "ok":
+        return rs
+    p = Path(root) / "SPEC.md"
+    return "old" if not BR_NEW_RE.search(p.read_text()) else None
 
 
+SETUP_WHY = {"missing": f"SPEC.md has no {BR_TITLE} section yet",
+             "stale": f"a file the {BR_TITLE} section was learned from has changed",
+             "old": "SPEC.md still has the old Build and release section"}
+NOT_SET_UP = "Yo isn't set up for this project yet: say /yo to start."
+
+SETUP_START = ("This is the setup conversation (SPEC section 6): {why}. Setup happens here, in the open, never in `yo init`. "
+               "Read the project's documents and configuration yourself, never its source code: README, docs/, decision records, "
+               "CHANGELOG, CONTRIBUTING, manifests, lockfiles, CI configuration, Makefile, script headers, git tags and commits, and "
+               "CLAUDE.md without Yo's block. `.yo/scripts/yo setup-facts` lists those files and what Yo's own scan finds (the "
+               "configuration's commands, the main branch, Protect candidates). Tell the human in plain words what you found for "
+               "Build, Test, Ship, the main branch and Protect (say you read documents, not code), then ask about what is still "
+               "open, one short question, in this order: Build, then Test, then Ship. When nothing is open, tell them to say "
+               "/yo-propose, and that they will approve it with /yo-approved.")
+SETUP_PROPOSE = ("This proposal is the setup proposal (SPEC section 6): {why}. Draft the {title} section from the setup "
+                 "conversation (a first SPEC.md if it has only a title: purpose, behaviour, structure, then the section): three parts "
+                 "`### Build`, `### Test` (with exactly one `- Test: ` line holding one command in backticks), `### Ship` (with "
+                 "`- Main branch:` and `- Protect:`, and `- Deploy (outward):` only if there is one), commands and steps only, "
+                 "`Unknown.` where nothing is settled, and the `<!-- yo-sources: … -->` line that `.yo/scripts/yo setup-facts` "
+                 "prints, right under the heading. Write .yo/init-report.md: the documents read, the evidence for each line, what "
+                 "is left open. The proposal is `build: none`; `yo diff` marks it as the setup proposal.")
 SETUP_ASK = ("This is the setup conversation (SPEC section 6): the setup proposal still says `Unknown.` for {parts}. Ask the human "
              "about them one phase at a time, in this order: Build, then Test, then Ship, one short question for the first part "
              "still unknown, and nothing else. Their answer is their own, recorded verbatim; \"none\" is an answer (`Build: none, no "
@@ -1152,13 +1157,10 @@ def on_prompt(root, data):
     continuing = bool(cur and name == cur["cmd"] and cur.get("awaiting"))
     if name in ("yo-build", "yo-ship") and not continuing and not (name == "yo-ship" and not st["candidate"]):
         rs = release_state(root)
-        if rs == "missing":
-            return reject(f"/{name} didn't run: SPEC.md has no '{BR_TITLE}' section yet. "
-                          "Yo writes it at init as a proposal: type /yo-approved if one is waiting, "
-                          "or run `yo init --update` to get one.")
-        if rs == "stale":
-            return reject(f"/{name} didn't run: a file the '{BR_TITLE}' section was learned from has changed. "
-                          "Run `yo init --update` to get a proposal that updates it, then /yo-approved.")
+        if rs != "ok":
+            waiting = (f" Its setup proposal {st['proposal']} is waiting: {SHOW_PROPOSAL} to read it, /yo-approved to take it."
+                       if is_setup(root, st["proposal"]) else "")
+            return reject(f"/{name} didn't run: {NOT_SET_UP[:-1]} ({SETUP_WHY[rs]})." + waiting)
 
     # /yo and /yo-propose last one turn: a new human message means that turn is over, even if its Stop never cleared it
     if cur and cur["cmd"] in ("yo", "yo-propose", "yo-do") and not cur.get("awaiting"):
@@ -1296,6 +1298,9 @@ def on_prompt(root, data):
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
         note = (entered + " " if entered else "") + note
+        why = setup_needed(root)
+        if why and not is_setup(root, st["proposal"]):
+            note += " " + SETUP_START.format(why=SETUP_WHY[why])
         return context(f"[yo] {note} File: .yo/threads/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only, and read-only: read anything, write nothing (no file edits, no prototype, no command that "
                        f"changes anything here or elsewhere; the hook records the thread). Write no proposal (the human uses /yo-propose). "
@@ -1326,7 +1331,8 @@ def on_prompt(root, data):
                        f"has nothing to build. Your reply names {SHOW_PROPOSAL} first, as the way to read the whole proposed spec, "
                        f"and only then gives a one-line summary; never point to the change file or its diff. "
                        f"Make `Thread: {t}` the first line after the yo mark. "
-                       f"Do not end with a status line." + related_line(root, t, args))
+                       + (SETUP_PROPOSE.format(why=SETUP_WHY[setup_needed(root)], title=BR_TITLE) + " " if setup_needed(root) else "")
+                       + f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-rejected":
         prop = st["proposal"]
@@ -1678,7 +1684,7 @@ def protected(rel):
 def allowed_text(c, i):
     """What a command may write, in words, for a write denial."""
     return {"yo": "nothing may change: /yo only reads and talks. /yo-propose drafts a change to this project; /yo-do does a job outside it",
-            "yo-propose": f"only .yo/threads/{i}/, .yo/changes/ and the seeded notes in .yo/known/ may change",
+            "yo-propose": f"only .yo/threads/{i}/, .yo/changes/, the seeded notes in .yo/known/ and .yo/init-report.md may change",
             "yo-do": "nothing in this project may change: /yo-do works only outside it (its folder under the temp folder, and the places it listed)",
             "yo-try": f"only .yo/try/{i}/ may change" if i else "nothing may change until the experiment is started or resumed (yo try-new or yo try-resume)",
             "yo-build": f"only the product files and .yo/changes/{i}.md may change",
@@ -1690,7 +1696,7 @@ def cmd_allows(c, i, rel):
     if c in ("yo", "yo-do"):   # /yo is read-only; /yo-do never writes this project (C-074)
         return False
     if c == "yo-propose":
-        return rel.startswith((f".yo/threads/{i}/", ".yo/changes/", ".yo/known/"))
+        return rel.startswith((f".yo/threads/{i}/", ".yo/changes/", ".yo/known/")) or rel == ".yo/init-report.md"
     if c == "yo-try":
         return bool(i) and rel.startswith(f".yo/try/{i}/")
     if c == "yo-build":
@@ -1752,7 +1758,7 @@ READ_CMDS = {"cat", "head", "tail", "ls", "find", "grep", "egrep", "fgrep", "rg"
              "cd", "echo", "printf", "sort", "uniq", "cut", "tr", "nl", "column", "comm", "cmp", "basename", "dirname",
              "realpath", "readlink", "du", "df", "which", "type", "date", "true", "tree", "jq", "md5sum", "sha256sum", "git", "yo"}
 READ_GIT = {"log", "show", "diff", "status", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog", "describe", "tag", "remote"}
-READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal"}
+READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal", "setup-facts"}
 
 
 def readonly_bash(command):
@@ -2036,19 +2042,10 @@ def cmd_hook(ev):
                 st["intro_sid"] = data.get("session_id")
                 save(root, st)
             if not st.get("off") and out.get("hookSpecificOutput", {}).get("additionalContext") is not None \
-                    and is_setup(root, st.get("proposal")) and st.get("setup_sid") != data.get("session_id"):
-                out["hookSpecificOutput"]["additionalContext"] += (
-                    "\nBefore anything else, explain Yo's setup proposal to the human in plain words, from this summary "
-                    "(they need not know what a C-number is), and say nothing happens until they approve it:\n"
-                    + "\n".join(setup_summary(root, st["proposal"])))
-            if not st.get("off") and out.get("hookSpecificOutput", {}).get("additionalContext") is not None \
                     and (st.get("current") or {}).get("cmd") == "yo" and is_setup(root, st.get("proposal")):
                 unk = unknown_parts(proposed_spec(root, st)[0])
                 if unk:
                     out["hookSpecificOutput"]["additionalContext"] += "\n" + SETUP_ASK.format(parts=", ".join(unk))
-                st = load(root)
-                st["setup_sid"] = data.get("session_id")
-                save(root, st)
     except Exception as e:   # a hook that crashes fails open; log it, show it in /yo-status, and block a prompt instead
         msg = f"{ev}: {type(e).__name__}: {e}"[:200]
         try:
@@ -2100,12 +2097,13 @@ def cmd_statusline():
         doing = "idle"
     queued = [c for c in st["to_build"] if not (cur and cur.get("id") == c)]   # the one being built is "doing", not waiting
     if st["proposal"]:
-        waiting = (f"Yo's setup proposal {st['proposal']}: /yo-status to read it" if is_setup(root, st["proposal"])
-                   else f"{st['proposal']} proposed: approve or reject")
+        waiting = f"{st['proposal']} proposed: approve or reject"
     elif st["candidate"]:
         waiting = f"{st['candidate']} built: ready to ship"
     elif queued:
         waiting = (f"{queued[0]} approved" if len(queued) == 1 else f"{len(queued)} changes approved") + ": ready to build"
+    elif release_state(root) != "ok":   # the old Build and release form still works: it is set up (SPEC section 10)
+        waiting = "not set up: say /yo"
     else:
         waiting = "nothing waiting"
     parts = ["yo", doing] + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"live {st['live'] or '-'}"]
@@ -2473,37 +2471,6 @@ OLD_PART = {"build": "Build", "run": "Build", "test": "Test", "tests": "Test", "
             "outward": "Ship", "deploy": "Ship", "publish": "Ship", "dry": "Ship", "rollback": "Ship"}
 
 
-def parts_from_draft(text):
-    """{Build|Test|Ship: [lines]} and evidence from Claude's draft of the section: the new `###` form, or an old flat list,
-    sorted into parts by label. `(source: …)` notes move to the evidence; `unknown` lines are dropped (the part says Unknown.)."""
-    parts, evidence = {k: [] for k in PARTS}, []
-    sect = br_section(text) if text else None
-    if sect is None:
-        return None, []
-    cur = None
-    for l in sect.splitlines():
-        h = re.match(r"^###\s+(.*?)\s*$", l)
-        if h:
-            cur = next((k for k in PARTS if h.group(1).lower().startswith(k.lower())), None)
-            continue
-        if not l.strip() or SRC_LINE.search(l) or MAIN_LINE.match(l) or PROTECT_LINE.match(l):
-            continue
-        src = re.search(r"\s*\((?:source|sources|from):\s*([^)]*)\)\s*$", l, re.I)
-        line = l[:src.start()] if src else l
-        if re.match(r"^\s*(?:[-*]\s*)?unknown\.?\s*$", line, re.I):
-            continue
-        lab = re.match(r"^\s*[-*]\s*\**\s*([\w ()]+?)\s*\**\s*:\s*(.*)$", line)
-        if lab and re.match(r"(?i)unknown\b", lab.group(2).strip()):
-            continue
-        part = cur or (OLD_PART.get(lab.group(1).split()[0].lower()) if lab else None) or "Build"
-        if not line.lstrip().startswith(("-", "*")) and not cur:
-            continue   # prose of the old form
-        parts[part].append(line.rstrip())
-        if src:
-            evidence.append(f"{line.strip()}, from {src.group(1).strip()}")
-    return parts, evidence
-
-
 def build_section(proj, files, parts):
     """The section in its one form (SPEC section 10): three short parts, commands and steps only, `Unknown.` where nothing is known."""
     fp = fingerprint(proj, files)
@@ -2515,61 +2482,14 @@ def build_section(proj, files, parts):
     return "\n".join(out) + "\n"
 
 
-PROGRESS = {"on": False, "n": 0, "total": 5}
+PROGRESS = {"on": False, "n": 0, "total": 3}
 
 
 def step(text):
-    """`[n/5] text` as init's next step starts, so a slow step never looks like a hang (SPEC section 10)."""
+    """`[n/3] text` as init's next step starts (SPEC section 10)."""
     if PROGRESS["on"]:
         PROGRESS["n"] += 1
         print(f"[{PROGRESS['n']}/{PROGRESS['total']}] {text}", flush=True)
-
-
-CLAUDE_LIMIT = int(os.environ.get("YO_CLAUDE_LIMIT", "600"))   # seconds: init stops `claude` after 10 minutes
-
-
-def ask_claude(proj, prompt, label="reading the documents with Claude…"):
-    """Run the human's own `claude` in print mode, read tools only, from a neutral folder (so the project's own hooks do not fire).
-    Shows the elapsed time every second on a terminal; stops it after CLAUDE_LIMIT and says so in one line."""
-    exe = shutil.which("claude")
-    if not exe:
-        return None
-    tty = PROGRESS["on"] and sys.stdout.isatty()
-    t0 = time.time()
-    clock = lambda: f"{int(time.time() - t0) // 60}:{int(time.time() - t0) % 60:02d}"
-    with tempfile.TemporaryDirectory() as neutral, tempfile.TemporaryFile("w+") as outf:
-        try:
-            pr = subprocess.Popen([exe, "-p", prompt, "--allowedTools", "Read,Glob,Grep", "--add-dir", str(proj)],
-                                  cwd=neutral, stdout=outf, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
-        except OSError as e:
-            if PROGRESS["on"]:
-                print(f"  `claude` could not start ({e}): writing the proposal from the detected files alone, the rest Unknown.")
-            return None
-        while True:
-            try:
-                pr.wait(timeout=1)
-                break
-            except subprocess.TimeoutExpired:
-                if tty:
-                    print(f"\r  {label} {clock()} (usually 1–3 minutes)", end="", flush=True)
-                if time.time() - t0 > CLAUDE_LIMIT:
-                    pr.kill()
-                    pr.wait()
-                    if tty:
-                        print()
-                    if PROGRESS["on"]:
-                        lim = f"{CLAUDE_LIMIT // 60} minutes" if CLAUDE_LIMIT >= 60 else f"{CLAUDE_LIMIT} seconds"
-                        print(f"  `claude` was still running after {lim}: stopped it, and writing the proposal "
-                              "from the detected files alone, the rest Unknown.")
-                    return None
-        if tty:
-            print()
-        outf.seek(0)
-        text = outf.read().strip()
-    if PROGRESS["on"]:
-        print(f"  took {clock()}" if pr.returncode == 0 and text else
-              f"  `claude` failed (exit {pr.returncode}): writing the proposal from the detected files alone, the rest Unknown.")
-    return text if pr.returncode == 0 and text else None
 
 
 PROTECT_WORDS = ("systemctl", "rsync", "ssh", "scp", "crontab")
@@ -2672,12 +2592,9 @@ def propose_main(proj, files):
     return guess, why, False
 
 
-LAST_PURPOSES = {}   # path -> one-line purpose, from the analysis run (C-054)
-LAST_INIT = {}       # what the last learn_project proposed: "main" (branch, why) and "protect" (C-071)
 SANDBOX_NOTE = ("Protect is a tripwire, not a sandbox: a script can reach these without naming them, "
                 "so run Claude Code's /sandbox in this project too")
 SEED_TOUCHED = []    # the seeded notes the last seed_known() wrote anew, changed or removed
-PURPOSE_MARK = "<!-- yo-purposes -->"
 
 
 def memory_dir(proj):
@@ -2689,13 +2606,12 @@ def note_slug(text):
     return "-".join(re.findall(r"[a-z0-9]+", text.lower()))[:60].strip("-") or "note"
 
 
-def seed_known(proj, purposes=None):
+def seed_known(proj):
     """Seed the wiki with what the project already knew (SPEC section 10): one note per Claude memory file and one per
     document. Notes are marked unreviewed; a reviewed note keeps its purpose. Returns the document notes made or changed."""
     proj = Path(proj)
     known = proj / WORK / "known"
     known.mkdir(parents=True, exist_ok=True)
-    purposes = purposes or {}
     wanted, changed, touched = {}, [], []
     mem = memory_dir(proj)
     mems = sorted(f for f in mem.glob("*.md") if f.name != "MEMORY.md") if mem.is_dir() else []
@@ -2726,7 +2642,7 @@ def seed_known(proj, purposes=None):
             next((l.strip() for l in text.splitlines() if l.strip()), d)
         mentions = [docn[o] for o in docs if o != d and Path(o).name in text]
         mentions += sorted({n for k, n in names.items() if re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", text.lower())})
-        wanted[docn[d]] = ({"title": d, "source": str(src), "purpose": oneline(purposes.get(d) or head, 300)}, None)
+        wanted[docn[d]] = ({"title": d, "source": str(src), "purpose": oneline(head, 300)}, None)
         wanted[docn[d]][0]["mentions"] = list(dict.fromkeys(mentions))
     for n, (info, text) in wanted.items():
         src = Path(info["source"])
@@ -2789,144 +2705,25 @@ def write_diff(root, pid, new_text):
     return d
 
 
-def split_purposes(proj, out):
-    """The analysis output without its purpose lines, and those lines as {relative path: purpose}."""
-    if not out or PURPOSE_MARK not in out:
-        return out, {}
-    md, tail = out.split(PURPOSE_MARK, 1)
-    got = {}
-    for l in tail.splitlines():
-        if ":" in l:
-            k, v = l.split(":", 1)
-            k = k.strip().strip("-*` ").strip()
-            k = Path(k).resolve().relative_to(Path(proj).resolve()).as_posix() if k.startswith("/") and k.startswith(str(Path(proj).resolve())) else k
-            if v.strip():
-                got[k] = v.strip()
-    LAST_PURPOSES.update(got)
-    return md.rstrip() + "\n", got
-
-
-REPORT_MARK = "<!-- yo-report -->"
-SECTION_ASK = ("a section titled `## Build, test and ship` with exactly three parts, `### Build`, `### Test` and `### Ship`, each a "
-               "specification, never a log, holding commands and steps only. Build: how the project is built, with its commands "
-               "(`- Build: `…``, `- Run: `…``). Test: what must pass before a ship, in plain words, then the line `- Test: ` with exactly "
-               "one command in backticks, using the project's runner (for example `uv run pytest` when there is a uv.lock). Ship: "
-               "the outward steps (anything that leaves the machine), with `- Deploy (outward): ` and one command in backticks only "
-               "if the documents describe a deploy step, and a dry-run or rollback line where one exists; leave out Main branch and "
-               "Protect, Yo adds them. A part the documents do not settle is the one line `Unknown.` and nothing more. Put no "
-               "sources or evidence in the section.")
-
-
-def write_report(proj, how, files, evidence, report, parts, purposes):
-    """.yo/init-report.md: what `yo init` read, the evidence behind each line, and what is left open. Never in SPEC.md."""
-    unknown = [k for k in PARTS if not [l for l in parts.get(k, []) if not MAIN_LINE.match(l) and not PROTECT_LINE.match(l)]]
-    lines = [f"# What `yo init` found ({today()})", "",
-             f"Learned {how}. Yo reads documents and configuration, never source code; `CLAUDE.md` is read without Yo's own block.",
-             "", "## Sources", ""]
-    lines += [f"- {f}" + (f": {purposes[f]}" if purposes.get(f) else "") for f in files] or ["- none found"]
-    lines += ["", "## Evidence", ""] + (evidence or ["- nothing the configuration files settle on their own"])
-    if report and report.strip():
-        lines += ["", "## From the documents (Claude's reading)", "", report.strip()]
-    lines += ["", "## Left open", ""] + ([f"- {k}: Unknown. Settled in the setup conversation (/yo), one question per part." for k in unknown]
-                                         or ["- nothing: Build, Test and Ship are all settled"])
-    (Path(proj) / WORK / "init-report.md").write_text("\n".join(lines) + "\n")
-
-
-def learn_project(proj, update=False, analyse=True):
-    """`yo init` learns the project once: a first SPEC when there is none, else a Build, test and ship section.
-    The result is one live proposal for the human to approve, `build: none`. Returns a line for init to print."""
+def setup_facts(proj):
+    """What Yo's own scan finds, for Claude in the setup conversation (SPEC section 6): read-only, no model."""
     proj = Path(proj)
-    spec = proj / "SPEC.md"
-    if not analyse:
-        step("reading documents: skipped (--no-analyse)")
-        step("writing the setup proposal: skipped")
-        if not spec.exists():
-            spec.write_text("# " + proj.name + "\n")
-        return ""
-    state = release_state(proj)
-    first = not spec.exists() or not spec.read_text().strip()
-    old_form = not first and state == "ok" and not BR_NEW_RE.search(spec.read_text())
-    if not first and state == "ok" and not (old_form and update):
-        step("reading documents: skipped (the Build, test and ship section is in SPEC.md and its sources are unchanged)")
-        step("writing the setup proposal: skipped")
-        return f"{BR_TITLE} is already in SPEC.md: nothing to learn"
-    st = load(proj)
-    if st["proposal"]:
-        step("reading documents: skipped (a proposal is live)")
-        step("writing the setup proposal: skipped")
-        return "a proposal is already live, so nothing new was proposed: approve or reject it, then run `yo init --update`"
     files = analysis_sources(proj)
-    how = "from the configuration files alone (no `claude` found, or it failed)"
     parts, evidence = mechanical_section(proj, files)
-    full, report = None, ""
-    docs = len(files)
-    have_claude = bool(shutil.which("claude"))
-    label = f"reading {docs} document{'s' if docs != 1 else ''} with Claude…"
-    step(label if have_claude else f"reading {docs} document{'s' if docs != 1 else ''}: no `claude` on the PATH, so from the configuration files alone")
-    if have_claude:
-        listing = "\n".join(f"- {proj / f}" + (" (skip the part between `<!-- yo:begin` and `<!-- yo:end -->`: that is Yo's own block)"
-                                               if f == "CLAUDE.md" else "") for f in files) or "(no documents found)"
-        rules = ("Read these documents and configuration files, and no source code. Print only the markdown, no commentary. "
-                 f"After the markdown, print a line `{REPORT_MARK}` and then, for each line you wrote in the Build, test and ship "
-                 "section, the document it came from and what that document says, and then what the documents leave open. After that, "
-                 f"print a line `{PURPOSE_MARK}` and then one line per document (not configuration) listed here: its path, a colon, "
-                 "and what the document is for in one short sentence.\n" + listing)
-        if first:
-            out = ask_claude(proj, "Write a comprehensive first SPEC.md for this project: purpose, behaviour, structure, and as its "
-                                   "final section " + SECTION_ASK + " " + rules, label)
-        else:
-            out = ask_claude(proj, "Write only " + SECTION_ASK + " " + rules, label)
-        out, _ = split_purposes(proj, out)
-        if out and REPORT_MARK in out:
-            out, report = out.split(REPORT_MARK, 1)
-        drafted, ev2 = parts_from_draft(out)
-        if drafted is not None:
-            how = "by reading the project's documents with `claude`"
-            for k in PARTS:   # what Claude found wins; the configuration fills a part Claude left unknown
-                if drafted[k]:
-                    parts[k] = drafted[k]
-            evidence = ev2 + evidence
-            if first:
-                full = out
-    step("writing the setup proposal")
+    out = ["Documents and configuration to read (never source code; CLAUDE.md without Yo's block):"]
+    out += [f"- {f}" for f in files] or ["- none found"]
+    out += ["", "What the configuration files settle on their own:"] + (evidence or ["- nothing"])
     if (proj / ".git").exists():
         mb, why, _ = propose_main(proj, files)
-        LAST_INIT["main"] = (mb, why)
+        out += ["", f"Main branch: `{mb}` ({why})"]
         parts["Ship"].insert(0, f"- Main branch: `{mb}` ({why})")
     prot = scan_protect(proj, files)
-    LAST_INIT["protect"] = prot
+    out += ["", "Protect candidates: " + (", ".join(prot) + f". {SANDBOX_NOTE}." if prot else "none found")]
     if prot:
-        parts["Ship"].insert(1 if (proj / ".git").exists() else 0,
-                             "- Protect: " + ", ".join(prot) + " (named in the documents, or the folder this copy was cloned from: "
-                             "places and commands Yo must never touch; edit before approving. " + SANDBOX_NOTE + ")")
-    section = build_section(proj, files, parts)
-    write_report(proj, how, files, evidence, report, parts, LAST_PURPOSES)
-    if first:
-        text = (put_section(full, section) if full else
-                "# " + proj.name + "\n\nStatus: first draft written at `yo init` " + how + ". Overview and behaviour are not filled in yet: "
-                "discuss them in `/yo`.\n\n" + section)
-        if not spec.exists() or not spec.read_text().strip():
-            spec.write_text("# " + proj.name + "\n")   # a stub, so the proposal is a diff against a real file
-        title, intent = "Yo's first SPEC for this project", "first SPEC"
-    else:
-        text = put_section(spec.read_text(), section)
-        title, intent = (f"Yo updates {BR_TITLE}" if state == "stale" or old_form else f"Yo adds {BR_TITLE}"), f"{BR_TITLE} section"
-    t = st["thread"] or mk(proj, st, "T", "Yo learns this project at init", {},
-                           f"## Human\n> (yo init)\n\n## Yo\nAnalysed the project {how}. Sources: {', '.join(files) or 'none found'}. "
-                           f"The evidence for each line is in .yo/init-report.md.\n")
-    st["thread"] = t
-    st["setup_thread"] = t   # a proposal drafted from this thread revises the setup proposal (SPEC section 6)
-    c = mk(proj, st, "C", title, {"from": L(t), "build": "none", "setup": "yes"},
-           f"Intent: {intent}, learned {how}. Nothing to build: approving it is all it needs.\n\n## Diff\n```diff\n```\n")
-    st["proposal"] = c
-    save(proj, st)
-    write_diff(proj, c, text)
-    write_proposed(proj, load(proj))
-    make_index(proj)
-    unknown = unknown_parts(proposed_spec(proj, load(proj))[0])
-    return (f"learned the project {how}: the setup proposal {c} is waiting. Read it with {SHOW_PROPOSAL}; "
-            + (f"{', '.join(unknown)} still say{'s' if len(unknown) == 1 else ''} Unknown, settled in /yo one question at a time. "
-               if unknown else "") + "/yo-approved takes it, /yo-rejected drops it")
+        parts["Ship"].insert(1 if (proj / ".git").exists() else 0, "- Protect: " + ", ".join(prot))
+    out += ["", "A starting point for the section, from the scan alone (keep the yo-sources line as it is):", "",
+            build_section(proj, files, parts).rstrip()]
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------- init
@@ -3059,7 +2856,6 @@ def session_fingerprint(proj):
 
 def cmd_init(args):
     update = "--update" in args
-    analyse = "--no-analyse" not in args
     rest = [a for a in args if not a.startswith("--")]
     proj = Path(rest[0] if rest else ".").resolve()
     tpl = Path(__file__).resolve().parent.parent / "template"
@@ -3160,12 +2956,14 @@ def cmd_init(args):
     moved = migrate(proj)
     save(proj, load(proj))  # writes back command names mapped by load() (state saved before the rename)
     make_index(proj)
-    learned = learn_project(proj, update, analyse)
+    spec = proj / "SPEC.md"
+    if not spec.exists() or not spec.read_text().strip():
+        spec.write_text("# " + proj.name + "\n")   # a stub: the setup proposal is a diff against a real file
     plan = write_release_scripts(proj)
     md = memory_dir(proj)
     nmem = len([f for f in md.glob("*.md") if f.name != "MEMORY.md"]) if md.is_dir() else 0
     step(f"seeding notes from {nmem} memor{'y' if nmem == 1 else 'ies'} and the documents")
-    seeded = seed_known(proj, LAST_PURPOSES)
+    seeded = seed_known(proj)
     nk = len(SEED_TOUCHED)
     unrev = sum(1 for p in (proj / WORK / "known").glob("*.md") if read_fm(p)[0].get("status") == "unreviewed")
     if seeded:
@@ -3186,23 +2984,14 @@ def cmd_init(args):
           " Open .yo/ as the Obsidian vault, not the repo root.")
     for n in git_notes:
         print("  " + n)
-    print("  Yo reads your documents and configuration to learn the project, never your source code." if analyse
-          else "  --no-analyse: Yo did not read the project's documents.")
-    if learned:
-        print("  " + learned)
     if cm_note:
         print("  " + cm_note)
     if nk:
         print(f"  seeded notes in .yo/known/ (from Claude's memory and your documents): {nk} new, changed or removed; "
               f"{unrev} still unreviewed" + ("; /yo lets you correct them" if unrev else ""))
-    if LAST_INIT.get("main"):
-        mb, why = LAST_INIT["main"]
-        print(f"  main branch proposed: {mb} ({why}). /yo-approved puts it in .yo/config.json; no branch is renamed")
-    elif cj.get("main"):
+    if cj.get("main") and release_state(proj) == "ok":
         print(f"  main branch: {cj['main']} (change \"main\" in .yo/config.json if that is wrong)")
-    if LAST_INIT.get("protect"):
-        print(f"  protect proposed: {', '.join(LAST_INIT['protect'])}. {SANDBOX_NOTE}.")
-    if plan["problems"]:
+    if plan["problems"] and release_state(proj) == "ok":
         print(f"  {BR_TITLE}: " + "; ".join(plan["problems"]))
     if update and in_git:
         if not was_clean:
@@ -3215,10 +3004,17 @@ def cmd_init(args):
             print("  nothing changed, nothing to commit")
     if note:
         print("  note: " + note)
-    if fresh_install or session_fingerprint(proj) != fp_before:
+    restart = fresh_install or session_fingerprint(proj) != fp_before
+    if restart and release_state(proj) != "ok":
+        pass   # the last line says it: start claude and say /yo
+    elif restart:
         print("  Start a new Claude Code session in that folder (/exit, then claude). Every message must now start with a command.")
     else:
         print("  No restart needed: the commands, hooks and CLAUDE.md block are unchanged, and the hooks run the updated script on their next use.")
+    if release_state(proj) != "ok":   # setup happens in Claude, in the open (SPEC section 6)
+        if restart:
+            print("  Every message must now start with a command. If Claude Code is already running in this folder, /exit it first.")
+        print("Start `claude` here and say `/yo`.")
 
 
 def cmd_uninstall(args):
@@ -3380,20 +3176,20 @@ def main(argv):
         if st["proposal"]:
             set_meta(root, st["proposal"], status="withdrawn")
         title = opts.get("--title", "")
-        setup = bool(st.get("setup_thread")) and t == st.get("setup_thread")   # revising the setup proposal (SPEC section 6)
         extra = {"from": L(t)}
-        if nobuild or setup:
+        if nobuild:
             extra["build"] = "none"
-        if setup:
-            extra["setup"] = "yes"
         p = mk(root, st, "C", title, extra, f"Intent: {oneline(title, 100_000)}\n\n## Diff\n```diff\n```\n")
         st["proposal"] = p
         save(root, st)
         print(f"{p} {item_path(root, p).relative_to(root)}" + ("  (build: none: approving it marks it done, nothing to build)" if "build" in extra else ""))
     elif c == "diff":
-        d = write_diff(root, a[0], Path(a[1]).read_text())
+        new_text = Path(a[1]).read_text()
+        d = write_diff(root, a[0], new_text)
         if d is None:
             die("no difference from SPEC.md")
+        if setup_needed(root) and br_section(new_text) != br_section((root / "SPEC.md").read_text()):
+            set_meta(root, a[0], setup="yes", build="none")   # the setup proposal: always nothing to build (SPEC section 6)
         make_index(root)
         write_proposed(root, load(root))
         print(f"{a[0]}: diff written ({d.count(chr(10))} lines). The human reads it with {SHOW_PROPOSAL}.")
@@ -3404,6 +3200,8 @@ def main(argv):
         ok, info = do_approve(root, st, a[0])
         print(info)
         sys.exit(0 if ok else 1)
+    elif c == "setup-facts":   # what Yo's own scan finds, for the setup conversation (SPEC section 6); reads only
+        print(setup_facts(root))
     elif c == "show-proposal":   # the whole proposed SPEC.md, the file the hook keeps; no model tokens
         write_proposed(root, st)
         f = root / WORK / "PROPOSED-SPEC.md"

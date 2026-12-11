@@ -1509,7 +1509,8 @@ class Learn(unittest.TestCase):
     def init(self, *a, claude=False):
         env = dict(os.environ)
         if claude:
-            (self.bin / "claude").write_text(FAKE_CLAUDE); (self.bin / "claude").chmod(0o755)
+            if not (self.bin / "claude").exists():
+                (self.bin / "claude").write_text(FAKE_CLAUDE); (self.bin / "claude").chmod(0o755)
             env["PATH"] = f"{self.bin}:{env['PATH']}"
         else:
             env["PATH"] = str(self.bin) + ":/usr/bin:/bin"   # no `claude`
@@ -1546,12 +1547,13 @@ class Learn(unittest.TestCase):
         self.assertIn("commit CLAUDE.md yourself", out)
         self.assertNotIn("yo: add", subprocess.run(["git", "log", "--format=%s"], cwd=self.d, capture_output=True, text=True).stdout)
 
-    def test_init_proposes_a_protect_line_from_the_documents(self):
+    def facts(self): return self.yo("setup-facts").stdout
+
+    def test_setup_facts_name_a_protect_line_from_the_documents(self):
         (self.d / "README.md").write_text("# Shop\nDeploy: rsync to ~/live/shop/current then systemctl restart shop.\n")
         self.init()
-        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
-        self.assertRegex(body, r"\+- Protect: ~/live/shop, systemctl, rsync|\+- Protect: ~/live/shop, rsync, systemctl")
-
+        self.assertRegex(self.facts(), r"Protect candidates: ~/live/shop, (systemctl, rsync|rsync, systemctl)")
+        self.assertIsNone(self.state()["proposal"])                       # init proposes nothing (C-077)
     def test_init_seeds_the_wiki_from_memory_and_documents(self):
         home = Path(tempfile.mkdtemp())
         mem = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.d.resolve())) / "memory"; mem.mkdir(parents=True)
@@ -1580,107 +1582,115 @@ class Learn(unittest.TestCase):
         self.assertEqual(self.yo("check").stdout.strip().splitlines()[-1], "ok")
 
     def test_init_asks_for_a_new_session_only_when_needed(self):
-        self.assertIn("Start a new Claude Code session", self.init("--no-analyse").stdout)          # fresh install
-        self.assertIn("No restart needed", self.init("--update", "--no-analyse").stdout)          # nothing session-level changed
+        out = self.init().stdout                                                                   # fresh install, not set up yet
+        self.assertIn("/exit it first", out); self.assertEqual(out.count("Start "), 1)          # one closing line, not two
+        self.assertIn("No restart needed", self.init("--update").stdout)                          # nothing session-level changed
         (self.d / ".claude/commands/yo.md").write_text("edited")                                  # init rewrites it: changed
-        self.assertIn("Start a new Claude Code session", self.init("--update", "--no-analyse").stdout)
-        self.assertIn("No restart needed", self.init("--update", "--no-analyse").stdout)
+        self.assertIn("/exit it first", self.init("--update").stdout)
+        self.assertIn("No restart needed", self.init("--update").stdout)
+        (self.d / "SPEC.md").write_text("# S\n\n## Build, test and ship\n\n### Build\n\nnone\n\n### Test\n\n- Test: `true`\n\n### Ship\n\nnone\n")
+        (self.d / ".claude/commands/yo.md").write_text("edited")                                  # set up: the old restart line
+        self.assertIn("Start a new Claude Code session", self.init("--update").stdout)
 
     def test_protect_scan_skips_claudes_own_folders(self):
         (self.d / "README.md").write_text("# Shop\nBackups copy ~/.claude/projects and ~/.claude/plans to ~/backups/shop.\n")
         self.init()
-        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
-        self.assertIn("~/backups/shop", body); self.assertNotIn("~/.claude", body)
-
+        f = self.facts(); self.assertIn("~/backups/shop", f); self.assertNotIn("~/.claude", f)
     def proposal(self): return (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
-
-    def test_init_proposes_the_work_branch_never_the_live_one(self):   # C-071
+    def test_setup_facts_name_the_work_branch_never_the_live_one(self):   # C-071
         sh = lambda *a: subprocess.run(a, cwd=self.d, check=True, capture_output=True)
         sh("git", "branch", "develop")
         (self.d / "CLAUDE.md").write_text("# Rules\nmain is what live runs, develop is all work.\n")
-        out = self.init().stdout
-        self.assertIn("+- Main branch: `develop` (the documents say work happens on `develop` and that `main` is what is live", self.proposal())
-        self.assertIn("main branch proposed: develop", out); self.assertIn("no branch is renamed", out)
+        self.init()
+        self.assertIn("Main branch: `develop` (the documents say work happens on `develop` and that `main` is what is live", self.facts())
         self.assertEqual(subprocess.run(["git", "branch", "--show-current"], cwd=self.d, capture_output=True, text=True).stdout.strip(), "main")
         self.assertNotIn("develop", json.loads((self.d / ".yo/config.json").read_text())["main"])   # only approval sets it
-
-    def test_init_marks_an_unsettled_main_branch_unknown(self):
+    def test_setup_facts_mark_an_unsettled_main_branch_unknown(self):
         self.init()
-        self.assertIn("+- Main branch: `main` (unknown: the documents do not say", self.proposal())
-
+        self.assertIn("Main branch: `main` (unknown: the documents do not say", self.facts())
     def test_a_clone_protects_its_original_and_recommends_sandbox(self):   # C-071
         copy = Path(tempfile.mkdtemp()) / "copy"
         subprocess.run(["git", "clone", "-q", str(self.d), str(copy)], check=True)
-        subprocess.run(["git", "config", "user.email", "t@t"], cwd=copy); subprocess.run(["git", "config", "user.name", "t"], cwd=copy)
         env = {**os.environ, "PATH": str(self.bin) + ":/usr/bin:/bin"}
-        out = subprocess.run([sys.executable, str(BIN), "init", str(copy)], capture_output=True, text=True, env=env, check=True).stdout
-        st = json.loads((copy / ".yo/state.json").read_text())
-        body = (copy / f".yo/changes/{st['proposal']}.md").read_text()
-        self.assertRegex(body, r"\+- Protect: " + re.escape(str(self.d)) + r"[ ,(]")
-        self.assertIn("run Claude Code's /sandbox", body); self.assertIn("run Claude Code's /sandbox", out)
-
-    def test_setup_proposal_is_explained(self):   # C-074
-        (self.d / "CLAUDE.md").write_text("Deploy with rsync to ~/live/shop.\n")
+        subprocess.run([sys.executable, str(BIN), "init", str(copy)], capture_output=True, text=True, env=env, check=True)
+        f = subprocess.run([sys.executable, str(copy / ".yo/scripts/yo"), "setup-facts"], cwd=copy, capture_output=True, text=True).stdout
+        self.assertRegex(f, r"Protect candidates: " + re.escape(str(self.d)) + r"[ ,.]")
+        self.assertIn("run Claude Code's /sandbox", f)
+    def test_not_set_up_until_the_setup_conversation(self):   # C-077
         self.init()
         line = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                               capture_output=True, text=True).stdout
-        self.assertIn("Yo's setup proposal C-001: /yo-status to read it", line)
-        hook = lambda sid, text: json.loads(subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "hook", "prompt"],
-            input=json.dumps({"cwd": str(self.d), "session_id": sid, "prompt": text}), capture_output=True, text=True, cwd=self.d).stdout)
-        st = hook("s1", "/yo-status")
-        txt = json.dumps(st)
-        self.assertIn("Yo's setup proposal", txt); self.assertIn("Main branch: `main`", txt); self.assertIn("~/live/shop", txt)
-        ctx = hook("s1", "/yo hello")["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("explain Yo's setup proposal", ctx)
-        subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "hook", "stop"], input=json.dumps({"cwd": str(self.d), "session_id": "s1"}),
-                       capture_output=True, text=True, cwd=self.d)
-        self.assertNotIn("explain Yo's setup proposal", hook("s1", "/yo again")["hookSpecificOutput"]["additionalContext"])
-
+        self.assertIn("not set up: say /yo", line)
+        self.assertIn("Yo isn't set up for this project yet: say /yo to start.", self.hook("prompt", prompt="/yo-status")["reason"])
+        o = self.hook("prompt", prompt="/yo-build fix: x")
+        self.assertEqual(o["decision"], "block"); self.assertIn("isn't set up for this project yet", o["reason"])
+        ctx = self.hook("prompt", prompt="/yo hello")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("This is the setup conversation", ctx); self.assertIn("setup-facts", ctx); self.assertIn("never in `yo init`", ctx)
+        self.assertIsNone(self.hook("pretool", tool_name="Bash", tool_input={"command": ".yo/scripts/yo setup-facts"}))   # allowed in /yo
     def test_python_with_uv_lock_uses_uv_run(self):
         (self.d / "package.json").unlink(); (self.d / "pyproject.toml").write_text("[project]\ndeps=['pytest']\n"); (self.d / "uv.lock").write_text("")
         self.init()
-        self.assertIn("`uv run pytest`", (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text())
+        self.assertIn("`uv run pytest`", self.facts())
+    def test_init_only_installs(self):   # C-077: no model, no analysis, no proposal
+        (self.bin / "claude").write_text(f"#!/bin/sh\ntouch {self.bin}/ran\n"); (self.bin / "claude").chmod(0o755)
+        out = self.init(claude=True).stdout
+        self.assertFalse((self.bin / "ran").exists())                           # `claude` is never run by init
+        self.assertTrue(out.rstrip().endswith("Start `claude` here and say `/yo`."))
+        st = self.state(); self.assertIsNone(st["proposal"]); self.assertIsNone(st["thread"])
+        self.assertFalse((self.d / ".yo/init-report.md").exists())
+        self.assertEqual((self.d / "SPEC.md").read_text().strip(), f"# {self.d.name}")
+        f = self.facts()
+        self.assertIn("- README.md", f); self.assertIn("`npm run build`, from package.json", f); self.assertIn("yo-sources:", f)
+        self.assertNotIn("SECRET_CODE", f); self.assertNotIn("app.js", f)        # code is not read
+    def setup_draft(self, ship="- Outward steps: none."):
+        """What Claude drafts under /yo-propose in the setup conversation: the spec plus the section, from setup-facts."""
+        sect = self.facts().split("(keep the yo-sources line as it is):\n\n", 1)[1]
+        if ship:
+            sect = re.sub(r"(### Ship\n\n(?:- Main branch:[^\n]*\n)?)Unknown\.", lambda m: m.group(1) + ship, sect)
+        d = self.d / "draft.txt"; d.write_text((self.d / "SPEC.md").read_text().rstrip("\n") + "\n\n" + sect + "\n")
+        return d
 
-    def test_no_spec_gets_a_first_spec_proposal_from_documents(self):
-        out = self.init().stdout
-        self.assertIn("never your source code", out)
-        st = self.state(); c = st["proposal"]; self.assertTrue(c)
-        body = (self.d / f".yo/changes/{c}.md").read_text()
-        self.assertIn("## Build, test and ship", body); self.assertIn("+- Build: `npm run build`", body)
-        self.assertNotIn("(source:", body)                                      # evidence lives in init-report.md, not SPEC.md
-        rep = (self.d / ".yo/init-report.md").read_text(); self.assertIn("`npm run build`, from package.json", rep)
-        self.assertIn("README.md", (self.d / ".yo/threads" / st["thread"] / f"{st['thread']}.md").read_text())
-        self.assertNotIn("SECRET_CODE", body)                                    # code is not read
-        self.assertNotIn("Build, test and ship", (self.d / "SPEC.md").read_text())  # SPEC changes only on /yo-approved
-
-    def test_claude_draft_is_used_when_available(self):
-        self.init(claude=True)
-        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
-        self.assertIn("Sells things", body); self.assertIn("yo-sources:", body)
-
+    def propose_setup(self, ship="- Outward steps: none."):
+        self.hook("prompt", prompt="/yo let's set up"); self.hook("stop")
+        ctx = self.hook("prompt", prompt="/yo-propose")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("This proposal is the setup proposal", ctx); self.assertIn("init-report.md", ctx)
+        self.assertIsNone(self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / ".yo/init-report.md")}))
+        c = self.yo("new", "C", "--from", self.state()["thread"], "--title", "set up").stdout.split()[0]
+        self.assertEqual(self.yo("diff", c, str(self.setup_draft(ship))).returncode, 0); self.hook("stop")
+        return c
     def test_existing_spec_gets_only_the_section(self):
         (self.d / "SPEC.md").write_text("# Mine\n\nKeep this.\n\n## Approvals\n\n- [[P-001]] x\n")
         self.init()
-        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
+        c = self.propose_setup()
+        body = self.proposal()
+        self.assertIn("setup: yes", body); self.assertIn("build: none", body)   # `yo diff` marks the setup proposal
         self.assertIn("+## Build, test and ship", body); self.assertNotIn("-Keep this", body)
-        self.assertIn("+### Test", body); self.assertIn("+- Test: `npm test`", body); self.assertNotIn("(source:", body)
-
+        self.assertIn("+- Test: `npm test`", body)
+        line = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "statusline"], input=json.dumps({"cwd": str(self.d)}),
+                              capture_output=True, text=True).stdout
+        self.assertIn(f"{c} proposed: approve or reject", line)
     def test_approving_unlocks_build_and_update_notices_changes(self):
-        (self.d / "Makefile").write_text("release:\n\techo r\n")      # Ship is settled, so the setup proposal can be approved
         self.init()
+        self.propose_setup()
         self.assertIn("approved", self.hook("prompt", prompt="/yo-approved")["reason"].lower())
         self.assertIn("## Build, test and ship", (self.d / "SPEC.md").read_text())
         self.assertEqual(self.state()["to_build"], [])                 # nothing to build: done on approval
+        self.assertNotIn("not set up", json.dumps(self.hook("prompt", prompt="/yo-status")))
         (self.d / "package.json").write_text('{"scripts": {"build": "vite build"}}')
         o = self.hook("prompt", prompt="/yo-build fix: x")
-        self.assertEqual(o["decision"], "block"); self.assertIn("has changed", o["reason"])
+        self.assertEqual(o["decision"], "block"); self.assertIn("has changed", o["reason"]); self.assertIn("say /yo", o["reason"])
         r = self.init("--update")
-        self.assertIn("proposal", r.stdout); self.assertTrue(self.state()["proposal"])
+        self.assertIsNone(self.state()["proposal"])                      # --update never proposes (C-077)
+        ctx = self.hook("prompt", prompt="/yo what changed")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("This is the setup conversation", ctx); self.assertIn("has changed", ctx)
+    def test_readme_says_setup_happens_in_claude(self):   # C-077: the documents match
+        r = (REPO / "README.md").read_text()
+        self.assertIn("Start `claude` here and say `/yo`.", r); self.assertNotIn("leaves one proposal", r)
+        self.assertIn("setup conversation", (REPO / "template/commands/yo.md").read_text())
 
-    def test_no_analyse_skips_learning(self):
-        self.init("--no-analyse")
+    def test_init_leaves_a_stub_spec(self):
+        self.init()
         self.assertIsNone(self.state()["proposal"]); self.assertEqual((self.d / "SPEC.md").read_text().strip(), f"# {self.d.name}")
-
     def test_uninstall_removes_only_what_yo_added(self):
         (self.d / "CLAUDE.md").write_text("mine\n"); (self.d / ".gitignore").write_text("node_modules\n")
         (self.d / ".claude").mkdir(); (self.d / ".claude/settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}))
@@ -1709,33 +1719,6 @@ class Learn(unittest.TestCase):
 
 
 
-FAKE_CLAUDE_NEW = """#!/usr/bin/env bash
-cat <<'END'
-## Build, test and ship
-
-### Build
-
-- Build: `make`
-
-### Test
-
-The unit tests pass.
-
-- Test: `make test`
-
-### Ship
-
-Unknown.
-
-<!-- yo-report -->
-- Build: `make`: the Makefile has a default target.
-- Ship: nothing in the documents.
-<!-- yo-purposes -->
-README.md: the shop's guide
-END
-"""
-
-
 class SetupC076(unittest.TestCase):
     """C-076: Build, test and ship as three parts, settled in a setup conversation; nothing-to-build changes; the test baseline."""
     setUp, init, state, yo, hook = Learn.setUp, Learn.init, Learn.state, Learn.yo, Learn.hook
@@ -1743,54 +1726,31 @@ class SetupC076(unittest.TestCase):
 
     def test_init_shows_numbered_progress(self):
         out = self.init().stdout
-        for n, w in ((1, "installing commands and hooks"), (2, "reading"), (3, "writing the setup proposal"), (4, "seeding"), (5, "done")):
-            self.assertIn(f"[{n}/5] {w}", out)
-        self.assertLess(out.index("[1/5]"), out.index("[5/5]"))
-
-    def test_claude_draft_in_the_new_form_and_its_report(self):
-        (self.bin / "claude").write_text(FAKE_CLAUDE_NEW); (self.bin / "claude").chmod(0o755)
-        env = {**os.environ, "PATH": f"{self.bin}:/usr/bin:/bin"}
-        (self.d / "SPEC.md").write_text("# Mine\n\nKeep this.\n")
-        out = subprocess.run([sys.executable, str(BIN), "init", str(self.d)], capture_output=True, text=True, env=env, check=True).stdout
-        self.assertIn("took 0:0", out)                                     # not a terminal: the time once, at the end
-        spec = self.yo("show-proposal").stdout
-        self.assertIn("### Build\n\n- Build: `make`", spec); self.assertIn("- Test: `make test`", spec)
-        self.assertNotIn("yo-report", spec); self.assertNotIn("default target", spec)
-        self.assertIn("the Makefile has a default target", (self.d / ".yo/init-report.md").read_text())
-        self.assertIn("Ship still says Unknown", out)
-
-    def test_claude_that_hangs_is_stopped(self):
-        (self.bin / "claude").write_text("#!/bin/sh\nsleep 30\n"); (self.bin / "claude").chmod(0o755)
-        env = {**os.environ, "PATH": f"{self.bin}:/usr/bin:/bin", "YO_CLAUDE_LIMIT": "1"}
-        out = subprocess.run([sys.executable, str(BIN), "init", str(self.d)], capture_output=True, text=True, env=env, check=True).stdout
-        self.assertIn("still running after 1 seconds: stopped it", out)
-        self.assertIn("- Test: `npm test`", self.yo("show-proposal").stdout)   # the proposal from the files alone
+        for n, w in ((1, "installing commands and hooks"), (2, "seeding"), (3, "done")):
+            self.assertIn(f"[{n}/3] {w}", out)
+        self.assertNotIn("reading", out); self.assertNotIn("setup proposal", out)
+    facts, setup_draft, propose_setup, proposal = Learn.facts, Learn.setup_draft, Learn.propose_setup, Learn.proposal
 
     def test_claude_md_is_read_without_yos_block(self):
         (self.d / "CLAUDE.md").write_text("# Rules\nWork happens on develop.\n")
         self.init()
-        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
-        self.assertRegex(body, r"yo-sources: CLAUDE\.md=\w+")
-        self.assertIn("- CLAUDE.md", (self.d / ".yo/init-report.md").read_text())
-        self.hookp("/yo-rejected"); self.init("--update")                 # Yo's own block changed nothing it learned from
+        f = self.facts(); self.assertRegex(f, r"yo-sources: CLAUDE\.md=\w+"); self.assertIn("- CLAUDE.md", f)
+        self.propose_setup(); self.hookp("/yo-approved")
+        self.init("--update")                                              # Yo's own block changed nothing it learned from
         self.assertNotIn("has changed", self.hookp("/yo-status")["reason"])
-
     def test_unknown_parts_are_settled_before_approval(self):
-        self.init(); st = self.state(); c = st["proposal"]
-        self.assertIn("Ship", self.hookp("/yo-status")["reason"].split("Still Unknown:")[1])
+        self.init()
+        c = self.propose_setup(ship=None)                                  # Ship still says Unknown.
         o = self.hookp("/yo-approved")
         self.assertEqual(o["decision"], "block"); self.assertIn("Ship part still says `Unknown.`", o["reason"])
         ctx = self.hookp("/yo what about shipping")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("one phase at a time", ctx); self.assertIn("Unknown.` for Ship", ctx)
+        self.assertNotIn("This is the setup conversation:", ctx)          # a setup proposal is live: only the open parts are asked
         self.hook("stop")
-        self.assertIn("additionalContext", json.dumps(self.hookp("/yo-propose")))
-        before = self.yo("show-proposal").stdout.split("\n\n", 1)[1]           # Claude revises the setup proposal's spec
-        out = self.yo("new", "C", "--from", st["thread"], "--title", "setup with answers").stdout
-        self.assertIn("build: none", out)
+        self.hookp("/yo-propose")
+        out = self.yo("new", "C", "--from", self.state()["thread"], "--title", "setup with answers").stdout
         c2 = self.state()["proposal"]; self.assertNotEqual(c, c2)
-        draft = self.d / "draft.txt"
-        draft.write_text(before.replace("Unknown.\n\n## Approvals", "- Outward steps: none.\n\n## Approvals"))
-        self.assertEqual(self.yo("diff", c2, str(draft)).returncode, 0); self.hook("stop")
+        self.assertEqual(self.yo("diff", c2, str(self.setup_draft())).returncode, 0); self.hook("stop")
         o = self.hookp("/yo-approved")
         self.assertIn("Nothing to build: it is done", o["reason"]); self.assertIn("test baseline is running", o["reason"])
         self.assertEqual(read_status(self.d / f".yo/changes/{c2}.md"), "done"); self.assertEqual(self.state()["to_build"], [])
@@ -1801,15 +1761,13 @@ class SetupC076(unittest.TestCase):
             time.sleep(0.1)
         self.assertIn("result: failed", (self.d / ".yo/baseline.txt").read_text())   # no jest here: a known failure from the start
         self.assertIn("baseline:", self.hookp("/yo-status")["reason"])
-
-    def test_old_heading_keeps_working_until_update_proposes_the_new_form(self):
+    def test_old_heading_keeps_working_until_the_setup_conversation(self):
         (self.d / "SPEC.md").write_text("# Mine\n\n## Build and release\n\n- Test: `true`\n\n## Approvals\n\n")
-        self.init("--no-analyse")
+        self.init(); self.init("--update")
         self.assertIsNone(self.state()["proposal"])
-        self.init("--update")
-        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
-        self.assertIn("-## Build and release", body); self.assertIn("+## Build, test and ship", body)
-        self.assertIn("Yo updates Build, test and ship", body)
+        self.assertNotIn("isn't set up", json.dumps(self.hookp("/yo-status")))   # the old form still works
+        ctx = self.hookp("/yo hello")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("still has the old Build and release section", ctx)
 
 
 class BaselineAndReadonlyC076(unittest.TestCase):

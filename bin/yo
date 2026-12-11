@@ -21,14 +21,14 @@ from pathlib import Path
 
 # One number per change (C-n); threads, questions, experiments and parked items are named by date and title.
 # P, B and V (and numbered T, Q, X, K) are read as history from projects that used them.
-KINDS = {"C": "change", "T": "thread", "X": "experiment", "K": "parked", "QNA": "qna",
+KINDS = {"C": "change", "T": "thread", "X": "experiment", "K": "parked", "N": "seeded", "QNA": "qna",
          "Q": "question", "P": "proposal", "B": "build", "V": "version"}
-DIR_KIND = {"changes": "C", "talk-to-me": "T", "qna": "QNA", "tell-me": "Q", "try": "X", "park": "K",
+DIR_KIND = {"changes": "C", "talk-to-me": "T", "qna": "QNA", "tell-me": "Q", "try": "X", "park": "K", "known": "N",
             "proposals": "P", "build": "B", "ship": "V"}
 DIRS = {**{k: d for d, k in DIR_KIND.items()}, "A": "tell-me"}
 NEW_DIRS = ["changes", "talk-to-me", "try", "park"]
 INITIAL = {"C": "proposed", "T": "open", "X": "running", "K": "open"}
-SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked",
+SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked", "N": "Seeded notes (what the project knew before Yo)",
             "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
             "P": "Proposals (before C-n)", "B": "Builds (before C-n)", "V": "Versions (before C-n)"}
 CMDS = ["yo", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-ship",
@@ -145,7 +145,7 @@ def find_root(start):
 def named_path(root, n):
     """The file of a thread, question, experiment or parked item named by date and title."""
     w = Path(root) / WORK
-    cands = [w / "talk-to-me" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md"]
+    cands = [w / "talk-to-me" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md", w / "known" / f"{n}.md"]
     if n.endswith("-result"):
         cands.append(w / "try" / n[:-len("-result")] / f"{n}.md")
     return next((c for c in cands if c.exists()), w / "_missing" / f"{n}.md")
@@ -375,7 +375,7 @@ def all_items(root):
         for p in sorted(base.iterdir()):
             nm = p.stem if p.is_file() else p.name
             m = ID_RE.fullmatch(nm)
-            if (m and m.group(1) == t) or (t in ("T", "X", "K") and NAME_RE.fullmatch(nm)):
+            if (m and m.group(1) == t) or (t in ("T", "X", "K", "N") and NAME_RE.fullmatch(nm)):
                 if item_path(root, nm).exists():
                     out.append(nm)
     return out
@@ -426,6 +426,7 @@ def related(root, item, message):
             if words & tw:
                 dated.append((m.get("date", ""), i))
         out += [i for _, i in sorted(dated, reverse=True)]
+        out = [n for n in out if kind_of(root, n) != "N"] + [n for n in out if kind_of(root, n) == "N"]   # seeded notes rank last
         seen, names = set(), []
         for n in out:
             if n and n != item and n != "SPEC" and n not in seen and item_path(root, n) and item_path(root, n).exists() \
@@ -435,7 +436,7 @@ def related(root, item, message):
         def show(n):
             m = read_fm(item_path(root, n))[0]
             t = m.get("title", "")
-            mark = " (rejected)" if m.get("status") == "rejected" else ""
+            mark = {"rejected": " (rejected)", "unreviewed": " (unreviewed)"}.get(m.get("status"), "")
             return (f"{n} ({oneline(t, 50)})" if t and t != n else n) + mark
         return ", ".join(show(n) for n in names[:8])
     except Exception:
@@ -755,14 +756,31 @@ def retired_versions(root):
 MARK = ["╷ ╷╭─╮", "╰─┤╰─╯", "╰─╯   "]   # a small lowercase "yo"
 
 
-def banner(text, width=64):
-    """The yo mark on the left, a vertical line, the message on the right."""
-    lines = []
-    for para in text.split("\n"):
-        lines += textwrap.wrap(para, width, break_on_hyphens=False) or [""]
-    rows = max(len(lines), len(MARK))
-    return "\n".join(f"{(MARK[i] if i < len(MARK) else ''):<{len(MARK[0])}} │ {lines[i] if i < len(lines) else ''}".rstrip()
-                     for i in range(rows))
+GREEN, RED, RESET = "\x1b[32m", "\x1b[31m", "\x1b[0m"
+
+
+def banner(text, colour=True):
+    """The yo mark on top, the message below it as ordinary lines (SPEC section 7). A hook-drawn result colours its
+    done or refused mark when Claude Code renders colour (C-054)."""
+    if colour:
+        text = re.sub(r"^✓", GREEN + "✓" + RESET, text, count=1)
+        text = re.sub(r"^✗", RED + "✗" + RESET, text, count=1)
+    return "\n".join(m.rstrip() for m in MARK) + "\n" + text
+
+
+MARK_LINES = {m.strip() for m in MARK}
+
+
+def body_lines(text):
+    """A reply's lines without the mark, fences or an old-style bar: what the human reads."""
+    out = []
+    for l in (text or "").splitlines():
+        if "│" in l:
+            l = l.split("│", 1)[1]
+        if l.strip() in MARK_LINES or l.strip().startswith("```"):
+            continue
+        out.append(l)
+    return out
 
 
 def warn_line(st):
@@ -964,6 +982,12 @@ def on_prompt(root, data):
             st["nameable"] = t
             note = (f"Opened thread {t}. Before anything else, give it a meaningful name of two to four words "
                     f"(what it is about, not the first words of the message): run `.yo/scripts/yo name {t} <new-name>`, once, in this turn.")
+        seeded = st.get("seeded") or []
+        if seeded:   # the first /yo after init: let the human correct what Yo guessed about each document
+            note += (f" Yo seeded notes for the project's documents ({', '.join(seeded[:20])}{'...' if len(seeded) > 20 else ''}), "
+                     f"each with a guessed one-line purpose, unreviewed. Mention this once and ask the human to correct any purpose; "
+                     f"then edit only the `Purpose:` line in .yo/known/<name>.md and set `status: reviewed` for each note they confirm.")
+            st["seeded"] = []
         st["current"] = {"cmd": name, "id": t, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -972,7 +996,7 @@ def on_prompt(root, data):
         return context(f"[yo] {note} File: .yo/talk-to-me/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only: write no proposal (the human uses /yo-propose for that). "
                        f"May write: .yo/talk-to-me/{t}/. The thread closes by itself; the human need not close it. "
-                       f"Start the reply with the line `Thread: <name>` inside the banner. "
+                       f"Make `Thread: <name>` the first line after the yo mark. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-propose":
@@ -991,7 +1015,7 @@ def on_prompt(root, data):
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
                        f"(a new one withdraws it). May write: .yo/talk-to-me/{t}/, .yo/changes/. Never edit SPEC.md. "
-                       f"Start the reply with the line `Thread: {t}` inside the banner. "
+                       f"Make `Thread: {t}` the first line after the yo mark. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-rejected":
@@ -1184,8 +1208,8 @@ def render_spec(root, st, only_changes=False, color=False):
     return "\n".join(out) + "\n"
 
 
-LAST_BANNER_ASK = ("Your last reply did not carry the yo banner. Resend it exactly: one code block holding the small yo mark, "
-                   "a `│`, then the message. No other text.")
+LAST_BANNER_ASK = ("Your last reply did not carry the yo banner. Resend it: first a code block holding only the small yo mark "
+                   "(three lines), then the message below it as ordinary text. Nothing else changes.")
 
 
 def _reply_in(lines):
@@ -1238,14 +1262,19 @@ def last_assistant_text(transcript_path, data=None):
 
 def thread_line_ok(text, t):
     """The first line inside the banner names the open thread (SPEC section 7)."""
-    for l in text.splitlines():
-        if "│" in l:
-            return l.split("│", 1)[1].strip().startswith(f"Thread: {t}")
+    for l in body_lines(text):
+        if l.strip():
+            return l.strip().startswith(f"Thread: {t}")
     return False
 
 
 def has_banner(text):
-    return bool(text) and text.lstrip().startswith("```") and MARK[0].strip() in text and "│" in text
+    """The reply begins with a code block holding the mark (SPEC section 7)."""
+    t = (text or "").lstrip()
+    if not t.startswith("```"):
+        return False
+    end = t.find("```", 3)
+    return end > 0 and MARK[0].strip() in t[:end]
 
 
 def write_now(root, st):
@@ -1300,7 +1329,7 @@ def on_stop(root, data):
             return {"decision": "block", "reason": LAST_BANNER_ASK}
         if text is not None and talk and not thread_line_ok(text, st["thread"]):
             log(root, data.get("session_id"), "stop", None, "thread-line-missing", oneline(text, 60))
-            return {"decision": "block", "reason": f"Your reply must start with the line `Thread: {st['thread']}` inside the banner. Resend it with that first line, otherwise unchanged."}
+            return {"decision": "block", "reason": f"Your reply must have `Thread: {st['thread']}` as the first line after the yo mark. Resend it with that first line, otherwise unchanged."}
     save(root, st)
 
 
@@ -1310,7 +1339,7 @@ def protected(rel):
 
 def allowed_text(c, i):
     """What a command may write, in words, for a write denial."""
-    return {"yo": f"only .yo/talk-to-me/{i}/ may change",
+    return {"yo": f"only .yo/talk-to-me/{i}/ and the seeded notes in .yo/known/ may change",
             "yo-propose": f"only .yo/talk-to-me/{i}/ and .yo/changes/ may change",
             "yo-try": f"only .yo/try/{i}/ may change",
             "yo-build": f"only the product files and .yo/changes/{i}.md may change",
@@ -1320,7 +1349,7 @@ def allowed_text(c, i):
 def cmd_allows(c, i, rel):
     """The write allowlist of section 8."""
     if c == "yo":
-        return rel.startswith(f".yo/talk-to-me/{i}/")
+        return rel.startswith((f".yo/talk-to-me/{i}/", ".yo/known/"))
     if c == "yo-propose":
         return rel.startswith(f".yo/talk-to-me/{i}/") or rel.startswith(".yo/changes/")
     if c == "yo-try":
@@ -1455,14 +1484,13 @@ RELAY_OPEN, RELAY_CLOSE = "<<<yo-relay", "yo-relay>>>"
 
 def squash(t):
     """Text as words only: the banner mark, the bar and line breaks removed, so a rewrapped reply still matches."""
-    lines = [l.split("│", 1)[1] if "│" in l else l for l in (t or "").splitlines()]
-    return " ".join(" ".join(lines).replace("```", " ").split())
+    return " ".join(" ".join(body_lines(t)).split())
 
 
 def relay(out, refused_text=False):
     """Turn a hook answer into a relayed one: the hook has already acted; Claude only repeats the result (SPEC section 8)."""
     text, plain = out["_text"], out["_plain"]
-    how = "as plain text with no banner and no code block" if plain else "inside the yo banner code block (the mark on the left, a │, then the text)"
+    how = "as plain text with no banner and no code block" if plain else "with the yo banner (a code block holding only the yo mark, then the text below it as ordinary text)"
     ctx = (f"[yo] relay. The hook has already handled this message; there is nothing else to do. Reply with exactly the text "
            f"between the markers, {how}, and nothing else. Use no tools."
            + (" The human's message was refused: do not answer, act on, or comment on its content." if refused_text else "")
@@ -1479,7 +1507,7 @@ def record(root, st, prompt, reply):
             m = re.search(r"\bC-\d{3,}\b", reply) if re.match(r"/yo-(approved|rejected)", prompt) else None
             p = item_path(root, m.group(0)) if m else None
         if p and p.exists():
-            plain = " ".join(l.split("│", 1)[1].strip() if "│" in l else l.strip() for l in reply.splitlines() if l.strip())
+            plain = " ".join(l.strip() for l in body_lines(reply) if l.strip())
             with open(p, "a") as f:
                 f.write(f"\n## Yo\n> {oneline(prompt, 200)}\n{plain}\n")
     except OSError:
@@ -1538,10 +1566,13 @@ def cmd_hook(ev):
             if out.get("decision") == "block":
                 if prompt.startswith("/yo") and not st.get("off") or prompt.startswith("/yo-exit"):
                     record(root, st, prompt, out["_text"])
-                st = load(root)
-                st["relay"] = out["_text"]
-                save(root, st)
-                out = relay(out, refused_text=not out.get("_ok"))
+                if config(root).get("relay") is True:   # phone mode: Claude repeats the result as an ordinary reply
+                    st = load(root)
+                    st["relay"] = out["_text"]
+                    save(root, st)
+                    out = relay(out, refused_text=not out.get("_ok"))
+                else:   # default: the hook shows its result itself, no model turn
+                    out = {k: v for k, v in out.items() if not k.startswith("_")}
             if not st.get("off") and out.get("hookSpecificOutput", {}).get("additionalContext") is not None \
                     and st.get("intro_sid") != data.get("session_id"):
                 out["hookSpecificOutput"]["additionalContext"] += "\n" + INTRO
@@ -1966,6 +1997,85 @@ def scan_protect(proj, files):
     return found + words
 
 
+LAST_PURPOSES = {}   # path -> one-line purpose, from the analysis run (C-054)
+PURPOSE_MARK = "<!-- yo-purposes -->"
+
+
+def memory_dir(proj):
+    """Claude Code's memory folder for this project (~/.claude/projects/<path with every other character a dash>/memory)."""
+    return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(Path(proj).resolve())) / "memory"
+
+
+def note_slug(text):
+    return "-".join(re.findall(r"[a-z0-9]+", text.lower()))[:60].strip("-") or "note"
+
+
+def seed_known(proj, purposes=None):
+    """Seed the wiki with what the project already knew (SPEC section 10): one note per Claude memory file and one per
+    document. Notes are marked unreviewed; a reviewed note keeps its purpose. Returns the document notes made or changed."""
+    proj = Path(proj)
+    known = proj / WORK / "known"
+    known.mkdir(parents=True, exist_ok=True)
+    purposes = purposes or {}
+    wanted, changed = {}, []
+    mem = memory_dir(proj)
+    mems = sorted(f for f in mem.glob("*.md") if f.name != "MEMORY.md") if mem.is_dir() else []
+    names = {}
+    for f in mems:
+        m, _ = read_fm(f)
+        n = "mem-" + note_slug(f.stem)
+        names[f.stem.lower()] = n
+        if m.get("name"):
+            names[str(m["name"]).lower()] = n
+    def mlink(mt):
+        target = mt.group(1).split("|")[0].strip().lower()
+        return f"[[{names[target]}]]" if target in names else mt.group(1)   # a link to nothing becomes plain text
+    for f in mems:
+        m, body = read_fm(f)
+        n = names[f.stem.lower()]
+        text = re.sub(r"\[\[([^\]]+)\]\]", mlink, body)
+        wanted[n] = ({"title": oneline(str(m.get("description") or m.get("name") or f.stem), 100_000), "source": str(f)}, text)
+    docs = [d for d in analysis_sources(proj) if Path(d).suffix.lower() in (".md", ".rst", ".txt", "") and d not in LOCKFILES]
+    docn = {d: "doc-" + note_slug(d) for d in docs}
+    for d in docs:
+        src = proj / d
+        try:
+            text = src.read_text(errors="ignore")
+        except OSError:
+            continue
+        head = next((l.lstrip("#").strip() for l in text.splitlines() if l.strip().startswith("#")), "") or \
+            next((l.strip() for l in text.splitlines() if l.strip()), d)
+        mentions = [docn[o] for o in docs if o != d and Path(o).name in text]
+        mentions += sorted({n for k, n in names.items() if re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", text.lower())})
+        wanted[docn[d]] = ({"title": d, "source": str(src), "purpose": oneline(purposes.get(d) or head, 300)}, None)
+        wanted[docn[d]][0]["mentions"] = list(dict.fromkeys(mentions))
+    for n, (info, text) in wanted.items():
+        src = Path(info["source"])
+        h = hashlib.sha256(src.read_bytes()).hexdigest()[:10]
+        p = known / f"{n}.md"
+        old, _ = read_fm(p) if p.exists() else ({}, "")
+        reviewed = old.get("status") == "reviewed"
+        before = p.read_text() if p.exists() else None
+        meta = {"id": n, "type": "seeded", "status": "reviewed" if reviewed else "unreviewed", "date": old.get("date") or today(),
+                "title": info["title"], "source": info["source"], "hash": h}
+        if text is not None:
+            body = f"# {n}\n\nFrom Claude's memory: `{src.name}` (unreviewed: Claude wrote it; the human has not checked it).\n\n{text.strip()}\n"
+        else:
+            purpose = info["purpose"]
+            if reviewed:
+                pm = re.search(r"(?m)^Purpose: (.*)$", p.read_text())
+                purpose = pm.group(1) if pm else purpose
+            body = (f"# {n}\n\nPath: `{info['title']}`\nPurpose: {purpose}\n"
+                    + ("\nMentions: " + ", ".join(L(x) for x in info["mentions"]) + "\n" if info["mentions"] else ""))
+        write_fm(p, meta, body)   # rewritten every time: a link target may have gone even if the source did not change
+        if p.read_text() != before and n.startswith("doc-"):
+            changed.append(n)
+    for p in known.glob("*.md"):   # a source that is gone takes its note with it
+        if p.stem not in wanted:
+            p.unlink()
+    return changed
+
+
 def build_section(proj, files, body):
     fp = fingerprint(proj, files)
     return ("## Build and release\n\n" + sources_line(fp) + "\n"
@@ -2017,6 +2127,23 @@ def write_diff(root, pid, new_text):
     return d
 
 
+def split_purposes(proj, out):
+    """The analysis output without its purpose lines, and those lines as {relative path: purpose}."""
+    if not out or PURPOSE_MARK not in out:
+        return out, {}
+    md, tail = out.split(PURPOSE_MARK, 1)
+    got = {}
+    for l in tail.splitlines():
+        if ":" in l:
+            k, v = l.split(":", 1)
+            k = k.strip().strip("-*` ").strip()
+            k = Path(k).resolve().relative_to(Path(proj).resolve()).as_posix() if k.startswith("/") and k.startswith(str(Path(proj).resolve())) else k
+            if v.strip():
+                got[k] = v.strip()
+    LAST_PURPOSES.update(got)
+    return md.rstrip() + "\n", got
+
+
 def learn_project(proj, update=False, analyse=True):
     """`yo init` learns the project once: a first SPEC when there is none, else a Build and release section.
     The result is one live proposal for the human to approve. Returns a line for init to print."""
@@ -2040,11 +2167,14 @@ def learn_project(proj, update=False, analyse=True):
     if analyse:
         listing = "\n".join(f"- {proj / f}" for f in files) or "(no documents found)"
         rules = ("Read these documents and configuration files, and no source code. Name the document each statement came from "
-                 "and write `unknown` for anything they do not settle. Print only the markdown, no commentary.\n" + listing)
+                 "and write `unknown` for anything they do not settle. Print only the markdown, no commentary. After the markdown, "
+                 f"print a line `{PURPOSE_MARK}` and then one line per document (not configuration) listed here: its path, a colon, "
+                 "and what the document is for in one short sentence.\n" + listing)
         if first:
             out = ask_claude(proj, "Write a comprehensive first SPEC.md for this project: purpose, behaviour, structure, and a final "
                                    "section titled `## Build and release` (how to build, test, run, version and release, and which steps "
                                    "are outward: publish, deploy, tag). " + rules)
+            out, _ = split_purposes(proj, out)
             if out and BR_RE.search(out):
                 full, how = out, "by reading the project's documents with `claude`"
         else:
@@ -2053,6 +2183,7 @@ def learn_project(proj, update=False, analyse=True):
                                    "bullet exactly as `- Test: ` followed by one command in backticks, using the project's runner (for "
                                    "example `uv run pytest` when there is a uv.lock), and add `- Deploy (outward): ` with one command in "
                                    "backticks only if the documents describe a deploy step. " + rules)
+            out, _ = split_purposes(proj, out)
             if out and BR_RE.search(out):
                 body, how = [l for l in out.splitlines() if l.strip() and not BR_RE.match(l)], "by reading the project's documents with `claude`"
     body = [l for l in body if not SRC_LINE.search(l) and not PROTECT_LINE.match(l)]
@@ -2257,6 +2388,13 @@ def cmd_init(args):
     make_index(proj)
     learned = learn_project(proj, update, analyse)
     plan = write_release_scripts(proj)
+    seeded = seed_known(proj, LAST_PURPOSES)
+    nk = len(list((proj / WORK / "known").glob("*.md")))
+    if seeded:
+        stx = load(proj)
+        stx["seeded"] = sorted(set((stx.get("seeded") or []) + seeded))
+        save(proj, stx)
+    make_index(proj)
     print(f"yo {'updated' if update else 'installed'} in {proj}")
     if removed:
         print("  moved, removed or restored: " + ", ".join(removed))
@@ -2273,6 +2411,8 @@ def cmd_init(args):
         print("  " + learned)
     if cm_note:
         print("  " + cm_note)
+    if nk:
+        print(f"  seeded {nk} note(s) in .yo/known/ from Claude's memory and your documents (unreviewed; /yo lets you correct them)")
     if cj.get("main"):
         print(f"  main branch: {cj['main']} (change \"main\" in .yo/config.json if that is wrong)")
     if plan["problems"]:

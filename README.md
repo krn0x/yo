@@ -1,6 +1,10 @@
 # Yo
 
+Claude's memory is an unreviewed set of notes the model writes and consults at its own discretion; Yo adds a provenance-typed graph, written deterministically by hooks from the human's verbatim words and human-approved changes, versioned against one source of truth (`SPEC.md`), and injects each item's linked neighbours into the model's context on every command.
+
 A command-driven workflow for Claude Code plus a wikilinked work log of everything you do with Claude. No wrapper: you keep using `claude`. Spec: [SPEC.md](SPEC.md).
+
+`yo init` seeds the graph in `.yo/known/`: one note per Claude memory for the project (verbatim, links kept) and one per document (path, a one-line purpose, links to what it mentions), all marked unreviewed and ranked below `SPEC.md` and approvals. The first `/yo` asks you to correct the purposes. Conversation history is never read.
 
 ## Use it in any project
 ```
@@ -13,7 +17,7 @@ claude                       # start a session; every message must begin with a 
 ## Commands
 `/yo` discuss the spec, no proposals · `/yo-propose [notes]` Claude drafts one proposal from the thread · `/yo-rejected [reason]` reject the live proposal, thread stays open (hook, no model) · `/yo-approved` apply the live proposal to SPEC.md (hook, no model) · `/yo-build` (the approved change, or `fix: defect`) · `/yo-try` · `/yo-ship` (the candidate; say "roll it back" to go back) · `/yo-park-it kind: text` (hook, no model) · `/yo-status` the state (hook, no model). A thread closes by itself when a change is approved or a build, try or ship starts (there is nothing to close by hand). Ask a question with `/yo` too: there is no separate command for it (`/yo-tell-me` is retired; its old question-and-answer pairs are merged into one `.yo/qna/QNA-n.md` each by `yo init --update`). No command takes a number.
 The commands before the rename (`/talk-to-me`, `/approved`, `/ship-it`, `/clauder-exit` ...) are refused with a `✗` that names the new one.
-The hook does the work for `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-status`, `/yo-exit` and every refusal itself, then hands the result to Claude, who repeats it word for word in the yo banner (no tools in that turn; the Stop hook checks the text). So every result shows as an ordinary reply, also on the phone, instead of a grey "blocked by hook" note. It starts with `✓` (done) or `✗` (refused). Only a crash in the hook itself still blocks. The first reply of each session starts with a three-line welcome, and replies use plain words ("ready to ship", "the live version").
+The hook does the work for `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-status`, `/yo-exit` and every refusal itself and shows the result directly, with no model turn; it starts with a green `✓` (done) or a red `✗` (refused). On the phone (Remote Control), where hook messages do not show, set `"relay": true` in `.yo/config.json`: the hook then hands the result to Claude, who repeats it word for word (no tools in that turn; the Stop hook checks the text). Claude Code cannot tell the phone from the terminal, so this is a switch you flip. Every Yo message has the small yo mark on top and the text below it, so it wraps on a narrow screen. The first reply of each session starts with a three-line welcome, and replies use plain words ("ready to ship", "the live version").
 
 `/yo-exit` turns Yo off so you can use regular Claude Code in the same folder; `/yo` turns it back on, warns if `SPEC.md` changed meanwhile, and carries on as a normal `/yo`. `/yo-exit` is answered by the hook with no model call, and the off state survives new sessions.
 

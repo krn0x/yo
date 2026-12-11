@@ -32,7 +32,7 @@ INITIAL = {"C": "proposed", "T": "open", "X": "open", "K": "open"}
 SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked", "N": "Seeded notes (what the project knew before Yo)",
             "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
             "P": "Proposals (before C-n)", "B": "Builds (before C-n)", "V": "Versions (before C-n)"}
-CMDS = ["yo", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-ship",
+CMDS = ["yo", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-do", "yo-ship",
         "yo-park-it", "yo-status", "yo-exit"]
 # The commands before the rename. Not accepted; the hook names the new one.
 # Retired names: not accepted; the hook names the command to use.
@@ -873,7 +873,7 @@ def block(st, msg, ok=False, plain=False):
 
 
 CMD_LIST = ("/yo to talk, /yo-propose to draft a change, /yo-status to see where things stand "
-            "(also /yo-approved, /yo-rejected, /yo-build, /yo-try, /yo-ship, /yo-park-it)")
+            "(also /yo-approved, /yo-rejected, /yo-build, /yo-try, /yo-do, /yo-ship, /yo-park-it)")
 
 
 def context(msg):
@@ -898,7 +898,38 @@ def status_text(root, st):
         "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
         "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
-    ])
+    ] + ([""] + setup_summary(root, st["proposal"]) if is_setup(root, st["proposal"]) else []))
+
+
+SETUP_TITLES = ("Yo's first SPEC for this project", "Yo adds Build and release", "Yo updates Build and release")
+
+
+def is_setup(root, pid):
+    """True when the proposal is the one `yo init` left (C-074)."""
+    p = item_path(root, pid) if pid else None
+    return bool(p and p.exists() and read_fm(p)[0].get("title") in SETUP_TITLES)
+
+
+def setup_summary(root, pid):
+    """The setup proposal in plain words: what it adds and the three lines worth checking (SPEC section 6)."""
+    meta, body = read_fm(item_path(root, pid))
+    added = [l[1:] for l in body.splitlines() if l.startswith("+") and not l.startswith("+++")]
+    def line(label):
+        rx = LINE_RE(label)
+        for l in added:
+            m = rx.match(l)
+            if m:
+                return oneline(m.group(1).strip(), 220)
+        return "not in the proposal"
+    first = meta.get("title") == SETUP_TITLES[0]
+    return [f"{pid} is Yo's setup proposal: Yo read your documents (not your code) and wrote "
+            + ("a first SPEC.md for this project, ending in a Build and release section." if first
+               else "a Build and release section for your SPEC.md: how to build, test and release, in commands."),
+            "Nothing happens until you approve it. Worth checking:",
+            "  Main branch: " + line(r"Main\s+branch"),
+            "  Protect: " + line("Protect"),
+            "  Test: " + line("Test"),
+            f"/yo-approved takes it into SPEC.md; /yo-rejected drops it. The whole proposal is in .yo/changes/{pid}.md."]
 
 
 def on_prompt(root, data):
@@ -994,7 +1025,7 @@ def on_prompt(root, data):
                           "Run `yo init --update` to get a proposal that updates it, then /yo-approved.")
 
     # /yo and /yo-propose last one turn: a new human message means that turn is over, even if its Stop never cleared it
-    if cur and cur["cmd"] in ("yo", "yo-propose") and not cur.get("awaiting"):
+    if cur and cur["cmd"] in ("yo", "yo-propose", "yo-do") and not cur.get("awaiting"):
         st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
         st["current"] = cur = None
         save(root, st)
@@ -1084,6 +1115,25 @@ def on_prompt(root, data):
         log(root, sid, name, k, "accepted", prompt)
         return block(st, f"Parked {k} ({kind}). Nothing else ran.", ok=True)
 
+    if name == "yo-do":   # an ad-hoc job outside this project (SPEC section 6)
+        if not args:
+            return reject("Nothing to do: say what, /yo-do <what>. It works outside this project; changes to this project go through /yo-propose.")
+        t = st["thread"] if st["thread"] and item_path(root, st["thread"]) and item_path(root, st["thread"]).exists() else None
+        if t:
+            with open(item_path(root, t), "a") as f:
+                f.write(f"\n## Human (/yo-do)\n{quote(args)}\n")
+        scratch = os.path.join(tempfile.gettempdir(), "yo-do-" + (note_slug(args)[:40] or "job"))
+        st["current"] = {"cmd": name, "id": t, "awaiting": False}
+        begin_turn(root, st)
+        save(root, st)
+        log(root, sid, name, t, "accepted", prompt)
+        return context(f"[yo] /yo-do: an ad-hoc job outside this project. First write the exact actions as a short list, each with "
+                       f"the place it writes (a folder, a remote), then do those and nothing more, in this turn: typing /yo-do was "
+                       f"the yes. Anything beyond the list: report it, do not do it. Scratch work goes in {scratch}/. Never write to "
+                       f"this project ({root}), its .git included: pushing this project is a release step for /yo-ship, and changing "
+                       f"it goes through /yo-propose. Never touch a protected path. Never edit SPEC.md, the product or Yo's records. "
+                       f"Do not end with a status line." + related_line(root, t, args))
+
     if name == "yo":
         t = st["thread"]
         if t:
@@ -1102,8 +1152,8 @@ def on_prompt(root, data):
         seeded = st.get("seeded") or []
         if seeded:   # the first /yo after init: let the human correct what Yo guessed about each document
             note += (f" Yo seeded notes for the project's documents ({', '.join(seeded[:20])}{'...' if len(seeded) > 20 else ''}), "
-                     f"each with a guessed one-line purpose, unreviewed. Mention this once and ask the human to correct any purpose; "
-                     f"then edit only the `Purpose:` line in .yo/known/<name>.md and set `status: reviewed` for each note they confirm.")
+                     f"each with a guessed one-line purpose, unreviewed. Mention this once and ask the human to correct any purpose. "
+                     f"/yo writes nothing: the corrections are written at their next /yo-propose.")
             st["seeded"] = []
         st["current"] = {"cmd": name, "id": t, "awaiting": False}
         begin_turn(root, st)
@@ -1111,8 +1161,10 @@ def on_prompt(root, data):
         log(root, sid, name, t, "accepted", prompt)
         note = (entered + " " if entered else "") + note
         return context(f"[yo] {note} File: .yo/threads/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
-                       f"Discussion only: write no proposal (the human uses /yo-propose for that). "
-                       f"May write: .yo/threads/{t}/. The thread closes by itself; the human need not close it. "
+                       f"Discussion only, and read-only: read anything, write nothing (no file edits, no prototype, no command that "
+                       f"changes anything here or elsewhere; the hook records the thread). Write no proposal (the human uses /yo-propose). "
+                       f"If the human asks for something to be done, describe the steps and name the command: /yo-propose for this "
+                       f"project, /yo-do for a job outside it. The thread closes by itself; the human need not close it. "
                        f"Make `Thread: <name>` the first line after the yo mark. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
@@ -1131,7 +1183,9 @@ def on_prompt(root, data):
                        f".yo/threads/{t}/code/{t}-SPEC.txt, edit the copy, then run "
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
-                       f"(a new one withdraws it). May write: .yo/threads/{t}/, .yo/changes/. Never edit SPEC.md. "
+                       f"(a new one withdraws it). May write: .yo/threads/{t}/, .yo/changes/, and the seeded notes in .yo/known/: "
+                       f"if the human corrected or confirmed a note's purpose in this thread, edit only its `Purpose:` line and set "
+                       f"`status: reviewed`. Never edit SPEC.md. "
                        f"Make `Thread: {t}` the first line after the yo mark. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
@@ -1431,7 +1485,7 @@ def on_stop(root, data):
             return {"decision": "block", "reason": "Your reply must be exactly the relayed text, word for word, and nothing else:\n" + rel}
         st["relay"] = None
         cur = st.get("current")
-        if cur and cur["cmd"] in ("yo", "yo-propose", "yo-try") and not cur.get("awaiting"):   # a relay inside a one-turn command ends it too
+        if cur and cur["cmd"] in ("yo", "yo-propose", "yo-do", "yo-try") and not cur.get("awaiting"):   # a relay inside a one-turn command ends it too
             st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
             st["current"] = st.get("held") if cur["cmd"] == "yo-try" else None
             if cur["cmd"] == "yo-try":
@@ -1450,12 +1504,12 @@ def on_stop(root, data):
     write_mirror(root)
     cur = st["current"]
     talk = cur and cur["cmd"] in ("yo", "yo-propose") and st.get("thread")
-    talk_thread = st.get("thread") if talk else None
+    talk_thread = st.get("thread") if (talk or (cur and cur["cmd"] == "yo-do")) else None
     if not data.get("stop_hook_active"):
         st["nameable"] = None   # a thread is renamed only in the turn that opened it
     if cur:
         audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
-        if cur["cmd"] in ("yo", "yo-propose"):
+        if cur["cmd"] in ("yo", "yo-propose", "yo-do"):
             st["current"] = None
             st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
         elif cur["cmd"] == "yo-try":   # one turn of the experiment; the experiment itself stays open
@@ -1489,8 +1543,9 @@ def protected(rel):
 
 def allowed_text(c, i):
     """What a command may write, in words, for a write denial."""
-    return {"yo": f"only .yo/threads/{i}/ and the seeded notes in .yo/known/ may change",
-            "yo-propose": f"only .yo/threads/{i}/ and .yo/changes/ may change",
+    return {"yo": "nothing may change: /yo only reads and talks. /yo-propose drafts a change to this project; /yo-do does a job outside it",
+            "yo-propose": f"only .yo/threads/{i}/, .yo/changes/ and the seeded notes in .yo/known/ may change",
+            "yo-do": "nothing in this project may change: /yo-do works only outside it (its folder under the temp folder, and the places it listed)",
             "yo-try": f"only .yo/try/{i}/ may change" if i else "nothing may change until the experiment is started or resumed (yo try-new or yo try-resume)",
             "yo-build": f"only the product files and .yo/changes/{i}.md may change",
             "yo-ship": f"only release files and .yo/changes/{i}.md may change"}.get(c, "nothing may be written")
@@ -1498,10 +1553,10 @@ def allowed_text(c, i):
 
 def cmd_allows(c, i, rel):
     """The write allowlist of section 8."""
-    if c == "yo":
-        return rel.startswith((f".yo/threads/{i}/", ".yo/known/"))
+    if c in ("yo", "yo-do"):   # /yo is read-only; /yo-do never writes this project (C-074)
+        return False
     if c == "yo-propose":
-        return rel.startswith(f".yo/threads/{i}/") or rel.startswith(".yo/changes/")
+        return rel.startswith((f".yo/threads/{i}/", ".yo/changes/", ".yo/known/"))
     if c == "yo-try":
         return bool(i) and rel.startswith(f".yo/try/{i}/")
     if c == "yo-build":
@@ -1559,6 +1614,78 @@ def audit(root, st, sid, cmd, ident):
 
 
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+READ_CMDS = {"cat", "head", "tail", "ls", "find", "grep", "egrep", "fgrep", "rg", "wc", "sed", "diff", "file", "stat", "pwd",
+             "cd", "echo", "printf", "sort", "uniq", "cut", "tr", "nl", "column", "comm", "cmp", "basename", "dirname",
+             "realpath", "readlink", "du", "df", "which", "type", "date", "true", "tree", "jq", "md5sum", "sha256sum", "git", "yo"}
+READ_GIT = {"log", "show", "diff", "status", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog", "describe", "tag"}
+READ_YO = {"status", "show", "links", "get", "path", "check", "name"}
+
+
+def readonly_bash(command):
+    """None when a shell command only reads (what /yo may run, SPEC section 8), else the part that is not read-only.
+    Every part of a pipe or list must be a known reader; redirects to files, command substitution and subshells fail."""
+    import shlex
+    try:
+        lx = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lx.whitespace_split = True
+        toks = list(lx)
+    except ValueError:
+        return "an unparsable command"
+    segs, cur, i = [], [], 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("|", "||", "&&", ";", "&", ";;"):
+            segs.append(cur); cur = []
+        elif t in ("(", ")"):
+            return "a subshell"
+        elif set(t) <= set("<>&|") and ">" in t:   # a redirect: only to /dev/null or another stream
+            nxt = toks[i + 1] if i + 1 < len(toks) else ""
+            if t.endswith("&") or t == ">&":
+                if not nxt.isdigit():
+                    return f"a redirect {t}{nxt}"
+                if cur and cur[-1].isdigit():
+                    pass
+            elif nxt != "/dev/null":
+                return f"a redirect to {nxt or 'a file'}"
+            if cur and cur[-1].isdigit():
+                cur.pop()   # the stream number before the redirect
+            i += 2
+            continue
+        elif "$(" in t or "`" in t:
+            return "a command substitution"
+        else:
+            cur.append(t)
+        i += 1
+    segs.append(cur)
+    for seg in segs:
+        if not seg:
+            continue
+        w = seg[0]
+        if "=" in w and not w.startswith("="):
+            return f"{w} (setting a variable)"
+        base = os.path.basename(w)
+        args = seg[1:]
+        if base in ("python3", "python") and args and os.path.basename(args[0]) == "yo":
+            base, args = "yo", args[1:]
+        if base not in READ_CMDS:
+            return w
+        if base == "git":
+            while args and args[0] in ("-C", "--no-pager", "-c"):
+                args = args[2:] if args[0] in ("-C", "-c") else args[1:]
+            sub = args[0] if args else ""
+            if sub not in READ_GIT or (sub in ("branch", "tag") and any(not a.startswith(("-v", "--list", "-a", "-r", "--show-current", "--contains", "--format", "--sort", "-l")) for a in args[1:])):
+                return f"git {sub}".strip()
+        elif base == "yo":
+            if not args or args[0] not in READ_YO:
+                return f"yo {args[0] if args else ''}".strip()
+        elif base == "sed":
+            if "-n" not in args or any(a == "-i" or a.startswith(("-i", "--in-place")) for a in args):
+                return "sed (only `sed -n`, never in place)"
+        elif base == "find":
+            bad = [a for a in args if a in ("-exec", "-execdir", "-ok", "-okdir", "-delete") or a.startswith("-fprint") or a == "-fls"]
+            if bad:
+                return f"find {bad[0]}"
+    return None
 
 
 def outside_ok(root, p):
@@ -1592,10 +1719,16 @@ def on_pretool(root, data):
     cwd = data.get("cwd") or root
     prot = config(root).get("protect", [])
     # protect: the one rule that also holds while Yo is off (SPEC section 8); a tripwire, not a sandbox
+    cur0 = None if st.get("off") else st["current"]
     if tool == "Bash":
         hit = protect_hits(ti.get("command", ""), prot, cwd, root)
         if hit:
             return deny(f"I held back a shell command that names {hit}, which SPEC.md's Protect line keeps out of reach.")
+        if cur0 and cur0["cmd"] == "yo":
+            bad = readonly_bash(ti.get("command", ""))
+            if bad:
+                return deny(f"I held back a shell command ({bad}): /yo only reads and talks. "
+                            "/yo-propose drafts a change to this project; /yo-do does a job outside it.")
         return None
     path = ti.get("file_path") or ti.get("notebook_path")
     if not path or tool not in WRITE_TOOLS:
@@ -1608,9 +1741,18 @@ def on_pretool(root, data):
     if st.get("off"):
         return None  # the permission rules in settings.local.json still protect state.json, .claude/ and .yo/scripts/yo
     try:
+        shown = p.resolve().relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        shown = None
+    if cur0 and cur0["cmd"] == "yo" and not (shown and protected(shown)):   # read-only, inside the project or out (SPEC section 6)
+        spec = " SPEC.md changes only when you type /yo-approved." if p.name == "SPEC.md" else ""
+        shown = shown or str(p)
+        return deny(f"I held back a write to {shown}. /yo only reads and talks: nothing may change. "
+                    f"/yo-propose drafts a change to this project; /yo-do does a job outside it.{spec}")
+    try:
         rel = p.resolve().relative_to(Path(root).resolve()).as_posix()
     except ValueError:
-        if outside_ok(root, p):
+        if outside_ok(root, p) or (cur0 and cur0["cmd"] == "yo-do"):   # /yo-do works outside the project
             return None
         return deny(f"I held back a write to {p}: it is outside this project, and Yo only lets me write inside it.")
     if protected(rel):
@@ -1752,6 +1894,15 @@ def cmd_hook(ev):
                 st = load(root)
                 st["intro_sid"] = data.get("session_id")
                 save(root, st)
+            if not st.get("off") and out.get("hookSpecificOutput", {}).get("additionalContext") is not None \
+                    and is_setup(root, st.get("proposal")) and st.get("setup_sid") != data.get("session_id"):
+                out["hookSpecificOutput"]["additionalContext"] += (
+                    "\nBefore anything else, explain Yo's setup proposal to the human in plain words, from this summary "
+                    "(they need not know what a C-number is), and say nothing happens until they approve it:\n"
+                    + "\n".join(setup_summary(root, st["proposal"])))
+                st = load(root)
+                st["setup_sid"] = data.get("session_id")
+                save(root, st)
     except Exception as e:   # a hook that crashes fails open; log it, show it in /yo-status, and block a prompt instead
         msg = f"{ev}: {type(e).__name__}: {e}"[:200]
         try:
@@ -1795,7 +1946,7 @@ def cmd_statusline():
     # yo │ doing now │ trying: <name> │ waiting for you │ live (SPEC section 8). Only change numbers, never long names.
     if cur:
         num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""
-        doing = {"yo": "talking", "yo-propose": "proposing", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
+        doing = {"yo": "talking", "yo-propose": "proposing", "yo-do": "doing a job", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
             cur["cmd"], cur["cmd"])
         if cur.get("awaiting"):
             doing += ", waiting for your answer"
@@ -1803,7 +1954,8 @@ def cmd_statusline():
         doing = "idle"
     queued = [c for c in st["to_build"] if not (cur and cur.get("id") == c)]   # the one being built is "doing", not waiting
     if st["proposal"]:
-        waiting = f"{st['proposal']} proposed: approve or reject"
+        waiting = (f"Yo's setup proposal {st['proposal']}: /yo-status to read it" if is_setup(root, st["proposal"])
+                   else f"{st['proposal']} proposed: approve or reject")
     elif st["candidate"]:
         waiting = f"{st['candidate']} built: ready to ship"
     elif queued:

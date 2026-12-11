@@ -1,5 +1,7 @@
 ## Yo workflow
-- Every human message starts with exactly one command: /yo /yo-propose /yo-rejected /yo-approved /yo-build /yo-try /yo-ship /yo-park-it /yo-status. Hooks enforce this and the per-command write allowlist.
+- Every human message starts with exactly one command: /yo /yo-propose /yo-rejected /yo-approved /yo-build /yo-try /yo-do /yo-ship /yo-park-it /yo-status /yo-exit. Hooks enforce this and the per-command write allowlist.
+- `/yo` reads and talks and writes nothing, whatever the message says; writing starts with `/yo-propose`. `/yo-do` is the one command for jobs outside this project, and it never writes inside it.
+- Every build brings the project's documents in line with `SPEC.md` (README, guides, instruction files, templates the change makes wrong) and lists them in the build record, or says `documents: none needed`.
 - `SPEC.md` is the only source of intent. It changes only through `/yo-approved` (a hook applies the proposal's diff).
 - Orient with `.yo/state.json` and `.yo/INDEX.txt`. Follow `[[name]]` wikilinks only when the task touches that item: `.yo/scripts/yo show NAME`, `.yo/scripts/yo links NAME`. Do not read `.yo/park/` or `.yo/archive/` unless asked.
 - Numbers (`C-n`, one per change) and names (the title) come from scripts and hooks. Never invent one. Create proposals only with `.yo/scripts/yo new C`, and only under `/yo-propose`. In chat say "the proposal" or "the candidate", not an ID; the human types no numbers.

@@ -97,6 +97,38 @@ class Flow(unittest.TestCase):
         o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / path)})
         return o["hookSpecificOutput"]["raw"]
 
+    def bash_denied(self, cmd):
+        o = self.hook("pretool", tool_name="Bash", tool_input={"command": cmd})
+        return bool(o and o["hookSpecificOutput"]["permissionDecision"] == "deny")
+
+    def test_yo_is_read_only(self):   # C-074
+        self.prompt("/yo an idea")
+        for c in ("cat SPEC.md | head -5", "grep -n x SPEC.md 2>/dev/null", "git log --oneline -3", "ls -la",
+                  ".yo/scripts/yo show x", f".yo/scripts/yo name {self.state()['thread']} better-name"):
+            self.assertFalse(self.bash_denied(c), c)
+        for c in ("rm SPEC.md", "echo x > a.txt", "git push", "git clone x y", "gh repo create yo", "sed -i s/a/b/ SPEC.md",
+                  "ls\nrm x", "echo $(touch y)", "./install.sh", "mkdir /tmp/zz"):
+            self.assertTrue(self.bash_denied(c), c)
+        self.assertTrue(self.deny(f".yo/threads/{self.state()['thread']}/code/x.md"))
+        o = self.hook("pretool", tool_name="Write", tool_input={"file_path": "/opt/elsewhere/x"})
+        self.assertIn("/yo-do", o["hookSpecificOutput"]["permissionDecisionReason"])
+        self.hook("stop")
+        self.assertFalse(self.bash_denied("rm -rf build"))   # no command running: Bash is only checked for protect
+
+    def test_yo_do_works_only_outside_the_project(self):   # C-074
+        self.assertTrue(self.blocked(self.prompt("/yo-do")))
+        o = self.prompt("/yo-do install the tool into /opt/tools")
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("short list", ctx); self.assertIn("yo-do-install-the-tool", ctx); self.assertIn("/yo-ship", ctx)
+        self.assertTrue(self.deny("src/a.py")); self.assertTrue(self.deny(".yo/threads/x.md"))
+        o = self.hook("pretool", tool_name="Write", tool_input={"file_path": "/opt/tools/x"})
+        self.assertIsNone(o)
+        self.assertFalse(self.bash_denied("git clone a b"))
+        self.hook("stop")
+        self.assertIsNone(self.state()["current"])
+        o = self.hook("pretool", tool_name="Write", tool_input={"file_path": "/opt/tools/x"})
+        self.assertTrue(o and o["hookSpecificOutput"]["permissionDecision"] == "deny")   # outside again once /yo-do ends
+
     def test_relay_turn_allows_no_tools_and_checks_the_reply(self):
         tp = self.d / "t.jsonl"; self.relay_on()
         o = self.prompt("/yo-status"); self.assertTrue(o["relayed"]); self.assertIn("thread:", o["reason"])
@@ -107,7 +139,7 @@ class Flow(unittest.TestCase):
         self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
         self.assertIsNone(self.hook("pretool", tool_name="Bash", tool_input={"command": "ls"}))   # relay over: tools are back
         self.prompt("/yo-park-it an idea"); self.prompt("/yo hi")             # an unanswered relay ends with the next message
-        self.assertFalse(self.deny(".yo/threads/" + self.state()["thread"] + "/x.md"))
+        self.assertTrue(self.deny(".yo/threads/" + self.state()["thread"] + "/x.md"))   # /yo is read-only (C-074)
 
     def test_write_denials_are_plain_and_say_what_is_allowed(self):
         def why(path):
@@ -117,7 +149,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(r.startswith("\u2717 I held back a write to SPEC.md")); self.assertIn("/yo", r)
         self.prompt("/yo x"); t = self.state()["thread"]
         r = why("SPEC.md")
-        self.assertIn("only .yo/threads/%s/ and the seeded notes in .yo/known/ may change" % t, r); self.assertIn("/yo-approved", r)
+        self.assertIn("/yo only reads and talks: nothing may change", r); self.assertIn("/yo-approved", r); self.assertIn("/yo-do", r)
         self.assertIn("hook manages", why(".yo/state.json")); self.assertNotIn("Waiting:", r)
 
     def test_every_hook_message_carries_the_banner(self):
@@ -235,7 +267,7 @@ class Flow(unittest.TestCase):
         o = self.prompt("/yo dark mode"); T = self.state()["thread"]
         self.assertEqual(T, k + "-2"); self.assertIn(T, o["hookSpecificOutput"]["additionalContext"])
         self.assertIn("promoted", (self.d / f".yo/park/{k}.md").read_text())
-        self.assertFalse(self.deny(f".yo/threads/{T}/code/x.md"))
+        self.assertTrue(self.deny(f".yo/threads/{T}/code/x.md"))   # /yo is read-only (C-074)
         self.assertTrue(self.deny("SPEC.md")); self.assertTrue(self.deny("src/a.py"))
         self.assertTrue(self.deny(".yo/state.json")); self.assertTrue(self.deny(".claude/settings.json"))
         # Claude proposes: the proposal is the first change, C-001
@@ -798,7 +830,7 @@ class Flow(unittest.TestCase):
         o = self.prompt("/yo an idea")
         self.assertNotIn(".yo/proposals", o["hookSpecificOutput"]["additionalContext"])
         T = self.nm("an idea")
-        self.assertFalse(self.deny(f".yo/threads/{T}/code/x.md")); self.assertTrue(self.deny(".yo/changes/C-001.md"))
+        self.assertTrue(self.deny(f".yo/threads/{T}/code/x.md")); self.assertTrue(self.deny(".yo/changes/C-001.md"))
         r = subprocess.run([sys.executable, str(self.cl), "new", "C", "--from", T, "--title", "t"], cwd=self.d, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)  # a proposal is drafted only under /yo-propose
         self.hook("stop")
@@ -1580,6 +1612,23 @@ class Learn(unittest.TestCase):
         self.assertRegex(body, r"\+- Protect: " + re.escape(str(self.d)) + r"[ ,(]")
         self.assertIn("run Claude Code's /sandbox", body); self.assertIn("run Claude Code's /sandbox", out)
 
+    def test_setup_proposal_is_explained(self):   # C-074
+        (self.d / "CLAUDE.md").write_text("Deploy with rsync to ~/live/shop.\n")
+        self.init()
+        line = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "statusline"], input=json.dumps({"cwd": str(self.d)}),
+                              capture_output=True, text=True).stdout
+        self.assertIn("Yo's setup proposal C-001: /yo-status to read it", line)
+        hook = lambda sid, text: json.loads(subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "hook", "prompt"],
+            input=json.dumps({"cwd": str(self.d), "session_id": sid, "prompt": text}), capture_output=True, text=True, cwd=self.d).stdout)
+        st = hook("s1", "/yo-status")
+        txt = json.dumps(st)
+        self.assertIn("Yo's setup proposal", txt); self.assertIn("Main branch: `main`", txt); self.assertIn("~/live/shop", txt)
+        ctx = hook("s1", "/yo hello")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("explain Yo's setup proposal", ctx)
+        subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "hook", "stop"], input=json.dumps({"cwd": str(self.d), "session_id": "s1"}),
+                       capture_output=True, text=True, cwd=self.d)
+        self.assertNotIn("explain Yo's setup proposal", hook("s1", "/yo again")["hookSpecificOutput"]["additionalContext"])
+
     def test_python_with_uv_lock_uses_uv_run(self):
         (self.d / "package.json").unlink(); (self.d / "pyproject.toml").write_text("[project]\ndeps=['pytest']\n"); (self.d / "uv.lock").write_text("")
         self.init()
@@ -1647,6 +1696,41 @@ class Learn(unittest.TestCase):
         self.assertEqual(self.yo("check").returncode, 0)
 
 
+
+class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md
+    def cmds(self):
+        import importlib.machinery, importlib.util
+        l = importlib.machinery.SourceFileLoader("yo_mod", str(BIN)); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("yo_mod", l))
+        l.exec_module(m); return m
+
+    def test_every_command_has_a_file_and_is_in_the_readme(self):
+        m, readme = self.cmds(), (REPO / "README.md").read_text()
+        for c in m.CMDS:
+            self.assertTrue((REPO / "template/commands" / f"{c}.md").exists(), c)
+            self.assertIn(f"`/{c}", readme, c)
+        rules = (REPO / "template/rules.template.md").read_text()
+        for c in m.CMDS:
+            self.assertRegex(rules, r"(?<![\w-])/" + re.escape(c) + r"(?![\w-])", c)
+
+    def test_no_retired_command_is_named(self):
+        m = self.cmds()
+        texts = [REPO / "README.md"] + sorted((REPO / "template").rglob("*.md"))
+        for f in texts:
+            t = f.read_text()
+            for r in m.RETIRED:
+                self.assertNotRegex(t, r"(?<![\w-])/" + re.escape(r) + r"(?![\w-])", f"{f.name} names /{r}")
+
+    def test_yo_command_file_promises_no_writes(self):
+        t = (REPO / "template/commands/yo.md").read_text()
+        self.assertNotRegex(t, r"(?i)prototype (only )?under|may write")
+        self.assertIn("read-only", t)
+
+    def test_readonly_bash(self):
+        m = self.cmds()
+        self.assertIsNone(m.readonly_bash("git -C x log | head -2 && sed -n 1p f 2>&1"))
+        for c in ("git branch -D x", "find . -exec rm {} ;", "FOO=1 ls", "python3 x.py", "tee f", "cat a >> b"):
+            self.assertIsNotNone(m.readonly_bash(c), c)
+
+
 if __name__ == "__main__":
     unittest.main()
-

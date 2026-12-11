@@ -823,7 +823,7 @@ def status_text(root, st):
         "Yo is " + ("OFF" if st.get("off") else "on"),
         f"thread:    {desc(st['thread']) if st['thread'] else 'none'}",
         f"proposal:  {desc(st['proposal']) if st['proposal'] else 'none'}",
-        f"approved, ready to build: {', '.join(st['to_build']) or 'none'}",
+        f"approved, ready to build: {', '.join(f'{b} (fix)' if read_fm(item_path(root, b))[0].get('fixes') else f'{b} (change)' for b in st['to_build']) or 'none'}",
         f"ready to ship: {desc(st['candidate']) if st['candidate'] else 'none'}",
         f"live version:  {st['live'] or 'none'}",
         "running:   " + (f"/{cur['cmd']} {cur['id']}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
@@ -1058,14 +1058,19 @@ def on_prompt(root, data):
                 set_meta(root, b, **{"from": " ".join(links)})
             st["to_build"].append(b)   # stays queued until a build passes, so a failed build can be retried
             what = (f"defect: {oneline(fix.group(1), 120)} (cite the SPEC.md clause it violates in the Build section of "
-                    f"{b}.md; if none exists it is a spec gap: stop and say /yo)")
+                    f"{b}.md; if none exists it is a spec gap: run `.yo/scripts/yo spec-gap {b}` and tell the human to start with /yo)")
         else:
             if args:
                 return reject("/yo-build takes no number. Type /yo-build, or /yo-build fix: <defect>.")
             if not st["to_build"]:
                 return reject("Nothing to build: no change has been approved. Type /yo-approved first, or /yo-build fix: <defect>.")
             b = st["to_build"][0]
-            what = f"the approved change {L(b)} (its diff against SPEC.md is in the file)"
+            mb0 = read_fm(item_path(root, b))[0]
+            if mb0.get("fixes"):   # a fix that failed before: retried, and named as a fix (SPEC section 6)
+                what = (f"the defect fix {L(b)} (retry after a failed build): {mb0['fixes']} (cite the SPEC.md clause it violates; "
+                        f"if none exists, run `.yo/scripts/yo spec-gap {b}` and tell the human to start with /yo)")
+            else:
+                what = f"the approved change {L(b)} (its diff against SPEC.md is in the file)"
         set_meta(root, b, branch=f"build/{b}")
         bp = item_path(root, b)
         if "## Build" not in bp.read_text():
@@ -2558,7 +2563,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done finish stop restore check-protect release-scripts name spec watch hook statusline self-update uninstall")
+              "migrate build-done ship-done finish stop restore check-protect release-scripts name spec-gap spec watch hook statusline self-update uninstall")
         return
     c, a = argv[0], argv[1:]
     if c == "init":
@@ -2724,6 +2729,19 @@ def main(argv):
         save(root, st)
         log(root, None, cur["cmd"], i, "stopped", "stop")
         print(f"stopped /{cur['cmd']} {i}" + (f" (marked {final})" if final else ""))
+    elif c == "spec-gap":   # a fix with no SPEC clause to cite: out of the queue, build ended, the human goes to /yo
+        i = a[0] if a else (st["current"] or {}).get("id")
+        cur = st["current"]
+        if not cur or cur["cmd"] != "yo-build" or cur["id"] != i:
+            die("spec-gap applies only to the fix being built now")
+        if not read_fm(item_path(root, i))[0].get("fixes"):
+            die(f"{i} is an approved change, not a fix: a change is never a spec gap")
+        set_meta(root, i, status="spec gap")
+        st["to_build"] = [x for x in st["to_build"] if x != i]
+        st["current"] = None
+        save(root, st)
+        log(root, None, "yo-build", i, "spec-gap", "spec-gap")
+        print(f"{i} is a spec gap: out of the build queue, nothing built. Tell the human to start with /yo.")
     elif c == "finish":
         i = a[0] if a else (st["current"] or {}).get("id")
         if i and (st["current"] or {}).get("cmd") == "yo-try":

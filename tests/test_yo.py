@@ -1101,8 +1101,8 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.state()["try"], x); self.assertIsNone(self.state()["current"])   # open after the turn
         line = lambda: subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                                       capture_output=True, text=True).stdout
-        self.assertTrue(line().startswith(f"Try: {x} "))
-        self.assertTrue(self.run_cl("status").startswith(f"Try: {x} · Thread:"))
+        self.assertTrue(line().startswith(f"trying: {x} "))
+        self.assertTrue(self.run_cl("status").startswith(f"trying: {x} · Thread:"))
         # discussion, and the next /yo-try continues it whatever it says
         self.assertFalse(self.blocked(self.prompt("/yo something else"))); self.hook("stop")
         o = self.prompt("/yo-try now try sarvam instead")
@@ -1124,7 +1124,7 @@ class Flow(unittest.TestCase):
         m = (self.d / f".yo/try/{x}/{x}.md").read_text()
         self.assertRegex(m, rf"(?m)^title: \"?{x}: 212 videos via Sarvam"); self.assertIn("status: concluded", m)
         self.assertIsNone(self.state()["try"]); self.assertTrue((self.d / f".yo/try/{x}/tree").exists())
-        self.assertFalse(line().startswith("Try:"))
+        self.assertFalse(line().startswith("trying:"))
         # found by its Outcome line, and resumed by Claude (the human never names it)
         o = self.prompt("/yo-try more whisper tests")
         self.assertIn(x, o["hookSpecificOutput"]["additionalContext"])

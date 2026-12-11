@@ -363,7 +363,7 @@ def footer(st, root):
     if st.get("off"):
         return "Yo is OFF (nothing is enforced) · next: /yo"
     warn = f" · ⚠ {len(st['audit']['files'])} file(s) changed that the last command may not change (see log.tsv)" if st.get("audit") else ""
-    tr = f"Try: {st['try']} · " if st.get("try") else ""
+    tr = f"trying: {st['try']} · " if st.get("try") else ""
     return (f"{tr}Thread: {st.get('thread') or 'none'} · Waiting: proposal {1 if st['proposal'] else 0}/1 · approved, ready to build {len(st['to_build'])} · "
             f"ready to ship {1 if st['candidate'] else 0}/1 · next: {', '.join(legal(st, root))}{warn}")
 
@@ -1673,7 +1673,7 @@ def cmd_statusline():
     cur = st["current"]
     if cur and cur["cmd"] == "yo-try":   # an experiment turn: show what it runs alongside
         cur = st.get("held")
-    tr = f"Try: {st['try']} │ " if st.get("try") else ""   # the open experiment comes first (SPEC section 6)
+    tr = f"trying: {st['try']} │ " if st.get("try") else ""   # the open experiment comes first (SPEC section 6)
     # Only what asks something of the human, plus the mode and the live change. The queues and the open thread stay
     # in the reply footer and `/yo-status`. Only change numbers (C-n) are printed, never long date-and-title names.
     live = f"live {st['live'] or '-'}"

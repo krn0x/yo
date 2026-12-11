@@ -22,6 +22,10 @@ Every approved proposal adds one line to this list.
 """
 
 
+def read_status(p):
+    m = re.search(r"(?m)^status: (.+)$", Path(p).read_text()); return m.group(1).strip('"') if m else None
+
+
 class Flow(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
@@ -64,6 +68,9 @@ class Flow(unittest.TestCase):
         return o
 
     def prompt(self, text): return self.hook("prompt", prompt=text)
+    def start_try(self, text, name, title=None):
+        """What a /yo-try turn with no experiment open does: the hook, then Claude's `yo try-new`."""
+        o = self.prompt(f"/yo-try {text}"); self.run_cl("try-new", name, title or text); return o
     def relay_on(self):
         c = self.d / ".yo/config.json"; j = json.loads(c.read_text()) if c.exists() else {}
         j["relay"] = True; c.write_text(json.dumps(j))
@@ -239,13 +246,13 @@ class Flow(unittest.TestCase):
         o = self.prompt("/yo-tell-me what is live?"); self.assertTrue(o["reason"].startswith("\u2717 ")); self.assertIn("Type /yo", o["reason"])
         self.assertIsNone(self.state()["current"]); self.assertNotIn("yo-tell-me", self.run_cl("status"))
         # try + abort
-        self.prompt("/yo-try a new idea"); self.hook("stop")
-        self.assertTrue(self.blocked(self.prompt("/yo x")))
-        o = self.prompt("/yo-try never mind, stop")                 # any sentence continues a waiting command
-        self.assertIn("never mind, stop", (self.d / f".yo/try/{self.nm('a new idea')}/{self.nm('a new idea')}.md").read_text())
+        self.start_try("a new idea", "new-idea-trial"); self.hook("stop")
+        self.assertFalse(self.blocked(self.prompt("/yo x"))); self.hook("stop")   # discussion works while it is open
+        o = self.prompt("/yo-try never mind, stop")                 # any sentence continues the open experiment
+        self.assertIn("never mind, stop", (self.d / ".yo/try/new-idea-trial/new-idea-trial.md").read_text())
         self.assertIn(".yo/scripts/yo stop", o["hookSpecificOutput"]["additionalContext"])
-        self.run_cl("stop", self.nm("a new idea"))                   # what Claude runs when the sentence says stop
-        self.assertIsNone(self.state()["current"])
+        self.run_cl("stop", "new-idea-trial", "--reason", "never mind")   # what Claude runs when the sentence says stop
+        self.hook("stop"); self.assertIsNone(self.state()["current"]); self.assertIsNone(self.state()["try"])
         # wiki integrity and index: one number for the change, names for everything else
         self.assertEqual(self.run_cl("check").strip(), "ok")
         idx = (self.d / ".yo/INDEX.txt").read_text()
@@ -350,7 +357,7 @@ class Flow(unittest.TestCase):
     def test_escape_hatch_off_and_on(self):
         log = lambda: (self.d / ".yo/log.tsv").read_text().splitlines()
         # exit clears a command left as running, so nothing traps the project
-        self.prompt("/yo-try an idea")
+        self.prompt("/yo-build fix: a defect")
         self.hook("stop")
         o = self.prompt("/yo-exit"); self.assertTrue(o["reason"].startswith("\u2713 Yo is OFF")); self.assertIn("I cleared it", o["reason"])
         self.assertIsNone(self.state()["current"]); self.prompt("/yo back"); self.hook("stop")
@@ -471,15 +478,22 @@ class Flow(unittest.TestCase):
     def test_threads_close_by_themselves_when_a_build_try_or_ship_starts(self):
         def thread_status(text):
             n = self.nm(text); return (self.d / f".yo/talk-to-me/{n}/{n}.md").read_text()
-        for cmd, text in (("/yo-try an idea", "first"), ("/yo-build fix: a defect", "second")):
+        for cmd, text in (("/yo-try an idea", "first"), ("/yo-build fix: a defect", "second")):   # a new experiment closes it
             self.prompt(f"/yo {text}"); self.hook("stop")
             self.assertEqual(self.state()["thread"], self.nm(text))
             self.assertTrue(self.blocked(self.prompt("/yo-build nonsense 3")))          # a refused command closes nothing
             self.assertEqual(self.state()["thread"], self.nm(text))
             self.prompt(cmd)
+            if cmd.startswith("/yo-try"):
+                self.assertEqual(self.state()["thread"], self.nm(text))   # only starting a new experiment closes it
+                self.run_cl("try-new", "idea-trial", "an idea")
             self.assertIsNone(self.state()["thread"])
             t = thread_status(text); self.assertIn("status: closed", t); self.assertIn("outcome: no change, moved on", t)
-            self.hook("stop"); self.run_cl("stop", self.state()["current"]["id"])
+            self.hook("stop")
+            if cmd.startswith("/yo-try"):
+                self.prompt("/yo-try done"); self.run_cl("finish", "idea-trial", "--outcome", "nothing"); self.hook("stop")
+            else:
+                self.run_cl("stop", self.state()["current"]["id"])
         self.prompt("/yo third"); self.hook("stop")                            # the next /yo opens a new thread
         self.assertEqual(self.state()["thread"], self.nm("third"))
         o = self.prompt("/yo close"); self.assertEqual(self.state()["thread"], self.nm("third"))   # "close" is just a message now
@@ -698,8 +712,8 @@ class Flow(unittest.TestCase):
         self.assertIsNone(self.state()["last_turn"])
 
     def test_try_brief_has_a_skeleton_with_the_default_budget(self):
-        self.prompt("/yo-try a tiny idea")
-        brief = (self.d / f".yo/try/{self.nm('a tiny idea')}/{self.nm('a tiny idea')}.md").read_text()
+        self.start_try("a tiny idea", "tiny-idea")
+        brief = (self.d / ".yo/try/tiny-idea/tiny-idea.md").read_text()
         for h in ("## Question", "## Budget", "## Kill criterion", "30 minutes, one worktree"):
             self.assertIn(h, brief)
         self.assertEqual(self.run_cl("check").strip(), "ok")
@@ -770,8 +784,8 @@ class Flow(unittest.TestCase):
 
     def test_status_is_answered_by_the_hook_even_while_a_command_runs(self):
         o = self.prompt("/yo-status"); self.assertTrue(o["reason"].startswith("\u2713 ")); self.assertIn("thread:    none", o["reason"])
-        self.prompt("/yo-try an idea")
-        o = self.prompt("/yo-status"); self.assertTrue(o["reason"].startswith("\u2713 ")); self.assertIn("/yo-try " + self.nm("an idea"), o["reason"])
+        self.start_try("an idea", "idea-trial")
+        o = self.prompt("/yo-status"); self.assertTrue(o["reason"].startswith("\u2713 ")); self.assertIn("experiment: idea-trial", o["reason"])
         self.assertTrue(self.blocked(self.prompt("/yo-build")))  # still owned by the running command
 
     def test_update_migrates_a_project_that_uses_the_old_name(self):
@@ -1072,37 +1086,66 @@ class Flow(unittest.TestCase):
         t2 = self.state()["thread"]; self.assertNotEqual(t2, t)
         self.assertIn(f"[[{kp.stem}]]", (self.d / f".yo/talk-to-me/{t2}/{t2}.md").read_text())
 
-    def test_experiments_are_named_kept_titled_and_continued(self):
-        o = self.prompt("/yo-try download and transcribe the videos"); x = self.state()["current"]["id"]
+    def test_an_experiment_stays_open_until_the_human_ends_it(self):
+        o = self.prompt("/yo-try download and transcribe the videos")
         ctx = o["hookSpecificOutput"]["additionalContext"]
-        self.assertIn(f"yo name {x}", ctx); self.assertIn("Never remove the worktree", ctx); self.assertIn("Key numbers", ctx)
-        self.run_cl("name", x, "video-transcripts"); x = "video-transcripts"
-        self.assertTrue((self.d / f".yo/try/{x}/{x}.md").exists())
-        (self.d / f".yo/try/{x}/tree").mkdir()                                     # stands in for the worktree
+        self.assertIn("No experiment is open", ctx); self.assertIn("try-new", ctx); self.assertIn("Key numbers", ctx)
+        self.assertEqual([p for p in (self.d / ".yo/try").iterdir() if p.name != ".gitkeep"], [])   # nothing created up front
+        self.assertTrue(self.deny(".yo/try/x/x.md"))                                 # no writes until it is chosen
+        self.run_cl("try-new", "video-transcripts", "Transcribe the videos"); x = "video-transcripts"
+        m = (self.d / f".yo/try/{x}/{x}.md").read_text()
+        self.assertIn("status: open", m); self.assertIn("download and transcribe", m)
+        self.assertFalse(self.deny(f".yo/try/{x}/notes.md"))
+        (self.d / f".yo/try/{x}/tree").mkdir()                                       # stands in for the worktree
+        self.hook("stop")
+        self.assertEqual(self.state()["try"], x); self.assertIsNone(self.state()["current"])   # open after the turn
+        line = lambda: subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
+                                      capture_output=True, text=True).stdout
+        self.assertTrue(line().startswith(f"Try: {x} "))
+        self.assertTrue(self.run_cl("status").startswith(f"Try: {x} · Thread:"))
+        # discussion, and the next /yo-try continues it whatever it says
+        self.assertFalse(self.blocked(self.prompt("/yo something else"))); self.hook("stop")
+        o = self.prompt("/yo-try now try sarvam instead")
+        self.assertIn(f"Experiment {x} is open", o["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("now try sarvam", (self.d / f".yo/try/{x}/{x}.md").read_text())
+        r = subprocess.run([sys.executable, str(self.cl), "try-new", "other-thing"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)                                         # one at a time
+        self.hook("stop")
+        # a new session does not end it
+        self.hook("prompt", prompt="/yo hello", session_id="s2"); self.hook("stop", session_id="s2")
+        self.assertEqual(self.state()["try"], x)
+        self.assertEqual(read_status(self.d / f".yo/try/{x}/{x}.md"), "open")
+        # the human ends it in words; finishing needs the outcome
+        self.prompt("/yo-try done, sarvam did it")
         r = subprocess.run([sys.executable, str(self.cl), "finish", x], cwd=self.d, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0); self.assertIn("--outcome", r.stderr + r.stdout)
         (self.d / f".yo/try/{x}/{x}-result.md").write_text("# r\n\n## Outcome\nSarvam transcribed 212 videos; whisper too slow\n")
-        self.run_cl("finish", x, "--outcome", "212 videos via Sarvam")
+        self.run_cl("finish", x, "--outcome", "212 videos via Sarvam"); self.hook("stop")
         m = (self.d / f".yo/try/{x}/{x}.md").read_text()
-        self.assertRegex(m, rf"(?m)^title: \"?{x}: 212 videos via Sarvam")
-        self.assertIn("status: concluded", m); self.assertTrue((self.d / f".yo/try/{x}/tree").exists())
-        self.hook("stop")
-        o = self.prompt(f"/yo-try {x}")                                              # continue the same experiment
-        self.assertIn(f"Continuing experiment {x}", o["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.state()["current"]["id"], x)
-        r = subprocess.run([sys.executable, str(self.cl), "name", x, "other-name"], cwd=self.d, capture_output=True, text=True)
-        self.assertNotEqual(r.returncode, 0)                                         # the worktree pins the name
-        self.run_cl("stop", x, "--reason", "credits ran out")
+        self.assertRegex(m, rf"(?m)^title: \"?{x}: 212 videos via Sarvam"); self.assertIn("status: concluded", m)
+        self.assertIsNone(self.state()["try"]); self.assertTrue((self.d / f".yo/try/{x}/tree").exists())
+        self.assertFalse(line().startswith("Try:"))
+        # found by its Outcome line, and resumed by Claude (the human never names it)
+        o = self.prompt("/yo-try more whisper tests")
+        self.assertIn(x, o["hookSpecificOutput"]["additionalContext"])
+        self.run_cl("try-resume", x)
+        m = (self.d / f".yo/try/{x}/{x}.md").read_text()
+        self.assertIn("status: open", m); self.assertIn("## Continued", m); self.assertIn("more whisper tests", m)
+        self.run_cl("stop", x, "--reason", "credits ran out"); self.hook("stop")
         self.assertIn("(stopped: credits ran out)", (self.d / f".yo/try/{x}/{x}.md").read_text())
-        self.hook("stop")
-        a = self.prompt("/yo whisper")["hookSpecificOutput"]["additionalContext"]    # found by its Outcome line
-        self.assertIn(x, a)
+        self.assertIsNone(self.state()["try"])
 
-    def test_an_experiment_left_running_by_an_ended_session(self):
-        self.prompt("/yo-try a quick idea"); x = self.state()["current"]["id"]; self.hook("stop")
-        o = self.hook("prompt", prompt="/yo hello", session_id="s2")                  # a new session
-        self.assertIn("additionalContext", json.dumps(o))
-        self.assertIn("no result recorded", (self.d / f".yo/try/{x}/{x}.md").read_text())
+    def test_an_experiment_runs_alongside_a_build(self):
+        self.start_try("a quick idea", "quick-idea"); self.hook("stop")
+        self.prompt("/yo-build fix: a defect"); b = self.state()["current"]["id"]; self.hook("stop")
+        self.assertTrue(self.state()["current"]["awaiting"])
+        o = self.prompt("/yo-try keep going")                                        # accepted while the build waits
+        self.assertIn("Experiment quick-idea is open", o["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue(self.deny("src/a.py")); self.assertFalse(self.deny(".yo/try/quick-idea/a.md"))
+        self.hook("stop")
+        self.assertEqual(self.state()["current"]["id"], b); self.assertTrue(self.state()["current"]["awaiting"])
+        self.prompt("/yo-exit"); self.prompt("/yo back")
+        self.assertEqual(self.state()["try"], "quick-idea")                          # exit leaves it open
 
     def test_a_fix_with_no_clause_leaves_the_queue(self):
         o = self.prompt("/yo-build fix: something the spec never mentions"); c = self.state()["current"]["id"]

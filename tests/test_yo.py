@@ -1072,6 +1072,38 @@ class Flow(unittest.TestCase):
         t2 = self.state()["thread"]; self.assertNotEqual(t2, t)
         self.assertIn(f"[[{kp.stem}]]", (self.d / f".yo/talk-to-me/{t2}/{t2}.md").read_text())
 
+    def test_experiments_are_named_kept_titled_and_continued(self):
+        o = self.prompt("/yo-try download and transcribe the videos"); x = self.state()["current"]["id"]
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(f"yo name {x}", ctx); self.assertIn("Never remove the worktree", ctx); self.assertIn("Key numbers", ctx)
+        self.run_cl("name", x, "video-transcripts"); x = "video-transcripts"
+        self.assertTrue((self.d / f".yo/try/{x}/{x}.md").exists())
+        (self.d / f".yo/try/{x}/tree").mkdir()                                     # stands in for the worktree
+        r = subprocess.run([sys.executable, str(self.cl), "finish", x], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("--outcome", r.stderr + r.stdout)
+        (self.d / f".yo/try/{x}/{x}-result.md").write_text("# r\n\n## Outcome\nSarvam transcribed 212 videos; whisper too slow\n")
+        self.run_cl("finish", x, "--outcome", "212 videos via Sarvam")
+        m = (self.d / f".yo/try/{x}/{x}.md").read_text()
+        self.assertRegex(m, rf"(?m)^title: \"?{x}: 212 videos via Sarvam")
+        self.assertIn("status: concluded", m); self.assertTrue((self.d / f".yo/try/{x}/tree").exists())
+        self.hook("stop")
+        o = self.prompt(f"/yo-try {x}")                                              # continue the same experiment
+        self.assertIn(f"Continuing experiment {x}", o["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(self.state()["current"]["id"], x)
+        r = subprocess.run([sys.executable, str(self.cl), "name", x, "other-name"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)                                         # the worktree pins the name
+        self.run_cl("stop", x, "--reason", "credits ran out")
+        self.assertIn("(stopped: credits ran out)", (self.d / f".yo/try/{x}/{x}.md").read_text())
+        self.hook("stop")
+        a = self.prompt("/yo whisper")["hookSpecificOutput"]["additionalContext"]    # found by its Outcome line
+        self.assertIn(x, a)
+
+    def test_an_experiment_left_running_by_an_ended_session(self):
+        self.prompt("/yo-try a quick idea"); x = self.state()["current"]["id"]; self.hook("stop")
+        o = self.hook("prompt", prompt="/yo hello", session_id="s2")                  # a new session
+        self.assertIn("additionalContext", json.dumps(o))
+        self.assertIn("no result recorded", (self.d / f".yo/try/{x}/{x}.md").read_text())
+
     def test_a_fix_with_no_clause_leaves_the_queue(self):
         o = self.prompt("/yo-build fix: something the spec never mentions"); c = self.state()["current"]["id"]
         self.assertIn(f"yo spec-gap {c}", o["hookSpecificOutput"]["additionalContext"])

@@ -422,7 +422,13 @@ def related(root, item, message):
         dated = []
         for i in items:
             m, _ = read_fm(item_path(root, i))
-            tw = stems(m.get("title", "") + " " + i.replace("-", " "))
+            extra = ""
+            if kind_of(root, i) == "X":   # an experiment is also found by the Outcome line of its result
+                rp = item_path(root, i).parent / f"{i}-result.md"
+                if rp.exists():
+                    om = re.search(r"(?mi)^#+\s*Outcome\s*\n+(.+)$|^Outcome:\s*(.+)$", rp.read_text())
+                    extra = (om.group(1) or om.group(2)) if om else ""
+            tw = stems(m.get("title", "") + " " + i.replace("-", " ") + " " + extra)
             if words & tw:
                 dated.append((m.get("date", ""), i))
         out += [i for _, i in sorted(dated, reverse=True)]
@@ -713,10 +719,11 @@ def ship_done(root, st, vid, rollback_of=None):
     save(root, st)
 
 
-def rename_thread(root, st, old, new):
-    """Give a new thread its meaningful name (SPEC section 5): rename its folder and files and rewrite every link to it."""
+def rename_thread(root, st, old, new, sub="talk-to-me"):
+    """Give a new thread or experiment its meaningful name (SPEC sections 5 and 6): rename its folder and files and
+    rewrite every link to it."""
     w = Path(root) / WORK
-    src, dst = w / "talk-to-me" / old, w / "talk-to-me" / new
+    src, dst = w / sub / old, w / sub / new
     src.rename(dst)
     for f in sorted(dst.rglob("*")):
         if f.is_file() and f.name.startswith(old):
@@ -736,6 +743,14 @@ def rename_thread(root, st, old, new):
             st[k] = new
     if st.get("current") and st["current"].get("id") == old:
         st["current"]["id"] = new
+
+
+def mark_no_result(root, x):
+    """An experiment that ended without `yo finish`: kept as it is, marked so it can be found and continued (SPEC section 6)."""
+    p = item_path(root, x)
+    if p and p.exists():
+        t0 = read_fm(p)[0].get("title", x)
+        set_meta(root, x, status="no result recorded", title=t0 if t0.endswith("(no result recorded)") else f"{t0} (no result recorded)")
 
 
 def close_open_thread(root, st):
@@ -873,9 +888,12 @@ def on_prompt(root, data):
         cur = st["current"]
         cleared = ""
         if cur:   # a command left as running (a crashed session) must not trap the project: exit clears it
-            final = {"yo-build": "failed", "yo-try": "concluded"}.get(cur["cmd"])
+            final = {"yo-build": "failed", "yo-try": "no result recorded"}.get(cur["cmd"])
             if final and item_path(root, cur["id"]) and item_path(root, cur["id"]).exists():
-                set_meta(root, cur["id"], status=final)
+                if cur["cmd"] == "yo-try":
+                    mark_no_result(root, cur["id"])
+                else:
+                    set_meta(root, cur["id"], status=final)
             st["current"] = None
             cleared = f" /{cur['cmd']} {cur['id']} was still running; I cleared it" + (f" and marked it {final}." if final else ".")
         st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
@@ -896,6 +914,11 @@ def on_prompt(root, data):
         log(root, sid, name, None, "rejected", prompt)
         return block(st, f"/{name} isn't a Yo command, so I didn't run it. Try " + CMD_LIST + ".")
     cur = st["current"]
+    if cur and cur["cmd"] == "yo-try" and cur.get("sid") and cur["sid"] != sid:   # its session ended without a finish
+        mark_no_result(root, cur["id"])
+        log(root, sid, "yo-try", cur["id"], "no result recorded", "session ended")
+        st["current"] = cur = None
+        save(root, st)
 
     def reject(msg):
         log(root, sid, name, None, "rejected", prompt)
@@ -1094,19 +1117,42 @@ def on_prompt(root, data):
         if not args:
             return reject("Nothing to try: say what. Type /yo-try <idea or parked item>.")
         budget = config(root).get("try_budget", "30 minutes, one worktree")
+        first = args.split()[0] if args.split() else ""
+        sections = ("Outcome (one line), What was done, Where things are (paths to the code, outputs and data), How to continue "
+                    "or re-run (commands), Cost and credentials needed (names of keys or accounts only, never their values), Key numbers")
+        keep = ("Never remove the worktree or anything in the experiment folder: experiments are kept. "
+                "Experiment code is never merged. If you need the human for a login or a manual check, ask and stop; they answer "
+                "by typing `/yo-try` again with a sentence.")
+        if len(args.split()) == 1 and kind_of(root, first) == "X" and item_path(root, first).exists():   # continue it
+            x = first
+            set_meta(root, x, status="running")
+            with open(item_path(root, x), "a") as f:
+                f.write(f"\n## Continued {today()}\nBudget: {budget}\n")
+            close_open_thread(root, st)
+            st["current"] = {"cmd": name, "id": x, "awaiting": False, "sid": sid}
+            begin_turn(root, st)
+            save(root, st)
+            log(root, sid, name, x, "continued", prompt)
+            return context(f"[yo] Continuing experiment {x}: same folder .yo/try/{x}/ and worktree .yo/try/{x}/tree (do not make a "
+                           f"new one). Read .yo/try/{x}/{x}.md and {x}-result.md first. New budget: {budget}. Append what you find to "
+                           f"{x}-result.md under a heading `## {today()}`, keeping its sections ({sections}). {keep} "
+                           f"End with `.yo/scripts/yo finish {x} --outcome \"<one line>\"`." + related_line(root, x, args))
         x = mk(root, st, "X", args, {}, f"## Question\n\n## Budget\n{budget}\n\n## Kill criterion\n\n## Human\n{quote(args)}\n")
         links = refs_to_links(root, x, find_refs(root, args), name)
         if links:
             set_meta(root, x, **{"from": " ".join(links)})
         close_open_thread(root, st)
-        st["current"] = {"cmd": name, "id": x, "awaiting": False}
+        st["current"] = {"cmd": name, "id": x, "awaiting": False, "sid": sid}
+        st["nameable"] = x
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, x, "accepted", prompt)
-        return context(f"[yo] Experiment {x}. First fill in the Question, Budget (default: {budget}) and Kill criterion "
-                       f"sections of .yo/try/{x}/{x}.md. Work in a git worktree at .yo/try/{x}/tree. Stop at the budget. "
-                       f"Write .yo/try/{x}/{x}-result.md. Experiment code is never merged. If you need the human for a login "
-                       f"or a manual check, ask and stop; they answer by typing `/yo-try` again with a sentence. End with `.yo/scripts/yo finish {x}`.")
+        return context(f"[yo] Experiment {x}. Before anything else, and before making the worktree, give it a meaningful name of "
+                       f"two to four words (what it is about): `.yo/scripts/yo name {x} <new-name>`; use the new name everywhere below. "
+                       f"Then fill in the Question, Budget (default: {budget}) and Kill criterion sections of .yo/try/<name>/<name>.md. "
+                       f"Work in a git worktree at .yo/try/<name>/tree. Stop at the budget. Write .yo/try/<name>/<name>-result.md "
+                       f"with these sections: {sections}. {keep} "
+                       f"End with `.yo/scripts/yo finish <name> --outcome \"<one line>\"`." + related_line(root, x, args))
 
     if name == "yo-ship":
         r = retired_versions(root)
@@ -2703,19 +2749,25 @@ def main(argv):
         if len(a) != 2:
             die("usage: yo name <thread> <new-name>")
         old, new = a
-        if st.get("nameable") != old or st.get("thread") != old:
+        cur = st.get("current") or {}
+        is_try = cur.get("cmd") == "yo-try" and cur.get("id") == old
+        if st.get("nameable") != old or not (st.get("thread") == old or is_try):
             die(f"{old} can be renamed only in the turn that opened it")
+        if is_try and (Path(root) / WORK / "try" / old / "tree").exists():
+            die(f"{old} already has its worktree: git records it by path, so the name can no longer change")
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}", new):
             die("a thread name is two to four words, lower case, joined by hyphens (for example trading-clone-setup)")
         if new != old and name_taken(root, new):
             die(f"{new} is already taken: pick another")
         if new != old:
-            rename_thread(root, st, old, new)
+            rename_thread(root, st, old, new, "try" if is_try else "talk-to-me")
+            if is_try:
+                set_meta(root, new, title=new)
         st["nameable"] = None
         save(root, st)
         make_index(root)
         write_now(root, st)
-        print(f"thread named {new}")
+        print(f"{'experiment' if is_try else 'thread'} named {new}")
     elif c == "restore":
         r = restore_commands(root)
         print("restored: " + ", ".join(r) if r else "all Yo command files present")
@@ -2724,9 +2776,13 @@ def main(argv):
         cur = st["current"]
         if not cur or cur["id"] != i:
             die("nothing to stop: that command is not running")
-        final = {"yo-build": "failed", "yo-try": "concluded"}.get(cur["cmd"])
+        final = {"yo-build": "failed", "yo-try": "stopped"}.get(cur["cmd"])
         if final:
             set_meta(root, i, status=final)
+        if cur["cmd"] == "yo-try":   # the title says it was stopped and why (SPEC section 6)
+            why = (dict(zip(a[1::2], a[2::2])).get("--reason") or "by the human").strip()
+            t0 = read_fm(item_path(root, i))[0].get("title", i)
+            set_meta(root, i, title=f"{t0} (stopped: {oneline(why, 200)})")
         st["current"] = None
         save(root, st)
         log(root, None, cur["cmd"], i, "stopped", "stop")
@@ -2745,11 +2801,16 @@ def main(argv):
         log(root, None, "yo-build", i, "spec-gap", "spec-gap")
         print(f"{i} is a spec gap: out of the build queue, nothing built. Tell the human to start with /yo.")
     elif c == "finish":
-        i = a[0] if a else (st["current"] or {}).get("id")
+        opts = dict(zip(a[1::2], a[2::2])) if len(a) > 1 else {}
+        i = a[0] if a and not a[0].startswith("--") else (st["current"] or {}).get("id")
         if i and (st["current"] or {}).get("cmd") == "yo-try":
-            set_meta(root, i, status="concluded")
+            out = (opts.get("--outcome") or "").strip()
+            if not out:
+                die(f'an experiment ends with its outcome: yo finish {i} --outcome "<one line: what it found>"')
+            set_meta(root, i, status="concluded", title=f"{i}: {oneline(out, 100_000)}")
         st["current"] = None
         save(root, st)
+        make_index(root)
         print(footer(st, root))
     else:
         die(f"unknown subcommand {c}")

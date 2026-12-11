@@ -1072,6 +1072,19 @@ class Flow(unittest.TestCase):
         t2 = self.state()["thread"]; self.assertNotEqual(t2, t)
         self.assertIn(f"[[{kp.stem}]]", (self.d / f".yo/talk-to-me/{t2}/{t2}.md").read_text())
 
+    def test_a_fix_with_no_clause_leaves_the_queue(self):
+        o = self.prompt("/yo-build fix: something the spec never mentions"); c = self.state()["current"]["id"]
+        self.assertIn(f"yo spec-gap {c}", o["hookSpecificOutput"]["additionalContext"])
+        self.assertIn(f"{c} (fix)", self.prompt("/yo-status")["reason"])
+        self.assertIn("spec gap", self.run_cl("spec-gap", c))
+        st = self.state(); self.assertNotIn(c, st["to_build"]); self.assertIsNone(st["current"])
+        self.assertIn("status: spec gap", (self.d / f".yo/changes/{c}.md").read_text())
+        self.prompt("/yo-build fix: retry me"); f = self.state()["current"]["id"]; self.run_cl("stop", f)
+        o = self.prompt("/yo-build")                                                         # a failed fix is retried by name
+        self.assertIn(f"the defect fix [[{f}]] (retry after a failed build)", o["hookSpecificOutput"]["additionalContext"])
+        r = subprocess.run([sys.executable, str(self.cl), "spec-gap", "C-999"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+
     def test_new_thread_is_named_once_and_every_reply_names_it(self):
         o = self.prompt("/yo how do i set up the clone"); t = self.state()["thread"]
         self.assertIn(f"yo name {t}", o["hookSpecificOutput"]["additionalContext"])

@@ -1,54 +1,114 @@
 # Yo
 
+**A spec-driven way to build and ship anything with Claude Code, and a knowledge graph of how you and Claude did it.**
+
+Yo is for anyone who wants to build and ship things in a spec-driven way: an app, a library, a tool, a site. You talk with Claude about what it should do, approve every change to `SPEC.md` yourself, and only then does Claude build and ship it. Each step of that work (every conversation, proposal, approval, rejection, build, release and experiment) becomes a node in a graph, linked to the steps that led to it. On every command, Yo hands Claude the part of that graph that bears on what you just said, so Claude reasons across everything you have done together, not only the current session.
+
 Claude's memory is an unreviewed set of notes the model writes and consults at its own discretion; Yo adds a provenance-typed graph, written deterministically by hooks from the human's verbatim words and human-approved changes, versioned against one source of truth (`SPEC.md`), and injects each item's linked neighbours into the model's context on every command.
 
-A command-driven workflow for Claude Code plus a wikilinked work log of everything you do with Claude. No wrapper: you keep using `claude`. Spec: [SPEC.md](SPEC.md).
+No wrapper: you keep using `claude`. Yo is hooks, ten slash commands and one Python file (standard library only).
 
-`yo init` seeds the graph in `.yo/known/`: one note per Claude memory for the project (verbatim, links kept) and one per document (path, a one-line purpose, links to what it mentions), all marked unreviewed and ranked below `SPEC.md` and approvals. The first `/yo` asks you to correct the purposes. Conversation history is never read.
+## Why Yo
 
-## Use it in any project
+Spec-driven tools already exist. [OpenSpec](https://github.com/Fission-AI/OpenSpec) gives each change a folder of proposal, spec deltas, design and tasks, and merges the deltas into the specs when you archive it. GitHub's [Spec Kit](https://github.com/github/spec-kit) gives your coding agent slash commands that take a feature description through a spec, a plan and a task list to working code. Both are good at turning intent into documents and code. Yo was built for what happens around them:
+
+- **The conversation is the record.** Most of the reasoning behind what you build lives in the back-and-forth: the idea you dropped, the option you rejected and why, the experiment that changed your mind. Spec tools keep the documents that result; Yo keeps the conversation that produced them, word for word, and links it to the change it led to.
+- **The record is used, not just kept.** A folder of past changes helps only if someone reads it. Yo's hooks find the related threads, decisions, rejections and experiments for each command and put them in front of Claude, so a proposal is made knowing what was tried before.
+- **The rules are enforced by hooks, not by instructions.** In Yo, `SPEC.md` changes only when you type `/yo-approved`; Claude cannot write it, cannot start a build or release on its own, and its file writes are held to what the current command allows (shell writes are checked after each turn and flagged). Instructions in a prompt can be forgotten; a hook that refuses the write cannot.
+- **Experiments are first-class.** Real projects run long trials (data pulls, benchmarks, model comparisons) whose code and results must survive. Yo keeps every experiment, names it by its outcome and lets you continue it.
+
+As far as their documentation describes, neither tool records the conversations, links them into a graph or feeds that graph back to the model on each turn. That gap is why Yo exists. If you want a structured path from spec to code for an agent, they are excellent; if you want Claude to remember and reason over *how* what you build and ship came to be, try Yo.
+
+## Install
+
 ```
-./install.sh                 # once: puts `yo` on PATH
-cd your-project && yo init     # installs commands, hooks and the .yo/ folder; learns the project from its documents (never its code) and leaves one proposal: a first SPEC, or a Build and release section
-claude                       # start a session; every message must begin with a command
+git clone <this repo> ~/yo && ~/yo/install.sh   # once: puts `yo` on your PATH
+cd your-project && yo init                     # sets Yo up in a project
+claude                                         # start Claude Code as usual
 ```
-`yo init --update` refreshes managed files and, in a git repository whose tree was clean, commits them as `update: yo init --update` (with uncommitted work present it commits nothing and says so). Nothing runs in projects without `.yo/state.json`.
 
-## Commands
-`/yo` discuss the spec, no proposals · `/yo-propose [notes]` Claude drafts one proposal from the thread · `/yo-rejected [reason]` reject the live proposal, thread stays open (hook, no model) · `/yo-approved` apply the live proposal to SPEC.md (hook, no model) · `/yo-build` (the approved change, or `fix: defect`) · `/yo-try` · `/yo-ship` (the candidate; say "roll it back" to go back) · `/yo-park-it kind: text` (hook, no model) · `/yo-status` the state (hook, no model). A thread closes by itself when a change is approved or a build, try or ship starts (there is nothing to close by hand). Ask a question with `/yo` too: there is no separate command for it (`/yo-tell-me` is retired; its old question-and-answer pairs are merged into one `.yo/qna/QNA-n.md` each by `yo init --update`). No command takes a number.
-The commands before the rename (`/talk-to-me`, `/approved`, `/ship-it`, `/clauder-exit` ...) are refused with a `✗` that names the new one.
-The hook does the work for `/yo-park-it`, `/yo-approved`, `/yo-rejected`, `/yo-status`, `/yo-exit` and every refusal itself and shows the result directly, with no model turn; it starts with a green `✓` (done) or a red `✗` (refused). On the phone (Remote Control), where hook messages do not show, set `"relay": true` in `.yo/config.json`: the hook then hands the result to Claude, who repeats it word for word (no tools in that turn; the Stop hook checks the text). Claude Code cannot tell the phone from the terminal, so this is a switch you flip. Every Yo message has the small yo mark on top and the text below it, so it wraps on a narrow screen. The first reply of each session starts with a three-line welcome, and replies use plain words ("ready to ship", "the live version").
+`yo init` reads your project's documents and configuration (never your source code) and leaves one proposal for you to approve: a first `SPEC.md`, or a "Build and release" section for the one you have. It also seeds Yo's notes from Claude's memory for the project and from your documents, marked unreviewed until you confirm them.
 
-`/yo-exit` turns Yo off so you can use regular Claude Code in the same folder; `/yo` turns it back on, warns if `SPEC.md` changed meanwhile, and carries on as a normal `/yo`. `/yo-exit` is answered by the hook with no model call, and the off state survives new sessions.
+Later, `yo init --update` refreshes Yo in a project and tells you when a new Claude Code session is needed.
 
-While `/yo-build` or `/yo-ship` runs, only `/yo-park-it`, `/yo-status` and `/yo-try` are accepted; when it waits for you, say the same command again with a sentence (`/yo-ship go ahead but skip the tests`); Claude reads it, including "stop" and "roll it back". `/yo-exit` clears a command left as running.
+## How you work
 
-## The wiki
-`SPEC.md` ends with an Approvals list: one `[[C-n]]` line per approved proposal, added to each proposal's diff by `.yo/scripts/yo diff`, so the spec has edges to its decisions in the graph.
-`.yo/INDEX.txt` lists every item with status and backlinks. It is plain text on purpose: a Markdown index would link to every item and swamp Obsidian's graph. A change has one number, `[[C-012]]`, from proposal to release (that number is also its tag); threads, experiments and parked items are named by their title, such as `[[pricing]]` (the date is in the file's header; a clash gets `-2`, and so does a name Obsidian would treat as `SPEC` or `README`; `yo init --update` drops the date from older names). Records from before this scheme (`P-`, `B-`, `V-`, `T-`...) stay as history. Wikilinks work in Obsidian. `.yo/scripts/yo show|links|check`.
+Every message you send starts with one of ten commands:
+
+| Command | What it does |
+|---|---|
+| `/yo <message>` | Talk about the spec: ideas, questions, problems. Claude never changes the spec here. |
+| `/yo-propose` | Claude drafts one proposal from the conversation: a diff to `SPEC.md`. |
+| `/yo-approved` | Applies the proposal to `SPEC.md` and commits it. Only you can do this. |
+| `/yo-rejected [reason]` | Rejects the proposal; the conversation carries on. |
+| `/yo-build` | Claude builds the approved change on its own branch and runs the tests. `/yo-build fix: <defect>` fixes something that breaks the spec. |
+| `/yo-ship` | Tests, merges and tags the built change. `/yo-ship roll it back` returns to the previous version. |
+| `/yo-try <text>` | Starts an experiment in its own git worktree, or continues the open one. It stays open until you say it is done. |
+| `/yo-park-it <text>` | Notes an idea for later. With no text, parks the current conversation so you can start a new one. |
+| `/yo-status` | Where things stand. |
+| `/yo-exit` | Turns Yo off for ordinary Claude Code; `/yo` turns it back on. |
+
+The loop: **talk** (`/yo`) → **propose** → **approve** → **build** → **ship**. Claude never starts a build, experiment or release on its own, and a message that doesn't start with a command is refused.
+
+While a build, experiment or release runs, you can still use `/yo-status` and `/yo-park-it`. When Claude stops to ask you something, answer with the same command and a sentence, for example `/yo-ship go ahead`.
+
+## What you see
+
+- Every Yo message starts with a small `yo` mark, with the text below it so it reads well on a phone.
+- When you talk with `/yo`, each reply starts with `Thread: <name>`, and the status line shows the open conversation and what is waiting.
+- Answers Yo gives itself (status, approvals, refusals) show at once, green for done and red for refused, without using a model turn.
+- **Working from your phone** (Claude Code Remote Control)? Hook messages don't show there. Set `"relay": true` in `.yo/config.json` and Claude repeats each answer as an ordinary reply.
+
+## The knowledge graph
+
+Yo's records are plain Markdown files, and every one is a node:
+
+- **Threads**: your conversations with Claude, word for word.
+- **Changes** (`C-n`): each proposal, with its diff to `SPEC.md`, why it was approved or rejected, how it was built and when it shipped.
+- **Experiments**: what was tried, what it found, and where its code and data are.
+- **Parked ideas**, and **seeded notes** from Claude's memory and your documents (marked unreviewed until you confirm them).
+- **`SPEC.md`** itself, which ends with a list of every approved change.
+
+The edges are `[[wikilinks]]` that Yo writes as the work happens: a change links to the thread it came from, `SPEC.md` links to every change that shaped it, and a fix or an experiment links to the items it names, such as the parked idea it came from. Nobody has to maintain them, because the hooks write them.
+
+The graph is put to work on every `/yo`, `/yo-propose` and `/yo-build`: Yo picks up to eight related items (the current item's link neighbours, then anything whose title or outcome shares a word with your message) and gives Claude their names and titles. Claude opens the ones that matter. So when you say "let's retry the cache idea", Claude already knows there was a cache experiment, what it found, and that a similar proposal was rejected last month, and why. Rejected ideas stay visible on purpose: a rejection is a decision too.
+
+Open `.yo/` as an [Obsidian](https://obsidian.md) vault to see it: the spec in the middle, its changes around it, and the conversations behind each one.
+
+## Where things live
+
+Everything Yo keeps is in a hidden `.yo/` folder that is never committed or pushed. Outside it, Yo adds only its command files and hooks under `.claude/`, one marked block in `CLAUDE.md`, and a few local git settings.
+
+| In `.yo/` | What |
+|---|---|
+| `talk-to-me/` | Your conversations (threads), word for word |
+| `changes/` | Every change, `C-n`, from proposal to release |
+| `try/` | Experiments: each with its question, result and worktree, all kept |
+| `park/` | Ideas parked for later |
+| `known/` | Notes seeded from Claude's memory and your documents |
+| `INDEX.txt` | Everything, with status and links |
+
+`.yo/` is the vault for the graph described above.
 
 ## Experiments
-An experiment stays open until you end it: every `/yo-try <text>` while one is open continues it, across messages and sessions, and the status line and the reply footer start with `trying: <name>` so you know. You never name one: with none open, Claude reads your message and resumes a past experiment or starts a new one with a name it chooses. You end it in words (`/yo-try done, it works` or `/yo-try stop, credits ran out`); Claude records the outcome in its title and never ends one itself. Only one is open at a time, and it runs alongside `/yo`, builds and ships. Experiments are kept, never thrown away: each lives in `.yo/try/<name>/` with its worktree in `tree/`, and neither Yo nor Claude removes either. The result file has fixed sections (Outcome, What was done, Where things are, How to continue, Cost and credentials, Key numbers), and related items match its Outcome line, so Claude finds and resumes past experiments.
 
-## What is enforced
-Writes outside the project are held back (except the temp folder, this project's memory folder under `~/.claude/projects/` and `~/.claude/plans/`). A `- Protect:` line in Build and release lists paths and command words Yo must never touch (for example `~/projects/app-live, systemctl, rsync`); init proposes one from the documents and `CLAUDE.md`. The tool hook refuses any shell command or write that names one, even while Yo is off, and approval refuses a Test or Deploy command that does. It is a tripwire, not a sandbox: a script can reach a protected path without naming it, so try Yo on a precious project in a clone with no remote. `yo init` commits its `CLAUDE.md` block alone (unless you had uncommitted edits there).
-
-Hooks: reject non-commands and illegal moves, assign numbers and names, record text verbatim, block writes outside the command's allowlist. Bash writes are not path-gated, so a post-turn audit compares each turn's changed files with the allowlist, logs `violation` lines in `.yo/log.tsv` and shows a `⚠` line in hook messages and `/yo-status`. It detects and does not revert.
-
-## File names
-No two Markdown files share a name, so each wikilink is one node: `<experiment>-result.md`; a thread's scratch copy of the spec is `<thread>-SPEC.txt`, plain text so it is not a graph node; header links are quoted. `yo init --update` runs `.yo/scripts/yo migrate`, and upgrades projects that still use the old name `clauder`, which renames old files and quotes old headers.
+Experiments hold real work (long-running jobs, downloaded data, generated outputs), so Yo keeps all of them, with their code and results. An experiment stays open until you end it: every `/yo-try` message continues it, across sessions, and the status line shows `trying: <name>` so you always know. You never name one; Claude picks a short name, and when you start something that continues an old experiment, Claude resumes that one instead. You end it in words (`/yo-try done, it works` or `/yo-try stop, out of budget`), and its outcome goes into its title (for example `cache-warmup: halves cold-start time`). Its result has fixed sections: outcome, what was done, where things are, how to continue, cost and credentials needed, key numbers. An experiment runs alongside everything else, including builds and releases. Experiment code is never merged directly; to adopt a result, talk it through with `/yo` and propose it.
 
 ## Releasing
-`.yo/scripts/ship.sh` tests the candidate on its build branch, merges it into the main branch, tags it with its change number and deploys. It runs only `.yo/scripts/test.sh` and `deploy.sh`, which Yo generates from the spec's Build and release lines `- Test: `cmd`` (or `- Test: none`) and `- Deploy (outward): `cmd``, at init and at every approval. It refuses: no test step, no product commits, a main branch that moved since the build started, a missing main branch. The main branch is found at init (`main`, else `master`, else the current branch) and kept in `.yo/config.json`. `.yo/scripts/ship.sh rollback` reverses the product files of the live merge, not `.yo/` or `SPEC.md`.
 
-## Test
-`python3 -I -m unittest discover -s tests`
+Your spec's "Build and release" section names the test command (`- Test: `your test command``) and, only if you want one, a deploy step (`- Deploy (outward): `command``). Yo turns these into scripts. Shipping refuses to go ahead without tests, or if the main branch moved since the build started, so what ships is what was tested.
 
-`yo uninstall` removes everything Yo added: the .yo/ folder and a few marked files Claude Code needs outside it (`.claude/` yo- files and hooks, one block in `CLAUDE.md`, the entries in `.claude/settings.local.json`, and a few lines in `.git/info/exclude` and `.git/hooks/pre-commit`). `SPEC.md` and your product stay. `yo init --no-analyse` skips the reading; `yo init --update` migrates an old `work/` or `yo-work/` folder.
+## Safety
 
-## Yo stays out of git
-`.yo/` is a hidden folder that is never committed or pushed: `yo init` lists it in `.git/info/exclude` (per clone, never committed), adds a pre-commit guard that refuses a commit staging anything under `.yo/` (even after `git add -f`), untracks Yo files an older install committed (history is not rewritten), and keeps Yo's hooks in `.claude/settings.local.json` so a clone gets none. `/yo-approved` commits only `SPEC.md`. Before making a repository public, publish a fresh history (one commit of the current tree) so old commits never leave your machine. Because the command files under `.claude/` are outside git, a commit that untracks them deletes them in other checkouts; Yo keeps copies in `.yo/commands/` and restores any that are missing on the next prompt, after a ship or rollback, with `yo restore`, or on `yo init --update`. Open `.yo/` itself as the Obsidian vault, not the repo root: it holds a read-only mirror of `SPEC.md` (`yo init --link-spec` makes it a symlink instead).
+- While Yo is on, Claude can't write outside your project (except its own memory and plans folders).
+- A `- Protect:` line in "Build and release" lists folders and commands Yo must never touch, for example `~/projects/app-live, systemctl, rsync`. It holds even while Yo is off. It is a tripwire, not a sandbox: a script can still reach a protected place without naming it.
+- On a project you can't afford to break, try Yo first in a git clone with no remote.
 
-`.yo/HISTORY.txt` keeps everything said in the chat while Yo is on (your messages, Yo's own answers, Claude's final replies; not tool output), appended by the hooks at no token cost; `yo watch` (second terminal) follows it. The hook also writes Claude's final `/yo` and `/yo-propose` replies into the thread file, with links, so Claude spends no tokens on notes. The status line reads `yo │ <doing now> │ trying: <name> │ <waiting for you> │ live <C-n>`. `yo spec` (second terminal) shows the whole SPEC.md as it would be if the live proposal were approved, additions green and removals red, redrawn when anything changes; `yo spec --diff` shows only the changes. The hook also writes the same text to `.yo/PROPOSED.txt` for an editor pane. While Yo is on every reply carries the banner (the Stop hook checks the last message), and the hook records each command it answers in the thread.
+## Remove it
 
-The tool hook runs before every tool Claude uses: it checks file writes, allows no tools while Claude relays a hook answer, and refuses any Yo command Claude tries to start itself (the command files also carry `disable-model-invocation: true`). `/yo-park-it` takes an optional kind (default `spec`); a bare `/yo-park-it` parks the whole open thread and closes it, so the next `/yo` starts a new one. Claude names each new thread once, in its first reply, with two to four meaningful words (`yo name`); every `/yo` and `/yo-propose` reply starts with `Thread: <name>`, and the footer starts with it too. For `/yo`, `/yo-propose` and `/yo-build` the hook names up to eight related items (link neighbours and items whose titles share a word with your message), so Claude uses the wiki without having to go looking.
+`yo uninstall` removes everything Yo added. Your `SPEC.md` and your code stay.
+
+## More
+
+- [SPEC.md](SPEC.md): the full specification, which is also how Yo itself is built.
+- Run Yo's own tests with `python3 -I -m unittest discover -s tests`.

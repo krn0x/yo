@@ -1184,6 +1184,21 @@ class Gate(Flow):
         self.assertEqual(d(tool_name="Bash", tool_input={"command": "ls ~/live/app"}), "deny")
         self.assertEqual(d(tool_name="Write", tool_input={"file_path": str(Path.home() / "live/app/f")}), "deny")
 
+    def test_relative_protect_entries_and_linked_memory(self):
+        (self.d / ".yo/config.json").write_text(json.dumps({"protect": ["scripts/backup_data.sh"]}))
+        d = lambda **kw: (self.hook("pretool", **kw) or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+        self.assertEqual(d(tool_name="Bash", tool_input={"command": "bash scripts/backup_data.sh"}), "deny")
+        self.assertEqual(d(tool_name="Bash", tool_input={"command": f"bash {self.d}/scripts/backup_data.sh"}), "deny")
+        self.assertIsNone(d(tool_name="Bash", tool_input={"command": "bash scripts/other.sh"}))
+        home = Path(tempfile.mkdtemp()); real = Path(tempfile.mkdtemp(dir=str(home)))
+        slot = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.d.resolve())); slot.parent.mkdir(parents=True)
+        slot.symlink_to(real)                                                    # a linked memory folder
+        self.prompt("/yo-build fix: x")
+        r = subprocess.run([sys.executable, str(self.cl), "hook", "pretool"], input=json.dumps({"cwd": str(self.d), "session_id": "s1",
+                           "tool_name": "Write", "tool_input": {"file_path": str(slot / "memory/m.md")}}),
+                           capture_output=True, text=True, cwd=self.d, env={**os.environ, "HOME": str(home)})
+        self.assertEqual(r.stdout.strip(), "")
+
     def test_writes_outside_the_project_are_held_back(self):
         self.prompt("/yo-build fix: x")
         out = tempfile.mkdtemp(dir=str(Path.home())) if os.access(str(Path.home()), os.W_OK) else None
@@ -1341,6 +1356,12 @@ class Learn(unittest.TestCase):
         (self.d / ".claude/commands/yo.md").write_text("edited")                                  # init rewrites it: changed
         self.assertIn("Start a new Claude Code session", self.init("--update", "--no-analyse").stdout)
         self.assertIn("No restart needed", self.init("--update", "--no-analyse").stdout)
+
+    def test_protect_scan_skips_claudes_own_folders(self):
+        (self.d / "README.md").write_text("# Shop\nBackups copy ~/.claude/projects and ~/.claude/plans to ~/backups/shop.\n")
+        self.init()
+        body = (self.d / f".yo/changes/{self.state()['proposal']}.md").read_text()
+        self.assertIn("~/backups/shop", body); self.assertNotIn("~/.claude", body)
 
     def test_python_with_uv_lock_uses_uv_run(self):
         (self.d / "package.json").unlink(); (self.d / "pyproject.toml").write_text("[project]\ndeps=['pytest']\n"); (self.d / "uv.lock").write_text("")

@@ -27,7 +27,7 @@ cd your-project && yo init                     # sets Yo up in a project
 claude                                         # start Claude Code as usual
 ```
 
-`yo init` reads your project's documents and configuration (never your source code) and leaves one proposal for you to approve: a first `SPEC.md`, or a "Build, test and ship" section for the one you have. It reads `CLAUDE.md` too, without Yo's own block, and prints each step as it goes (`[2/5] reading 9 documents with Claude… 1:12`), stopping Claude after 10 minutes. The section has three short parts, Build, Test and Ship; where each line came from is in `.yo/init-report.md`, not in your spec. A part your documents don't settle says `Unknown.`, and Claude asks you about it in `/yo`, one question at a time (Build, then Test, then Ship; "none" is an answer). The setup proposal can be approved once no part says `Unknown.`. Approving it runs your tests once in the background, so any test already failing is on record as known from the start. It also seeds Yo's notes from Claude's memory for the project and from your documents, marked unreviewed until you confirm them.
+`yo init` only installs: it runs no model and proposes nothing, and ends with "Start `claude` here and say `/yo`." Setup happens in Claude, where you see it. On your first `/yo`, Claude reads your project's documents and configuration (never your source code; `CLAUDE.md` too, without Yo's own block), tells you what it found for Build, Test and Ship, the main branch and Protect, and asks about what is still open, one question at a time (Build, then Test, then Ship; "none" is an answer). Until then the status line says `not set up: say /yo`, and `/yo-build` and `/yo-ship` say the same. When you're happy, say `/yo-propose`: Claude drafts the "Build, test and ship" section (or a first `SPEC.md`) as an ordinary proposal with nothing to build, and writes where each line came from in `.yo/init-report.md`, not in your spec. `/yo-approved` takes it once no part says `Unknown.`, and runs your tests once in the background, so any test already failing is on record as known from the start. `yo init` also seeds Yo's notes from Claude's memory for the project and from your documents, marked unreviewed until you confirm them.
 
 Later, `yo init --update` refreshes Yo in a project and tells you when a new Claude Code session is needed.
 
@@ -55,7 +55,7 @@ While a build, experiment or release runs, you can still use `/yo-status` and `/
 
 ## What you see
 
-- Right after `yo init`, the status line says Yo's setup proposal is waiting. `/yo-status` explains it in plain words (what it adds, the main branch, Protect and Test lines worth checking, and which parts still say `Unknown.`), and Claude walks you through it in each new session until you approve or reject it.
+- Right after `yo init`, the status line says `not set up: say /yo`. Your first `/yo` is the setup conversation; nothing is proposed until you say `/yo-propose`.
 - Every Yo message starts with a small `yo` mark, with the text below it so it reads well on a phone.
 - When you talk with `/yo`, each reply starts with `Thread: <name>`, and the status line shows the open conversation and what is waiting.
 - Answers Yo gives itself (status, approvals, refusals) show at once, green for done and red for refused, without using a model turn.

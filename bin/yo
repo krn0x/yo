@@ -1999,6 +1999,7 @@ def scan_protect(proj, files):
 
 
 LAST_PURPOSES = {}   # path -> one-line purpose, from the analysis run (C-054)
+SEED_TOUCHED = []    # the seeded notes the last seed_known() wrote anew, changed or removed
 PURPOSE_MARK = "<!-- yo-purposes -->"
 
 
@@ -2018,7 +2019,7 @@ def seed_known(proj, purposes=None):
     known = proj / WORK / "known"
     known.mkdir(parents=True, exist_ok=True)
     purposes = purposes or {}
-    wanted, changed = {}, []
+    wanted, changed, touched = {}, [], []
     mem = memory_dir(proj)
     mems = sorted(f for f in mem.glob("*.md") if f.name != "MEMORY.md") if mem.is_dir() else []
     names = {}
@@ -2069,11 +2070,15 @@ def seed_known(proj, purposes=None):
             body = (f"# {n}\n\nPath: `{info['title']}`\nPurpose: {purpose}\n"
                     + ("\nMentions: " + ", ".join(L(x) for x in info["mentions"]) + "\n" if info["mentions"] else ""))
         write_fm(p, meta, body)   # rewritten every time: a link target may have gone even if the source did not change
-        if p.read_text() != before and n.startswith("doc-"):
-            changed.append(n)
+        if p.read_text() != before:
+            touched.append(n)
+            if n.startswith("doc-"):
+                changed.append(n)
     for p in known.glob("*.md"):   # a source that is gone takes its note with it
         if p.stem not in wanted:
             p.unlink()
+            touched.append(p.stem)
+    SEED_TOUCHED[:] = touched
     return changed
 
 
@@ -2390,7 +2395,8 @@ def cmd_init(args):
     learned = learn_project(proj, update, analyse)
     plan = write_release_scripts(proj)
     seeded = seed_known(proj, LAST_PURPOSES)
-    nk = len(list((proj / WORK / "known").glob("*.md")))
+    nk = len(SEED_TOUCHED)
+    unrev = sum(1 for p in (proj / WORK / "known").glob("*.md") if read_fm(p)[0].get("status") == "unreviewed")
     if seeded:
         stx = load(proj)
         stx["seeded"] = sorted(set((stx.get("seeded") or []) + seeded))
@@ -2413,7 +2419,8 @@ def cmd_init(args):
     if cm_note:
         print("  " + cm_note)
     if nk:
-        print(f"  seeded {nk} note(s) in .yo/known/ from Claude's memory and your documents (unreviewed; /yo lets you correct them)")
+        print(f"  seeded notes in .yo/known/ (from Claude's memory and your documents): {nk} new, changed or removed; "
+              f"{unrev} still unreviewed" + ("; /yo lets you correct them" if unrev else ""))
     if cj.get("main"):
         print(f"  main branch: {cj['main']} (change \"main\" in .yo/config.json if that is wrong)")
     if plan["problems"]:

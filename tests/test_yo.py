@@ -1303,7 +1303,8 @@ class Learn(unittest.TestCase):
         (self.d / "README.md").write_text("# Shop\nSee the go-live note.\n")
         env = {**os.environ, "HOME": str(home), "PATH": str(self.bin) + ":/usr/bin:/bin"}
         run = lambda: subprocess.run([sys.executable, str(BIN), "init", str(self.d)], capture_output=True, text=True, env=env, check=True)
-        self.assertIn("seeded 3 note(s)", run().stdout)
+        self.assertIn("3 new, changed or removed; 3 still unreviewed", run().stdout)
+        self.assertNotIn("seeded notes", run().stdout)                       # nothing changed: nothing reported
         k = self.d / ".yo/known"
         self.assertEqual(sorted(p.stem for p in k.glob("*.md")), ["doc-readme-md", "mem-go-live", "mem-paper"])
         g = (k / "mem-go-live.md").read_text(); self.assertIn("[[mem-paper]]", g); self.assertIn("and gone.", g); self.assertIn("status: unreviewed", g)

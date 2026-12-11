@@ -1313,6 +1313,19 @@ class Flow(unittest.TestCase):
         self.assertIn(".yo/threads/pricing: code", (w / "changes/C-009.md").read_text())
         self.assertEqual(self.run_cl("migrate").strip(), "nothing to migrate")
 
+    def test_init_update_moves_talk_to_me_past_the_empty_threads_folder(self):
+        w = self.d / ".yo"
+        shutil.rmtree(w / "threads")
+        (w / "talk-to-me/pricing").mkdir(parents=True)
+        (w / "talk-to-me/pricing/pricing.md").write_text("---\nid: pricing\ntype: thread\nstatus: closed\ndate: 2026-01-01\ntitle: p\n---\n# p\n")
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update", "--no-analyse"], check=True, capture_output=True)
+        self.assertFalse((w / "talk-to-me").exists())
+        self.assertTrue((w / "threads/pricing/pricing.md").exists())
+        # an already-moved project with real threads in both is left alone
+        (w / "talk-to-me/other").mkdir(parents=True)
+        self.assertNotIn("talk-to-me/ ->", self.run_cl("migrate"))
+        self.assertTrue((w / "talk-to-me/other").exists() and (w / "threads/pricing/pricing.md").exists())
+
     def test_replies_name_things_without_file_paths(self):
         tpl = BIN.parent.parent / "template"
         for f in ("commands/yo.md", "commands/yo-propose.md", "commands/yo-try.md", "rules.template.md"):

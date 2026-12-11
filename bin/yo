@@ -2409,7 +2409,11 @@ def migrate_threads_folder(root):
     log.tsv is history and keeps the paths it recorded. Worktrees under try/*/tree are not Yo's records."""
     work, done = Path(root) / WORK, []
     old, new = work / "talk-to-me", work / "threads"
-    if not old.is_dir() or new.exists():
+    if not old.is_dir():
+        return done
+    if new.is_dir() and {p.name for p in new.iterdir()} <= {".gitkeep"}:
+        shutil.rmtree(new)   # init lays out an empty threads/ before it migrates (C-070)
+    if new.exists():
         return done
     old.rename(new)
     done.append(".yo/talk-to-me/ -> .yo/threads/")

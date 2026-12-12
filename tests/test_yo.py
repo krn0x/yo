@@ -80,6 +80,9 @@ class Flow(unittest.TestCase):
         r = subprocess.run([sys.executable, str(self.cl), *a], cwd=self.d, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return r.stdout
+    def pass_build(self, c):
+        """What a real build does before build-done: it writes a product file (build-done pass refuses a build without one)."""
+        (self.d / f"product-{c}.txt").write_text(f"built {c}\n"); return self.run_cl("build-done", c, "pass")
     def newp(self, title, notes=""):
         """What Claude does under /yo-propose: the hook opens the command, then `new P` is allowed."""
         if self.state()["current"]:
@@ -516,7 +519,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.state()["proposal"], "C-008")           # continues after V-007, never repeats a tag
         self.hook("stop"); new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-008", str(new)); self.prompt("/yo-approved")
-        self.prompt("/yo-build"); self.run_cl("build-done", "C-008", "pass"); self.run_cl("ship-done", "C-008")
+        self.prompt("/yo-build"); self.pass_build("C-008"); self.run_cl("ship-done", "C-008")
         self.assertIn("status: retired", (w / "ship/V-007.md").read_text())   # the old live version is retired
         self.assertEqual(self.state()["live"], "C-008"); self.assertEqual(self.run_cl("get", "rollback-target").strip(), "V-007")
 
@@ -588,7 +591,7 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-build"); out = line()                                               # running: the mode, not a queue
         self.assertEqual(out, "yo \u2502 building C-001 \u2502 nothing waiting \u2502 live -")
         self.hook("stop"); self.assertIn("building C-001, waiting for your answer", line())
-        self.run_cl("build-done", "C-001", "pass")
+        self.pass_build("C-001")
         self.assertEqual(line(), "yo \u2502 idle \u2502 C-001 built: ready to ship \u2502 live -")
         self.run_cl("ship-done", "C-001")
         self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live C-001")
@@ -758,7 +761,7 @@ class Flow(unittest.TestCase):
         git = lambda *a: subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
         ship = lambda: subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True)
         self.prompt("/yo-build fix: nothing committed"); self.run_cl("branch", "C-001")
-        self.run_cl("build-done", "C-001", "pass"); self.prompt("/yo-ship")
+        self.pass_build("C-001"); self.prompt("/yo-ship")
         (self.d / "late.txt").write_text("uncommitted product file\n")
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("uncommitted product files", r.stdout)
         (self.d / "late.txt").unlink(); git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "records only")
@@ -766,6 +769,13 @@ class Flow(unittest.TestCase):
         git("checkout", "-q", "-B", "main")   # the branch holds no commits beyond main
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("no product commits", r.stdout)
         self.assertEqual(self.state()["live"], None)
+
+    def test_build_done_pass_refuses_a_build_without_a_product_change(self):   # C-083
+        self.prompt("/yo-build fix: nothing written"); self.run_cl("branch", "C-001")
+        r = subprocess.run([sys.executable, str(self.cl), "build-done", "C-001", "pass"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("holds no product change", r.stdout)
+        self.assertNotEqual(self.state()["candidate"], "C-001")
+        self.pass_build("C-001"); self.assertEqual(self.state()["candidate"], "C-001")
 
     # ---- C-078
 
@@ -822,7 +832,7 @@ class Flow(unittest.TestCase):
         self.assertIn("result: could not run", t); self.assertIn("npm: not found", t); self.assertNotIn("  - ", t)
         st = self.prompt("/yo-status")["reason"]
         self.assertIn("could not run", st); self.assertIn("npm: not found", st)
-        self.prompt("/yo-build fix: x"); self.run_cl("branch", "C-001"); self.run_cl("build-done", "C-001", "pass")
+        self.prompt("/yo-build fix: x"); self.run_cl("branch", "C-001"); self.pass_build("C-001")
         self.assertNotIn("Known from the baseline", (self.d / ".yo/changes/C-001.md").read_text())
 
     # ---- B-006: live-check findings
@@ -1394,7 +1404,7 @@ class Flow(unittest.TestCase):
         new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(new)); self.hook("stop")
         self.prompt("/yo-approved"); self.prompt("/yo-build"); self.run_cl("branch", "C-001")
-        self.run_cl("build-done", "C-001", "pass")
+        self.pass_build("C-001")
         self.prompt("/yo-ship")
         self.assertIn("/clear now saves ~50k tokens a message (80k \u2192 30k); everything is in Yo.", self.run_cl("ship-done", "C-001"))
 

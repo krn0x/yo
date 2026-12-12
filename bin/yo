@@ -935,7 +935,35 @@ def do_approve(root, st, pid):
     return True, info
 
 
+NO_PRODUCT = ("Not passed: build/{c} holds no product change. A build edits the product (`bin/yo`, `template/`, `tests/`, `README.md`), "
+              "never a project's installed copy under `.yo/`, which git keeps out and `yo init --update` refreshes from the product. "
+              "Make the change in the product and run build-done again; a change that needs no product change is `--no-build` from the start.")
+
+
+def build_files(root, st):
+    """The product files this build wrote: dirty now and not as at the baseline, never SPEC.md or anything under .yo/."""
+    base, now = st.get("baseline"), snapshot(root)
+    if not base or not now:
+        return []
+    return sorted(p for p, h in now["dirty"].items()
+                  if base["dirty"].get(p) != h and p != "SPEC.md" and not p.startswith(WORK + "/") and not p.startswith(".yo/"))
+
+
+def has_product_change(root, st, bid):
+    """In a git project a passing build must carry a product change: files written now, or commits already on build/C-n."""
+    if not (Path(root) / ".git").exists() or st.get("baseline") is None:
+        return True
+    if build_files(root, st):
+        return True
+    mb = main_branch(root)
+    if git(root, "rev-parse", "--verify", "-q", f"build/{bid}").returncode:
+        return False
+    return git(root, "diff", "--quiet", f"{mb}...build/{bid}", "--", ".", ":(exclude).yo", ":(exclude)SPEC.md").returncode != 0
+
+
 def build_done(root, st, bid, result):
+    if result == "pass" and not has_product_change(root, st, bid):
+        return NO_PRODUCT.format(c=bid)
     meta, body = read_fm(item_path(root, bid))
     if result == "pass":
         old = st["candidate"]
@@ -970,11 +998,9 @@ def commit_build(root, st, bid, meta):
     br, mb = f"build/{bid}", main_branch(root)
     if current_branch(root) != br and git(root, "checkout", "-q", br).returncode:
         return f"Not committed: could not switch to {br}."
-    base, now = st.get("baseline"), snapshot(root)
-    if not base or not now:
+    if not st.get("baseline") or not snapshot(root):
         return ""
-    files = sorted(p for p, h in now["dirty"].items()
-                   if base["dirty"].get(p) != h and p != "SPEC.md" and not p.startswith(WORK + "/") and not p.startswith(".yo/"))
+    files = build_files(root, st)
     msg = f"build {bid}: {meta.get('title', bid)}"
     if files:
         git(root, "add", "-A", "--", *files)
@@ -1614,7 +1640,7 @@ def on_prompt(root, data):
                        + f". Write no proposal (the human uses /yo-propose). "
                        f"If the human asks for something to be done, describe the steps and name the command: /yo-propose for this "
                        f"project, /yo-do for a job outside it. The thread closes by itself; the human need not close it. "
-                       f"Make `Thread: <name>` the first line after the yo mark. "
+                       f"Make `Thread: <name>` the first line after the yo mark. " + REPLY_ORDER + " "
                        f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-propose":
@@ -1642,7 +1668,7 @@ def on_prompt(root, data):
                        f"to the product (a wording fix, a Protect entry), add `--no-build` to `yo new`, and say in the reply that it "
                        f"has nothing to build. Your reply names {SHOW_PROPOSAL} first, as the way to read the whole proposed spec, "
                        f"and only then gives a one-line summary; never point to the change file or its diff. "
-                       f"Make `Thread: {t}` the first line after the yo mark. "
+                       f"Make `Thread: {t}` the first line after the yo mark. " + REPLY_ORDER + " "
                        + (SETUP_PROPOSE.format(why=SETUP_WHY[setup_needed(root)], title=BR_TITLE) + " " if setup_needed(root) else "")
                        + f"Do not end with a status line." + related_line(root, t, args))
 
@@ -1829,8 +1855,10 @@ def write_proposed(root, st):
         pass
 
 
-LAST_BANNER_ASK = ("Your last reply did not carry the yo banner. Resend it: first a code block holding only the small yo mark "
-                   "(three lines), then the message below it as ordinary text. Nothing else changes.")
+REPLY_ORDER = ("Reply order, right the first time: the yo mark in its own code block, then `Thread: <name>`, then the welcome lines "
+               "when they are due, then the message, all as ordinary text under the mark.")
+LAST_BANNER_ASK = ("Reminder: every reply carries the yo banner. Begin it with a code block holding only the small yo mark (three lines), then `Thread: <name>` "
+                   "when a thread is open, then the message as ordinary text. Resend your last reply that way; nothing else changes.")
 
 
 def _reply_in(lines):
@@ -2289,8 +2317,8 @@ def on_pretool(root, data):
 WELCOME = ("Yo is on: you shape SPEC.md with Claude, and Claude builds and ships from it.\n"
            "Talk with /yo. When an idea is ready, /yo-propose drafts it and /yo-approved puts it in SPEC.md.\n"
            "/yo-build makes it, /yo-ship releases it. /yo-status shows where you are; /yo-exit turns Yo off.")
-INTRO = ("Welcome the human once: put these three lines inside the banner, word for word, as the first thing in your reply, or, "
-         "when your reply has a `Thread:` line, right after it, so the thread line is still the first line after the yo mark:\n" + WELCOME)
+INTRO = ("Welcome the human once: put these three lines word for word as ordinary text below the yo mark, "
+         "or, when your reply has a `Thread:` line, right after it; the mark comes first, and the thread line is still the first line after it:\n" + WELCOME)
 RELAY_OPEN, RELAY_CLOSE = "<<<yo-relay", "yo-relay>>>"
 
 
@@ -3588,6 +3616,8 @@ def main(argv):
         print(footer(load(root), root))
         if info:
             print(info)
+        if info.startswith("Not passed"):
+            sys.exit(1)
     elif c == "undo-first":   # run by ship.sh after it took the main branch back before the first release
         undo_first(root, st, a[0])
         print(footer(load(root), root))

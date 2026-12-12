@@ -1642,6 +1642,7 @@ def on_prompt(root, data):
                        f"If the human asks for something to be done, describe the steps and name the command: /yo-propose for this "
                        f"project, /yo-do for a job outside it. The thread closes by itself; the human need not close it. "
                        f"Make `Thread: <name>` the first line after the yo mark. " + REPLY_ORDER + " "
+                       + SHELL_HELP + " "
                        f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-propose":
@@ -2116,6 +2117,7 @@ WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 READ_CMDS = {"cat", "head", "tail", "ls", "find", "grep", "egrep", "fgrep", "rg", "wc", "sed", "diff", "file", "stat", "pwd",
              "cd", "echo", "printf", "sort", "uniq", "cut", "tr", "nl", "column", "comm", "cmp", "basename", "dirname",
              "realpath", "readlink", "du", "df", "which", "type", "date", "true", "tree", "jq", "md5sum", "sha256sum", "git", "yo"}
+SHELL_HELP = ("Read files with your file and search tools. Use the shell only for single reading commands (a pipe between them is fine): cat, head, tail, ls, find, grep, rg, wc, sed -n, diff, file, stat, pwd, git log, show, diff, status, branch, remote and tag (listing only), and the reading `.yo/scripts/yo` subcommands. No loops, conditions, variables, heredocs or command substitution.")   # told up front, so the check is rarely met (SPEC section 8)
 READ_GIT = {"log", "show", "diff", "status", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog", "describe", "tag", "remote"}
 READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal", "setup-facts", "gaps", "history"}
 
@@ -2150,12 +2152,70 @@ def subst_groups(command):
 AWK_UNSAFE = re.compile(r"system\s*\(|\|\s*\"|>>?\s*[\"$\w/.]|getline\s*<|-i\s*inplace|--in-place|(^|\s)-f\b")
 
 
+LIT_TICK, LIT_DOLLAR = "\x01", "\x02"   # a backtick or `$` the shell takes as plain text
+
+
+def shell_text(command):
+    """The command as the shell reads it, ready for the word splitter: comments removed up to their line's end, unquoted newlines
+    turned into `;`, and a backtick or `$` inside single quotes or after a backslash marked as plain text.
+    None for what this does not follow (`$'...'`, a heredoc)."""
+    out, stack, i, n = [], [["code", 0]], 0, len(command)   # a stack: substitutions nest inside double quotes
+    while i < n:
+        c, top = command[i], stack[-1]
+        if top[0] == "'":
+            if c == "'":
+                stack.pop()
+            out.append(LIT_TICK if c == "`" else LIT_DOLLAR if c == "$" else c)
+        elif c == "\\":
+            nxt = command[i + 1:i + 2]
+            out.append({"`": LIT_TICK, "$": LIT_DOLLAR, "\n": ""}.get(nxt, c + nxt))
+            i += 1
+        elif command.startswith("$(", i):
+            stack.append(["code", 0]); out.append("$("); i += 1
+        elif c == "`":
+            stack.pop() if top[0] == "code" and top[1] == "`" else stack.append(["code", "`"])
+            out.append(c)
+        elif top[0] == '"':
+            if c == '"':
+                stack.pop()
+            out.append(c)
+        elif command.startswith("$'", i) or (command.startswith("<<", i) and not command.startswith("<<<", i)):
+            return None
+        elif command.startswith("<<<", i):
+            out.append("<<<"); i += 2
+        elif c in "'\"":
+            stack.append([c, 0]); out.append(c)
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;|&()<>"):
+            while i + 1 < n and command[i + 1] != "\n":
+                i += 1
+        elif c == "\n":
+            out.append(" ; ")
+        else:
+            if c == "(" and top[1] != "`":
+                top[1] += 1
+            elif c == ")" and top[1] != "`":
+                if top[1]:
+                    top[1] -= 1
+                elif len(stack) > 1:
+                    stack.pop()
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def literal(word):
+    return word.replace(LIT_TICK, "`").replace(LIT_DOLLAR, "$")
+
+
 def readonly_bash(command, scan=False):
     """None when a shell command only reads (what /yo may run, SPEC section 8), else the part that is not read-only.
     Every part of a pipe or list must be a known reader; redirects to files, command substitution and subshells fail.
     While the setup scan is active (`scan`), `awk` without redirects, command substitution around reads and subshells
     are also allowed (SPEC section 6)."""
     import shlex
+    command = shell_text(command)
+    if command is None:
+        return "a heredoc or $'...' quoting"
     if scan:
         command, inner = subst_groups(command)
         if command is None:
@@ -2165,8 +2225,9 @@ def readonly_bash(command, scan=False):
             if bad:
                 return bad
     try:
-        lx = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lx = shlex.shlex(command, posix=True, punctuation_chars=True)
         lx.whitespace_split = True
+        lx.commenters = ""   # shell_text took the comments out, line by line
         toks = list(lx)
     except ValueError:
         return "an unparsable command"
@@ -2175,7 +2236,7 @@ def readonly_bash(command, scan=False):
         t = toks[i]
         if t in ("|", "||", "&&", ";", "&", ";;"):
             segs.append(cur); cur = []
-        elif t in ("(", ")"):
+        elif set(t) <= set("();<>|&") and set(t) & set("()"):   # also `<(`, `);` and `;(`
             if not scan:
                 return "a subshell"
             segs.append(cur); cur = []   # a group of reads: each command in it is checked on its own
@@ -2201,6 +2262,7 @@ def readonly_bash(command, scan=False):
     for seg in segs:
         if not seg:
             continue
+        seg = [literal(a) for a in seg]
         w = seg[0]
         if "=" in w and not w.startswith("="):
             return f"{w} (setting a variable)"
@@ -2265,8 +2327,10 @@ def on_pretool(root, data):
     def deny(why):
         thread_yo(root, st, why)   # one short line in the open thread (SPEC section 10)
         w = warn_line(st)
-        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                       "permissionDecisionReason": banner(f"✗ {why}" + (f"\n{w}" if w else ""))}}
+        return held(banner(f"✗ {why}" + (f"\n{w}" if w else "")))
+
+    def held(reason):
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
     ti = data.get("tool_input") or {}
     cwd = data.get("cwd") or root
     prot = config(root).get("protect", [])
@@ -2279,8 +2343,11 @@ def on_pretool(root, data):
         if cur0 and cur0["cmd"] == "yo":
             bad = readonly_bash(ti.get("command", ""), scan=setup_active(root, st))
             if bad:
-                return deny(f"I held back a shell command ({bad}): /yo only reads and talks. Use grep, sed -n, cat, head, ls or find to read. "
-                            "/yo-propose drafts a change to this project; /yo-do does a job outside it.")
+                # one plain line, no mark or colour: Claude Code puts its own error heading above it (SPEC section 8)
+                why = (f"I held back a shell command ({' '.join(bad.split())}): /yo only reads. Use grep, sed -n, cat, head, ls or find to read; "
+                       "/yo-propose or /yo-do to change things.")
+                thread_yo(root, st, why)
+                return held(why)
         return None
     path = ti.get("file_path") or ti.get("notebook_path")
     if not path or tool not in WRITE_TOOLS:

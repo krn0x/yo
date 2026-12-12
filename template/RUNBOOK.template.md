@@ -4,7 +4,7 @@ Every release step, so a human can ship without Claude. State lives in `.yo/stat
 
 ## Ship a candidate
 1. `.yo/scripts/yo status` shows the candidate (`C-n`) and `.yo/scripts/yo get live`.
-2. The version is the change's number: candidate `C-n` ships as tag `C-n`. Nothing to name or number.
+2. The version is the change's number: candidate `C-n` ships as tag `C-n`. Nothing to name or number. (In the Yo repo only, the release also gets Yo's next version number, written to `VERSION`; `.yo/scripts/ship.sh 1.0` chooses it, and a number that is not higher than every earlier one is refused.)
 3. The `/yo-ship` hook only opens the release. Without Claude, run `.yo/scripts/ship.sh` and then `.yo/scripts/yo check`.
 4. `.yo/scripts/ship.sh` refuses: a missing main branch, uncommitted product files, a branch with no product commits, a missing `test.sh`, a main branch that moved since the build branch was made, and a `deploy.sh` that names a Protect entry. Then it runs `.yo/scripts/test.sh` on `build/C-n`, merges it into main, tags `C-n`, runs `.yo/scripts/deploy.sh C-n` (only when the spec has a `- Deploy (outward):` line), then deletes the merged `build/C-n` branch (the commits stay in main, the tag marks the release) and runs `.yo/scripts/yo ship-done C-n`. Yo's own state is never committed: `.yo/` is kept out of git.
 

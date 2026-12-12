@@ -2052,6 +2052,93 @@ class SetupFollowUpsC081(unittest.TestCase):
         self.assertIsNone(self.state()["thread"])
 
 
+class VersionC085(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.yo = self.d / "yo"       # a Yo checkout with one release, tagged C-001, carrying 0.1
+        self.yo.mkdir()
+        for p in ("bin", "template"):
+            shutil.copytree(REPO / p, self.yo / p, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(REPO / "install.sh", self.yo / "install.sh")
+        (self.yo / "VERSION").write_text("0.1\n")
+        self.sh(self.yo, "git", "init", "-q", "-b", "main")
+        self.sh(self.yo, "git", "config", "user.email", "t@t"); self.sh(self.yo, "git", "config", "user.name", "t")
+        self.sh(self.yo, "git", "add", "-A"); self.sh(self.yo, "git", "commit", "-qm", "yo")
+        self.proj = self.d / "proj"; self.proj.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def sh(self, cwd, *a, ok=True):
+        r = subprocess.run(a, cwd=cwd, capture_output=True, text=True)
+        if ok:
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def version(self, cwd):
+        return self.sh(cwd, sys.executable, str(self.yo / "bin/yo"), "--version").stdout
+
+    def test_command_and_project_versions(self):
+        self.assertIn("yo 0.1 plus unreleased changes", self.version(self.d))   # not released yet
+        self.sh(self.yo, "git", "tag", "C-001")
+        self.assertIn(f"yo 0.1  ({self.yo})", self.version(self.d))
+        self.sh(self.proj, sys.executable, str(self.yo / "bin/yo"), "init", str(self.proj))
+        self.assertIn("this project: 0.1", self.version(self.proj))
+        (self.proj / ".yo/version").unlink()
+        self.assertIn("this project: before 0.1", self.version(self.proj))
+        (self.yo / "template/new.md").write_text("x\n")
+        self.assertIn("plus unreleased changes", self.version(self.d))
+
+    def test_status_says_when_the_command_is_newer(self):
+        self.sh(self.yo, "git", "tag", "C-001")
+        self.sh(self.proj, sys.executable, str(self.yo / "bin/yo"), "init", str(self.proj))
+        onpath = self.d / "path"; onpath.mkdir(); (onpath / "yo").symlink_to(self.yo / "bin/yo")
+        sj = self.proj / ".yo/state.json"; st = json.loads(sj.read_text()); st["off"] = None; sj.write_text(json.dumps(st))
+        env = dict(os.environ, PATH=f"{onpath}{os.pathsep}{os.environ['PATH']}")
+        def status():
+            r = subprocess.run([sys.executable, ".yo/scripts/yo", "hook", "prompt"], cwd=self.proj, env=env, capture_output=True, text=True,
+                               check=True, input=json.dumps({"prompt": "/yo-status", "cwd": str(self.proj), "session_id": "s1"}))
+            return json.loads(r.stdout)["reason"]
+        first = status()
+        self.assertIn("Yo version: 0.1", first); self.assertNotIn("your yo command", first)
+        (self.yo / "VERSION").write_text("0.2\n")
+        self.assertIn("your yo command has 0.2", status())
+
+    def test_release_numbers(self):
+        self.sh(self.yo, sys.executable, "bin/yo", "init", str(self.yo))
+        nxt = lambda *a: self.sh(self.yo, sys.executable, ".yo/scripts/yo", "release-version", *a, ok=False)
+        self.assertEqual(nxt().stdout.strip(), "0.1")   # the first release that has versioning
+        self.sh(self.yo, "git", "tag", "C-001")
+        self.assertEqual(nxt().stdout.strip(), "0.2")
+        self.assertEqual(nxt("1.0").stdout.strip(), "1.0")
+        self.assertNotEqual(nxt("0.1").returncode, 0)
+        (self.yo / "VERSION").write_text("0.9\n")
+        self.sh(self.yo, "git", "commit", "-qam", "0.9"); self.sh(self.yo, "git", "tag", "C-002")
+        (self.yo / "VERSION").write_text("0.1\n")   # rolled back: 0.9 is still used up
+        self.assertEqual(nxt().stdout.strip(), "0.10")
+
+    def test_ship_sets_the_number_only_in_the_yo_repo(self):
+        for repo, is_yo in ((self.yo, True), (self.proj, False)):
+            if not is_yo:
+                self.sh(repo, "git", "init", "-q", "-b", "main")
+                self.sh(repo, "git", "config", "user.email", "t@t"); self.sh(repo, "git", "config", "user.name", "t")
+                (repo / "VERSION").write_text("7.7\n")   # a project's own file is left alone
+            else:
+                self.sh(repo, "git", "tag", "C-001")
+            self.sh(repo, sys.executable, str(self.yo / "bin/yo"), "init", str(repo))
+            self.sh(repo, "git", "add", "-A"); self.sh(repo, "git", "commit", "-qm", "base", ok=False)
+            self.sh(repo, "git", "checkout", "-qb", "build/C-002")
+            (repo / "product.txt").write_text("x\n")
+            self.sh(repo, "git", "add", "-A"); self.sh(repo, "git", "commit", "-qm", "build")
+            self.sh(repo, "git", "checkout", "-q", "main")
+            t = repo / ".yo/scripts/test.sh"; t.write_text("#!/bin/sh\ntrue\n"); t.chmod(0o755)
+            sj = repo / ".yo/state.json"; st = json.loads(sj.read_text()); st["candidate"] = "C-002"; sj.write_text(json.dumps(st))
+            (repo / ".yo/changes/C-002.md").write_text("---\nid: C-002\ntype: change\nstatus: built\ntitle: t\n---\n# C-002\n")
+            r = self.sh(repo, "bash", ".yo/scripts/ship.sh", *(["1.0"] if is_yo else []))
+            self.assertEqual(self.sh(repo, "git", "show", "C-002:VERSION").stdout.strip(), "1.0" if is_yo else "7.7")
+            self.assertEqual("Yo version 1.0" in r.stdout, is_yo)
+
+
 class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md
     def cmds(self):
         import importlib.machinery, importlib.util

@@ -1191,6 +1191,7 @@ def status_text(root, st):
         f"approved, ready to build: {', '.join(f'{b} (fix)' if read_fm(item_path(root, b))[0].get('fixes') else f'{b} (change)' for b in st['to_build']) or 'none'}",
         f"ready to ship: {desc(st['candidate']) if st['candidate'] else 'none'}",
         f"live version:  {st['live'] or 'none'}",
+        version_line(root),
         f"experiment: {desc(st['try']) if st.get('try') else 'none open'}",
         "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
@@ -1761,6 +1762,11 @@ def on_prompt(root, data):
         options = []
         if cand:
             options.append(f"ship the candidate {cand}: run `.yo/scripts/ship.sh` after stating what ships (the spec delta since the last release tag)")
+            number = release_version(root)
+            if number:
+                options.append(f"this is Yo itself, so the release carries a version number: {number} unless the sentence names one, such "
+                               f"as `/yo-ship 1.0`, which is also the go-ahead to ship (then run `.yo/scripts/ship.sh 1.0`). Name the "
+                               f"version before you release")
         if back:
             options.append(f"roll back: live {back[0]} goes back to {back[1]}, by `.yo/scripts/ship.sh rollback`")
         if first:
@@ -3229,6 +3235,9 @@ def cmd_init(args):
     (proj / WORK / "scripts").mkdir(parents=True, exist_ok=True)
     shutil.copy2(__file__, proj / WORK / "scripts" / "yo")
     (proj / WORK / "scripts" / "yo").chmod(0o755)
+    stamp = checkout_version(tpl.parent)
+    if stamp:
+        (proj / WORK / "version").write_text(stamp + "\n")
     old_script = proj / "scripts" / "clauder"  # the script before the rename
     if old_script.exists():
         old_script.unlink()
@@ -3440,6 +3449,85 @@ def need_root():
     return r
 
 
+# Yo's own version (SPEC section 9): `VERSION` in the Yo checkout, `.yo/version` in an installed project. Only Yo has one.
+PRODUCT = ("bin", "template", "install.sh", "VERSION")
+
+
+def version_key(v):
+    m = re.match(r"(\d+)\.(\d+)(?!\S)", (v or "").strip())
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def is_yo_repo(home):
+    return all((home / f).is_file() for f in ("VERSION", "bin/yo", "template/CLAUDE.template.md"))
+
+
+def release_tags(home):
+    return [t for t in git(home, "tag", "-l", "C-*").stdout.split() if re.fullmatch(r"C-\d+", t)]
+
+
+def version_at(home, tag):
+    return git(home, "show", f"{tag}:VERSION").stdout.strip()
+
+
+def checkout_version(home):
+    """The version of the Yo checkout at `home`, saying so when its product differs from that release; None without one."""
+    if not is_yo_repo(home):
+        return None
+    v = (home / "VERSION").read_text().strip()
+    if git(home, "rev-parse", "--git-dir").returncode:
+        return v
+    released = [t for t in release_tags(home) if version_at(home, t) == v]
+    same = any(git(home, "diff", "--quiet", t, "--", *PRODUCT).returncode == 0 for t in released) \
+        and not git(home, "ls-files", "--others", "--exclude-standard", "--", *PRODUCT).stdout.strip()
+    return v if same else f"{v} plus unreleased changes"
+
+
+def project_version(root):
+    f = root / WORK / "version"
+    return f.read_text().strip() if f.exists() else "before 0.1"
+
+
+def version_line(root):
+    """The /yo-status line: what is installed here, and whether the `yo` command on PATH has a newer one."""
+    mine, cmd, note = project_version(root), shutil.which("yo"), ""
+    if cmd:
+        f = Path(cmd).resolve().parent.parent / "VERSION"
+        theirs = f.read_text().strip() if f.is_file() else None
+        if version_key(theirs) and version_key(theirs) > (version_key(mine) or (0, 0)):
+            note = f" (your yo command has {theirs}: run `yo init --update`)"
+    return f"Yo version: {mine}{note}"
+
+
+def release_version(root, asked=None):
+    """The number the next release of Yo gets; None in any other project. Never one an earlier release used."""
+    if not is_yo_repo(root):
+        if asked:
+            die("version numbers are for Yo itself: this project has none, so ship without one")
+        return None
+    if asked and not re.fullmatch(r"\d+\.\d+", asked):
+        die(f"{asked} is not a version number: it looks like 1.0")
+    used = [k for k in (version_key(version_at(root, t)) for t in release_tags(root)) if k]
+    if not used:   # the first release that has versioning carries the number its build wrote
+        return asked or (root / "VERSION").read_text().strip()
+    top = max(used)
+    if asked and version_key(asked) <= top:
+        die(f"{asked} is not higher than {top[0]}.{top[1]}, which an earlier release used: not shipping")
+    return asked or f"{top[0]}.{top[1] + 1}"
+
+
+def cmd_version():
+    here = Path(__file__).resolve()
+    if here.parent.name == "scripts" and here.parent.parent.name == WORK:   # a project's own copy
+        print(f"yo here: {project_version(here.parent.parent.parent)}")
+        return
+    home = here.parent.parent
+    print(f"yo {checkout_version(home) or 'before 0.1'}  ({home})")
+    root = find_root(Path.cwd())
+    if root:
+        print(f"this project: {project_version(root)}  ({root})")
+
+
 def cmd_self_update():
     """Pull the Yo checkout this `yo` runs from; projects take the new version with `yo init --update`."""
     home = Path(__file__).resolve().parent.parent
@@ -3457,9 +3545,11 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done undo-first finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall")
+              "migrate build-done ship-done undo-first finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
         return
     c, a = argv[0], argv[1:]
+    if c in ("--version", "version"):
+        return cmd_version()
     if c == "init":
         return cmd_init(a)
     if c == "hook":
@@ -3618,6 +3708,8 @@ def main(argv):
             print(info)
         if info.startswith("Not passed"):
             sys.exit(1)
+    elif c == "release-version":   # used by ship.sh: prints nothing outside the Yo repo
+        print(release_version(root, a[0] if a and a[0] else None) or "")
     elif c == "undo-first":   # run by ship.sh after it took the main branch back before the first release
         undo_first(root, st, a[0])
         print(footer(load(root), root))

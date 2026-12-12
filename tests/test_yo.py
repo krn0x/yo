@@ -33,6 +33,8 @@ class Flow(unittest.TestCase):
         sh("git", "init", "-q", "-b", "main")
         sh("git", "config", "user.email", "t@t"); sh("git", "config", "user.name", "t")
         subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--no-analyse"], check=True, capture_output=True)
+        sj = self.d / ".yo" / "state.json"   # `yo init` leaves Yo off with a scan pending (C-080): these tests start with Yo on
+        j = json.loads(sj.read_text()); j["off"] = None; j["scan"] = None; sj.write_text(json.dumps(j))
         (self.d / "SPEC.md").write_text(SPEC0)
         sh("git", "add", "-A"); sh("git", "commit", "-qm", "init")
         self.cl = self.d / ".yo" / "scripts" / "yo"
@@ -1612,32 +1614,35 @@ class Learn(unittest.TestCase):
         self.init()
         self.assertRegex(self.facts(), r"Protect candidates: ~/live/shop, (systemctl, rsync|rsync, systemctl)")
         self.assertIsNone(self.state()["proposal"])                       # init proposes nothing (C-077)
-    def test_init_seeds_the_wiki_from_memory_and_documents(self):
+    def test_init_seeds_nothing_and_the_first_yo_starts_the_scan(self):   # C-080
         home = Path(tempfile.mkdtemp())
         mem = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.d.resolve())) / "memory"; mem.mkdir(parents=True)
-        (mem / "go-live.md").write_text("---\nname: go-live\ndescription: Paper first\n---\nSee [[paper]] and [[gone]].\n")
-        (mem / "paper.md").write_text("---\nname: paper\n---\nPaper.\n"); (mem / "MEMORY.md").write_text("index")
-        (self.d / "README.md").write_text("# Shop\nSee the go-live note.\n")
+        (mem / "go-live.md").write_text("---\nname: go-live\n---\nPaper first.\n")
         env = {**os.environ, "HOME": str(home), "PATH": str(self.bin) + ":/usr/bin:/bin"}
-        run = lambda: subprocess.run([sys.executable, str(BIN), "init", str(self.d)], capture_output=True, text=True, env=env, check=True)
-        self.assertIn("3 new, changed or removed; 3 still unreviewed", run().stdout)
-        self.assertNotIn("seeded notes", run().stdout)                       # nothing changed: nothing reported
-        k = self.d / ".yo/known"
-        self.assertEqual(sorted(p.stem for p in k.glob("*.md")), ["doc-readme-md", "mem-go-live", "mem-paper"])
-        g = (k / "mem-go-live.md").read_text(); self.assertIn("[[mem-paper]]", g); self.assertIn("and gone.", g); self.assertIn("status: unreviewed", g)
-        r = (k / "doc-readme-md.md").read_text(); self.assertIn("Purpose: Shop", r); self.assertIn("[[mem-go-live]]", r)
-        self.assertEqual(self.yo("check").stdout.strip().splitlines()[-1], "ok")
-        o = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "hook", "prompt"], input=json.dumps({"cwd": str(self.d), "session_id": "s", "prompt": "/yo the go-live plan"}),
-                           capture_output=True, text=True, cwd=self.d, env=env).stdout
-        ctx = json.loads(o)["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("doc-readme-md", ctx); self.assertIn("mem-go-live (Paper first) (unreviewed)", ctx)
-        (k / "doc-readme-md.md").write_text(r.replace("Purpose: Shop", "Purpose: the shop's guide").replace("status: unreviewed", "status: reviewed"))
-        (self.d / "README.md").write_text("# Shop v2\n"); (mem / "paper.md").unlink()
-        run()
-        r = (k / "doc-readme-md.md").read_text(); self.assertIn("Purpose: the shop's guide", r); self.assertIn("status: reviewed", r)
-        self.assertFalse((k / "mem-paper.md").exists())
-        self.assertNotIn("[[mem-paper]]", (k / "mem-go-live.md").read_text())
-        self.assertEqual(self.yo("check").stdout.strip().splitlines()[-1], "ok")
+        out = subprocess.run([sys.executable, str(BIN), "init", str(self.d)], capture_output=True, text=True, env=env, check=True).stdout
+        self.assertEqual(list((self.d / ".yo/known").glob("*.md")), [])                  # init reads nothing and writes no notes
+        self.assertNotIn("seeded", out)
+        st = self.state(); self.assertEqual(st["off"]["spec_sha"], None); self.assertEqual(st["scan"], "pending")   # off until the first /yo
+        self.assertIsNone(self.hook("prompt", prompt="hello, no command"))              # Yo is off: nothing is checked
+        o = self.hook("prompt", prompt="/yo what is here")
+        ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("now ON for the first time", ctx); self.assertNotIn("SPEC.md changed while Yo was off", ctx)
+        self.assertIn("a scan first and a proposal last", ctx); self.assertIn("you may write files under .yo/known/", ctx)
+        self.assertIsNone(self.state()["off"])
+        w = lambda rel: self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / rel)})
+        self.assertIsNone(w(".yo/known/area-src.md"))                                    # the scan writes notes...
+        self.assertEqual(w("src/app.js")["hookSpecificOutput"]["permissionDecision"], "deny")   # ...and nothing else
+        self.assertEqual(w("SPEC.md")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.hook("stop")
+
+    def test_the_scan_ends_when_the_setup_proposal_is_approved(self):   # C-080
+        self.init(); self.hook("prompt", prompt="/yo scan")
+        self.propose_setup(); self.hook("prompt", prompt="/yo-approved")
+        st = self.state(); self.assertIsNone(st["scan"])
+        scan = (self.d / ".yo/known/scan.md").read_text(); self.assertIn("status: done", scan)
+        self.hook("prompt", prompt="/yo again")
+        o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / ".yo/known/area-x.md")})
+        self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny")         # /yo is read-only again
 
     def test_init_asks_for_a_new_session_only_when_needed(self):
         out = self.init().stdout                                                                   # fresh install, not set up yet
@@ -1675,7 +1680,7 @@ class Learn(unittest.TestCase):
         self.assertRegex(f, r"Protect candidates: " + re.escape(str(self.d)) + r"[ ,.]")
         self.assertIn("run Claude Code's /sandbox", f)
     def test_not_set_up_until_the_setup_conversation(self):   # C-077
-        self.init()
+        self.init(); self.hook("prompt", prompt="/yo first")       # the first /yo turns Yo on (C-080)
         line = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                               capture_output=True, text=True).stdout
         self.assertIn("not set up: say /yo", line)
@@ -1784,8 +1789,9 @@ class SetupC076(unittest.TestCase):
 
     def test_init_shows_numbered_progress(self):
         out = self.init().stdout
-        for n, w in ((1, "installing commands and hooks"), (2, "seeding"), (3, "done")):
-            self.assertIn(f"[{n}/3] {w}", out)
+        for n, w in ((1, "installing commands and hooks"), (2, "done")):
+            self.assertIn(f"[{n}/2] {w}", out)
+        self.assertNotIn("seeding", out)
         self.assertNotIn("reading", out); self.assertNotIn("setup proposal", out)
     facts, setup_draft, propose_setup, proposal = Learn.facts, Learn.setup_draft, Learn.propose_setup, Learn.proposal
 

@@ -204,6 +204,8 @@ The hook draws it for every message it answers or refuses, including write denia
 | Post-turn audit | After each turn the hook lists files changed outside the command's write allowlist (from `git status`), logs each to `log.tsv` as `violation`, and shows the count in the footer; it does not revert them | Detect |
 | Audit | `log.tsv`, never read by Claude unless asked | Record |
 
+Shell commands under `/yo`. A refusal is a backstop the human should rarely see. So the `/yo` command file and the `[yo]` line tell Claude up front to read files with its file and search tools, and to use the shell only for single reading commands, with no loops, conditions, variables or command substitution. The check reads a command the way the shell does: a backtick or `$(` inside single quotes, or after a backslash, is plain text and never a reason to refuse, and a `#` comment ends with its line, so every later line is still checked. A held-back command is answered with one short plain line that names what was held back and what to use instead, with no yo mark and no colour (an exception to the rules below for refusals). Claude Code puts its own error heading above that line, which Yo cannot remove.
+
 Write allowlist per command:
 
 | Command | May write |
@@ -354,6 +356,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-082]] Reply order stated on every turn so the banner is right the first time; resend asked as a reminder
 - [[C-084]] /yo-ship pushes main and the release tag to origin as its outward step
 - [[C-085]] Yo gets a version number, starting at 0.1, shown by yo --version and /yo-status
+- [[C-087]] Fewer and quieter held-back commands under /yo, and tests delete their temp folders
 
 ## 15. Build, test and ship
 
@@ -365,7 +368,7 @@ No compile step, because `bin/yo` is a script. `/yo-build` edits the product (`b
 
 ### Test
 
-The unit tests must pass before a build is ready to ship. They check the mechanical part: every command in section 6 has a command file and appears in the README, no retired command is named anywhere, and no command file allows what this spec forbids (the `/yo` command file says nothing about prototyping or writing).
+The unit tests must pass before a build is ready to ship. They check the mechanical part: every command in section 6 has a command file and appears in the README, no retired command is named anywhere, and no command file allows what this spec forbids (the `/yo` command file says nothing about prototyping or writing). The tests delete every temporary folder they create, whether they pass or fail.
 
 - Test: `python3 -I -m unittest discover -s tests`
 

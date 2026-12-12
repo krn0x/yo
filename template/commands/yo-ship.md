@@ -7,6 +7,7 @@ argument-hint: [anything you want to say]
 
 0. Read the human's sentence, if any, and do what it says (ship, go on, change course, roll back, or stop). A bare `/yo-ship` ships the candidate. A rollback or anything unclear is confirmed first: say what you understood and stop. To stop, run `.yo/scripts/yo stop <C>`.
 1. State what ships: the spec delta since the last release, linking the real change (for example `[[C-012]]`, never a placeholder).
+   In the Yo repo only, name the version this release gets (the `[yo]` line says it) before releasing; when the sentence names one (`/yo-ship 1.0`), run `.yo/scripts/ship.sh 1.0`.
 2. Run the script from the `[yo]` context line (`.yo/scripts/ship.sh`, or `.yo/scripts/ship.sh rollback`); steps are in `.yo/RUNBOOK.md`. Yo's own state is kept out of git, so the script commits none. If it fails, stop and report; do not hand-edit state.
 3. Write the Ship section of the change file named in the `[yo]` line (`.yo/changes/<C>.md`): what shipped, spec delta, documents produced, rollback notes.
 4. Say in plain words that the change is now part of the human's work (or, after a rollback, what went back). A rollback of the first release has no earlier version: say so, and offer `.yo/scripts/ship.sh undo-first` (it takes main back before the release and removes its tag); run it only after the human confirms.

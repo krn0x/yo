@@ -41,7 +41,7 @@ claude                                         # start Claude Code as usual
 
 `yo init` only installs: it runs no model, reads none of your files and proposes nothing, leaves Yo off, and ends with "Start `claude` here and say `/yo`." Setup happens in Claude, where you see it. Your first `/yo` turns Yo on and starts a scan: Claude plans it, then reads the whole repository and its history (never conversation transcripts, and `CLAUDE.md` without Yo's own block), writes what it learns as notes in `.yo/known/`, and tells you in plain words how things work, how the project got here and what it is now. If you already have a `SPEC.md`, Claude maps it as it is and never restructures it. It lists the gaps between spec and code (spec ahead, code ahead or a contradiction) and asks which side is right; it never decides, and if the gaps are big it offers to start from the spec or from the code. Then it asks short questions in small batches, Build, then Test, then Ship, then the gaps ("none" is an answer). Until then the status line says `not set up: say /yo`, and `/yo-build` and `/yo-ship` say the same. Every finding goes in a gap register, which the status line counts until each item is queued as a proposal. When your answers are in, say `/yo-propose`: Claude drafts the first change as an ordinary proposal with nothing to build: the "Build, test and ship" section, plus only the changes your answers produced (or a first `SPEC.md` if there is none), and writes the evidence in `.yo/init-report.md`, not in your spec. `/yo-approved` takes it once no part says `Unknown.`, and runs your tests once in the background, so any test already failing is on record as known from the start.
 
-Later, `yo self-update` updates Yo itself, and `yo init --update` refreshes it in a project and tells you when a new Claude Code session is needed.
+Later, `yo self-update` updates Yo itself, and `yo init --update` refreshes it in a project and tells you when a new Claude Code session is needed. Yo has a version number: `yo --version` shows it, `/yo-status` shows the one installed in a project and says when your `yo` command has a newer one. A project that records none is from before 0.1.
 
 The `yo` commands you type in a terminal are few:
 
@@ -50,6 +50,7 @@ The `yo` commands you type in a terminal are few:
 | `yo init` | Sets Yo up in the current project. It installs and nothing more. |
 | `yo init --update` | Refreshes Yo's files in a project. |
 | `yo self-update` | Updates Yo itself; then run `yo init --update` in each project. |
+| `yo --version` | Which Yo you are running and from where; inside a project, also the version installed there. |
 | `yo show-proposal` | Shows the whole proposed `SPEC.md`, so you approve the spec, not a diff (a large spec shows what changed first). |
 | `yo gaps` | Lists what the first scan found between your spec and your code (spec ahead, code ahead, contradiction, follow-up) and where each item stands. It runs no model; it is a record of the last scan, with its date. |
 | `yo history` | Prints entries from your threads and the command log, with times: `yo history --thread <name>` or `yo history --since "2026-12-12 09:00"`. It runs no model. |
@@ -72,7 +73,7 @@ Every message you send starts with one of eleven commands:
 | `/yo-try <text>` | Starts an experiment in its own git worktree, or continues the open one. It stays open until you say it is done. |
 | `/yo-do <what>` | A one-off job outside this project, such as installing Yo somewhere or setting up another folder. Claude lists the exact actions first, then does only those. It never touches this project; changes here go through `/yo-propose`. |
 | `/yo-park-it <text>` | Notes an idea for later. With no text, parks the current conversation so you can start a new one. |
-| `/yo-status` | Where things stand. |
+| `/yo-status` | Where things stand, including the Yo version installed here. |
 | `/yo-exit` | Turns Yo off for ordinary Claude Code; `/yo` turns it back on. |
 
 The loop: **talk** (`/yo`) → **propose** → **approve** → **build** → **ship**. Claude never starts a build, experiment or release on its own, and a message that doesn't start with a command is refused.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: .yo/scripts/ship.sh            ship the current candidate (its change number, C-n, is the version)
+#        .yo/scripts/ship.sh 1.0        in the Yo repo only: give this release that version number
 #        .yo/scripts/ship.sh rollback   revert the live change and make the previous one live again
 #        .yo/scripts/ship.sh undo-first [--show]   take the main branch back before the first release and remove its tag
 set -euo pipefail
@@ -50,6 +51,8 @@ if [ "${1:-}" = rollback ]; then
   commit_state "work: $target live (rolls back $live)"
   exit 0
 fi
+asked=""
+if [[ "${1:-}" =~ ^[0-9]+\.[0-9]+$ ]]; then asked=$1; shift; fi
 cand=$($CL get candidate)
 [ -n "$cand" ] || { echo "no candidate"; exit 1; }
 [ -z "${1:-}" ] || [ "$1" = "$cand" ] || { echo "the candidate is $cand, not $1"; exit 1; }
@@ -61,7 +64,14 @@ git merge-base --is-ancestor "$MAIN" "build/$cand" || { echo "$MAIN has moved si
 git checkout -q "build/$cand"
 run_step test || { echo "the tests failed on build/$cand: not shipping"; $CL baseline-known; exit 1; }
 git checkout "$MAIN"
+version=$($CL release-version "$asked")   # empty outside the Yo repo; refuses a number already used
 git merge --no-ff "build/$cand" -m "ship $cand"
+if [ -n "$version" ]; then   # the release sets the number, in the release commit itself
+  echo "$version" > VERSION
+  git add VERSION
+  git diff --cached --quiet || git commit -q --amend --no-edit
+  echo "Yo version $version"
+fi
 git tag "$cand"
 $CL restore >/dev/null   # a merge that untracks Yo files deletes them from disk
 run_step deploy "$cand"

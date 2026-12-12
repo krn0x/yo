@@ -6,6 +6,19 @@ REPO = Path(__file__).resolve().parent.parent
 BIN = REPO / "bin" / "yo"
 
 
+def setUpModule():
+    """Every temporary folder the tests make, their subprocesses' too, goes under one folder that is deleted afterwards."""
+    old, old_env = tempfile.tempdir, os.environ.get("TMPDIR")
+    top = tempfile.mkdtemp(prefix="yo-tests-")
+    tempfile.tempdir = os.environ["TMPDIR"] = top
+
+    def clean():
+        shutil.rmtree(top, ignore_errors=True)
+        tempfile.tempdir = old
+        os.environ.pop("TMPDIR") if old_env is None else os.environ.update(TMPDIR=old_env)
+    unittest.addModuleCleanup(clean)
+
+
 SPEC0 = """# Spec
 
 How the product should behave.
@@ -1950,7 +1963,9 @@ class GapsC081(Flow):
         self.assertRegex(f, r"## Human · \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n> hello")
         self.assertRegex(f, r"## Yo · \d{4}-\d{2}-\d{2} \d{2}:\d{2}\nI held back a write to src/a.py")
         self.assertIn("I held back a shell command (rm)", f)
-        self.assertIn("Use grep, sed -n, cat, head, ls or find to read", o["hookSpecificOutput"]["permissionDecisionReason"])
+        said = o["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("Use grep, sed -n, cat, head, ls or find to read", said)
+        self.assertNotIn("\n", said); self.assertNotIn("\x1b", said); self.assertNotIn("\u2577", said)   # one plain line (C-087)
 
     def test_a_new_session_gets_a_digest_and_an_idle_thread_a_question(self):
         self.prompt("/yo first idea"); t = self.state()["thread"]
@@ -2172,6 +2187,17 @@ class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md
         self.assertIsNone(m.readonly_bash("git -C x log | head -2 && sed -n 1p f 2>&1"))
         for c in ("git branch -D x", "find . -exec rm {} ;", "FOO=1 ls", "python3 x.py", "tee f", "cat a >> b"):
             self.assertIsNotNone(m.readonly_bash(c), c)
+
+    def test_quotes_and_comments_are_read_as_the_shell_reads_them(self):   # C-087
+        r = self.cmds().readonly_bash
+        for ok in ("grep -n 'a `b` $(c)' f", r'grep "\`x\` \$(y)" f', r"grep \`x f", "ls # it's `here`\ncat f", "grep a#b f", "cat f |\n head"):
+            for scan in (False, True):
+                self.assertIsNone(r(ok, scan=scan), ok)
+        for bad in ('grep "`rm x`" f', 'echo "$(rm x)"', "ls # look\nrm x", r"echo \\`rm x`", "cat <(rm x)", "ls;(rm x)",
+                    "echo $'\\'' ; rm x ; echo '", "cat <<E\n'\nE\nrm x\n: '", 'echo "$(echo "\'")" ; rm x ; echo \'',
+                    "ls 'a\n' ; rm x"):
+            for scan in (False, True):
+                self.assertIsNotNone(r(bad, scan=scan), bad)
 
     def test_documents_name_the_new_section_and_show_proposal(self):   # C-076
         texts = [REPO / "README.md"] + sorted((REPO / "template").rglob("*.md")) + [REPO / "template/scripts/ship.sh"]

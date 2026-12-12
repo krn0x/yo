@@ -39,7 +39,7 @@ cd your-project && yo init                     # sets Yo up in a project
 claude                                         # start Claude Code as usual
 ```
 
-`yo init` only installs: it runs no model and proposes nothing, and ends with "Start `claude` here and say `/yo`." Setup happens in Claude, where you see it. On your first `/yo`, Claude reads your project's documents and configuration (never your source code; `CLAUDE.md` too, without Yo's own block), tells you what it found for Build, Test and Ship, the main branch and Protect, and asks about what is still open, one question at a time (Build, then Test, then Ship; "none" is an answer). Until then the status line says `not set up: say /yo`, and `/yo-build` and `/yo-ship` say the same. When you're happy, say `/yo-propose`: Claude drafts the "Build, test and ship" section (or a first `SPEC.md`) as an ordinary proposal with nothing to build, and writes where each line came from in `.yo/init-report.md`, not in your spec. `/yo-approved` takes it once no part says `Unknown.`, and runs your tests once in the background, so any test already failing is on record as known from the start. `yo init` also seeds Yo's notes from Claude's memory for the project and from your documents, marked unreviewed until you confirm them.
+`yo init` only installs: it runs no model, reads none of your files and proposes nothing, leaves Yo off, and ends with "Start `claude` here and say `/yo`." Setup happens in Claude, where you see it. Your first `/yo` turns Yo on and starts a scan: Claude plans it, then reads the whole repository and its history (never conversation transcripts, and `CLAUDE.md` without Yo's own block), writes what it learns as notes in `.yo/known/`, and tells you in plain words how things work, how the project got here and what it is now. If you already have a `SPEC.md`, Claude maps it as it is and never restructures it. It lists the gaps between spec and code (spec ahead, code ahead or a contradiction) and asks which side is right; it never decides, and if the gaps are big it offers to start from the spec or from the code. Then it asks short questions in small batches, Build, then Test, then Ship, then the gaps ("none" is an answer). Until then the status line says `not set up: say /yo`, and `/yo-build` and `/yo-ship` say the same. When your answers are in, say `/yo-propose`: Claude drafts the first change as an ordinary proposal with nothing to build: the "Build, test and ship" section, plus only the changes your answers produced (or a first `SPEC.md` if there is none), and writes the evidence in `.yo/init-report.md`, not in your spec. `/yo-approved` takes it once no part says `Unknown.`, and runs your tests once in the background, so any test already failing is on record as known from the start.
 
 Later, `yo self-update` updates Yo itself, and `yo init --update` refreshes it in a project and tells you when a new Claude Code session is needed.
 
@@ -93,7 +93,7 @@ Yo's records are plain Markdown files, and every one is a node:
 - **Threads**: your conversations with Claude, word for word.
 - **Changes** (`C-n`): each proposal, with its diff to `SPEC.md`, why it was approved or rejected, how it was built and when it shipped.
 - **Experiments**: what was tried, what it found, and where its code and data are.
-- **Parked ideas**, and **seeded notes** from Claude's memory and your documents (marked unreviewed until you confirm them).
+- **Parked ideas**, and **knowledge notes** from the first scan (marked unreviewed until you confirm them).
 - **`SPEC.md`** itself, which ends with a list of every approved change.
 
 The edges are `[[wikilinks]]` that Yo writes as the work happens: a change links to the thread it came from, `SPEC.md` links to every change that shaped it, and a fix or an experiment links to the items it names, such as the parked idea it came from. Nobody has to maintain them, because the hooks write them.
@@ -112,7 +112,7 @@ Everything Yo keeps is in a hidden `.yo/` folder that is never committed or push
 | `changes/` | Every change, `C-n`, from proposal to release |
 | `try/` | Experiments: each with its question, result and worktree, all kept |
 | `park/` | Ideas parked for later |
-| `known/` | Notes seeded from Claude's memory and your documents |
+| `known/` | Knowledge notes from the first scan, one per area, document and Claude memory |
 | `INDEX.txt` | Everything, with status and links |
 
 `.yo/` is the vault for the graph described above.

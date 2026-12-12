@@ -77,7 +77,7 @@ ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md",
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
-                 "try": None, "held": None, "try_msg": None, "transcript": None, "scan": None}
+                 "try": None, "held": None, "try_msg": None, "transcript": None, "scan": None, "seen_sid": None}
 
 
 HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may run (SPEC section 9)
@@ -86,6 +86,10 @@ HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may r
 def die(msg, code=1):
     print(f"yo: {msg}", file=sys.stderr)
     sys.exit(code)
+
+
+def stamp():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
 def today():
@@ -467,6 +471,192 @@ def related_line(root, item, message):
     return f" related: {r}. Open one with `.yo/scripts/yo show <name>` only if it matters." if r else ""
 
 
+# ---------------------------------------------------------------- gap register and thread records (SPEC section 10)
+
+GAP_KINDS = ("spec ahead", "code ahead", "contradiction", "follow-up")
+GAP_RE = re.compile(r"^\s*-\s*(G-\d+)\s*\[([^\]]+)\]\s*(.*?)\s*(?:·\s*(open|dropped|done|queued[^·]*?))?\s*$")
+HEAD_STAMP = re.compile(r"(?m)^## (Human|Claude|Yo)\b[^\n]*?(\d{4}-\d{2}-\d{2} \d{2}:\d{2})[^\n]*$")
+
+
+def gaps_path(root):
+    return Path(root) / WORK / "known" / "gaps.md"
+
+
+def gap_entries(root):
+    """The lines of the gap register: [{id, kind, text, stored}] (`- G-1 [follow-up] one sentence · open`)."""
+    p = gaps_path(root)
+    if not p.exists():
+        return []
+    out = []
+    for line in read_fm(p)[1].splitlines():
+        m = GAP_RE.match(line)
+        if m:
+            out.append({"id": m.group(1), "kind": m.group(2).strip().lower(), "text": m.group(3).strip(), "stored": (m.group(4) or "open").strip()})
+    return out
+
+
+def gap_status(root, e, changes=None):
+    """What the register shows for an entry, worked out from the links with no model: `dropped` as the human said it; otherwise
+    `done` when a change that cites it (in its title or intent line) is live or done, `queued [[C-n]]` when one is under way,
+    else `open`. The setup proposal only lists entries, so it does not count as citing them."""
+    if e["stored"] == "dropped":
+        return "dropped"
+    if changes is None:
+        changes = gap_changes(root)
+    hit = [(cid, stt) for cid, stt, cited in changes if e["id"] in cited]
+    if any(stt in ("live", "retired", "done") for _, stt in hit):
+        return "done"
+    live = [cid for cid, stt in hit if stt in ("proposed", "approved", "built", "failed")]
+    return f"queued {L(live[0])}" if live else "open"
+
+
+def gap_changes(root):
+    out = []
+    for i in all_items(root):
+        if kind_of(root, i) != "C":
+            continue
+        m, body = read_fm(item_path(root, i))
+        if m.get("setup") == "yes" or m.get("status") in ("withdrawn", "rejected", "superseded"):
+            continue
+        im = re.search(r"(?m)^Intent:\s*(.*)$", body)
+        out.append((i, m.get("status", ""), m.get("title", "") + " " + (im.group(1) if im else "")))
+    return out
+
+
+def gap_counts(root):
+    """(open by kind, queued, entries) from the register; nothing when there is no register."""
+    es = gap_entries(root)
+    ch = gap_changes(root)
+    openk, queued = {}, 0
+    for e in es:
+        stt = gap_status(root, e, ch)
+        if stt == "open":
+            openk[e["kind"]] = openk.get(e["kind"], 0) + 1
+        elif stt.startswith("queued"):
+            queued += 1
+    return openk, queued, es
+
+
+def gaps_line(root):
+    openk, queued, es = gap_counts(root)
+    if not es:
+        return ""
+    return (f"gaps: {openk.get('spec ahead', 0)} spec ahead · {openk.get('code ahead', 0)} code ahead · "
+            f"{openk.get('contradiction', 0)} contradiction{'' if openk.get('contradiction', 0) == 1 else 's'} · "
+            f"{openk.get('follow-up', 0)} follow-up{'' if openk.get('follow-up', 0) == 1 else 's'} open · {queued} queued")
+
+
+def gaps_age(root):
+    p, sp = gaps_path(root), Path(root) / "SPEC.md"
+    if not p.exists():
+        return ""
+    when = datetime.datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d")
+    newer = sp.exists() and sp.stat().st_mtime > p.stat().st_mtime + 1
+    return f"as of the scan on {when}" + ("; SPEC.md has changed since" if newer else "")
+
+
+def gaps_text(root):
+    es = gap_entries(root)
+    if not es:
+        return "No gap register: the setup scan writes one (.yo/known/gaps.md) when it finds differences between the spec and the code."
+    ch = gap_changes(root)
+    out = [gaps_line(root) + f"  ({gaps_age(root)}; a record of what the scan found, not a fresh comparison)"]
+    for e in es:
+        out.append(f"- {e['id']} [{e['kind']}] {e['text']} · {gap_status(root, e, ch)}")
+    return "\n".join(out)
+
+
+def thread_yo(root, st, text):
+    """One short `## Yo` line in the open thread for something the hook refused or answered (SPEC section 10)."""
+    try:
+        t = st.get("thread")
+        p = item_path(root, t) if t else None
+        if p and p.exists():
+            with open(p, "a") as f:
+                f.write(f"\n## Yo · {stamp()}\n{oneline(ANSI.sub('', text), 160)}\n")
+    except OSError:
+        pass
+
+
+def thread_sections(text):
+    """[(who, stamp or '', body)] of a thread file's `## Human/Claude/Yo` entries."""
+    out = []
+    for part in re.split(r"(?m)^(?=## )", text):
+        m = re.match(r"## (Human|Claude|Yo)\b([^\n]*)\n?(.*)", part, re.S)
+        if m:
+            st_ = re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", m.group(2))
+            out.append((m.group(1), st_.group(0) if st_ else "", m.group(3).strip()))
+    return out
+
+
+def thread_last(p):
+    """(time of the last stamped entry, first sentence of Claude's last reply) of a thread file, with no model."""
+    try:
+        secs = thread_sections(Path(p).read_text())
+    except OSError:
+        return "", ""
+    last = next((t for _, t, _ in reversed(secs) if t), "")
+    gist = ""
+    for who, _, body in reversed(secs):
+        if who == "Claude":
+            para = next((l for l in (x.strip() for x in body.splitlines()) if l and not l.startswith(("```", "|", "-", "#", "Thread:"))), "")
+            para = re.sub(r"[*_`\[\]]", "", para).replace("|", "/")
+            gist = oneline(re.split(r"(?<=[.!?])\s", para)[0], 120)
+            break
+    return last, gist
+
+
+def thread_digest(p, limit=1000):
+    """What a /yo that resumes a thread in a new session is told: the human's last message and the first paragraph of Claude's
+    last reply, at most `limit` characters (SPEC section 10). Never any of HISTORY.txt."""
+    try:
+        secs = thread_sections(Path(p).read_text())
+    except OSError:
+        return ""
+    def last(who):
+        return next((b for w, _, b in reversed(secs) if w == who and b), "")
+    h = re.sub(r"(?m)^> ?", "", last("Human")).strip()
+    c = last("Claude")
+    c = next((x for x in re.split(r"\n\s*\n", c) if x.strip() and not x.strip().startswith("Thread:")), "").strip()
+    y = "" if (h or c) else last("Yo")
+    parts = [("The human's last message: " + oneline(h, 400)) if h else "", ("Claude's last reply began: " + oneline(c, 500)) if c else "",
+             ("Yo's last entry: " + oneline(y, 400)) if y else ""]
+    return oneline(" ".join(x for x in parts if x), limit)
+
+
+def thread_idle_hours(p):
+    last = thread_last(p)[0]
+    if not last:
+        return 0
+    try:
+        return (datetime.datetime.now() - datetime.datetime.strptime(last, "%Y-%m-%d %H:%M")).total_seconds() / 3600
+    except ValueError:
+        return 0
+
+
+def history_text(root, since=None, thread=None):
+    """`yo history`: entries from the thread files and log.tsv, on demand, in time order (SPEC section 10)."""
+    root = Path(root)
+    rows = []
+    for t in all_items(root):
+        if kind_of(root, t) != "T" or (thread and t != thread):
+            continue
+        for who, ts, body in thread_sections(item_path(root, t).read_text()):
+            if ts and (not since or ts >= since):
+                rows.append((ts, f"── {ts} · {t} · {who}\n{body}"))
+    if not thread:
+        lg = root / WORK / "log.tsv"
+        for line in (lg.read_text().splitlines() if lg.exists() else []):
+            f = line.split("\t")
+            if len(f) >= 6:
+                ts = f[0].replace("T", " ")[:16]
+                if not since or ts >= since:
+                    rows.append((ts, f"── {ts} · {f[2]} {f[3]} · {f[4]}\n{f[5]}"))
+    rows.sort(key=lambda r: r[0])
+    return "\n\n".join(r[1] for r in rows) or "Nothing recorded for that."
+
+
+
 def make_index(root):
     root = Path(root)
     st = json.loads((root / WORK / "state.json").read_text())
@@ -480,11 +670,20 @@ def make_index(root):
         if not rows:
             continue
         rows.sort(key=lambda i: (read_fm(item_path(root, i))[0].get("date", ""), i), reverse=True)   # newest first
-        lines += [f"## {name}", "", "| ID | Status | Date | Title | Linked from |", "|---|---|---|---|---|"]
+        if t == "T":   # a thread's row says how it ended, when it last moved and what Claude last said (SPEC section 10)
+            lines += [f"## {name}", "", "| ID | Status | Date | Title | Outcome | Last entry | Last reply, first sentence | Linked from |",
+                      "|---|---|---|---|---|---|---|---|"]
+        else:
+            lines += [f"## {name}", "", "| ID | Status | Date | Title | Linked from |", "|---|---|---|---|---|"]
         for i in rows:
             m, _ = read_fm(item_path(root, i))
             frm = " ".join(L(s) for s in sorted(back.get(i, ())))
-            lines.append(f"| {L(i)} | {m.get('status', '?')} | {m.get('date', '')} | {m.get('title', '')} | {frm} |")
+            if t == "T":
+                last, gist = thread_last(item_path(root, i))
+                lines.append(f"| {L(i)} | {m.get('status', '?')} | {m.get('date', '')} | {oneline(m.get('title', ''), 100)} | "
+                             f"{m.get('outcome', '')} | {last} | {gist} | {frm} |")
+            else:
+                lines.append(f"| {L(i)} | {m.get('status', '?')} | {m.get('date', '')} | {m.get('title', '')} | {frm} |")
         lines.append("")
     (root / WORK / "INDEX.txt").write_text("\n".join(lines))
     old = root / WORK / "INDEX.md"   # the index was Markdown, which made it a node linked to everything in Obsidian
@@ -719,10 +918,20 @@ def do_approve(root, st, pid):
             info = "SPEC.md is committed." + (f" Note: on branch {br}, not the main branch {mb}." if br and br != mb else "")
         else:
             info = f"SPEC.md updated but commit failed: {c.stderr.strip()}"
+    setup_done = is_setup(root, pid)
     if nothing:
-        info += " Nothing to build: it is done."
-    if is_setup(root, pid):
-        info += start_baseline(root)
+        info += " Nothing to build: the spec and the code agree, so it is done." if setup_done else " Nothing to build: it is done."
+    if setup_done:
+        info += start_baseline(root, pid)
+        ch = gap_changes(root)
+        todo = [e for e in gap_entries(root) if gap_status(root, e, ch) == "open"]
+        if todo:   # the open items are never lost with the approval: they open a thread, and the human decides (SPEC section 6)
+            lines = "\n".join(f"- {e['id']} [{e['kind']}] {e['text']}" for e in todo)
+            t = mk(root, st, "T", "follow-ups-from-setup", {}, f"## Yo · {stamp()}\nOpen items from the setup scan, not queued by C-n approval:\n{lines}\n")
+            st["thread"] = t
+            save(root, st)
+            info += (f" {len(todo)} open item{'s' if len(todo) != 1 else ''} in the gap register {'are' if len(todo) != 1 else 'is'} not queued "
+                     f"({', '.join(sorted({e['kind'] for e in todo}))}): say /yo to turn them into proposals; `yo gaps` lists them.")
     return True, info
 
 
@@ -960,7 +1169,7 @@ def status_text(root, st):
         "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
         "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
-    ] + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
+    ] + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
 
 
 SETUP_TITLES = ("Yo's first SPEC for this project", "Yo adds Build and release", "Yo updates Build and release",
@@ -1033,7 +1242,8 @@ SETUP_START = ("This is the setup conversation (SPEC section 6): {why}. It is a 
                "a few lines (what you will read, in what order, what you will ask about) and go on. (2) Scan: read the whole "
                "repository in passes, structure first, then each area: code, tests, configuration, CI, scripts, documents, CLAUDE.md "
                "without Yo's block, git history (tags, commit themes) and Claude's memory for the project, never conversation "
-               "transcripts. `.yo/scripts/yo setup-facts` lists the documents and what Yo's own scan finds (commands, the main "
+               "transcripts. While this scan runs the read-only shell also accepts awk without redirects, command substitution and subshells "
+               "around reads. `.yo/scripts/yo setup-facts` lists the documents and what Yo's own scan finds (commands, the main "
                "branch, Protect candidates). Say in plain words what you found: how things work, how the project got here, what it "
                "is now. Write what you learn to .yo/known/ as you go, one note per area, document and memory, each with the header "
                "`status: unreviewed` and `origin: inferred` (or `memory`), links between notes, and a scan.md with your plan and "
@@ -1041,14 +1251,19 @@ SETUP_START = ("This is the setup conversation (SPEC section 6): {why}. It is a 
                "(3) Read the SDD: how the project is structured for spec-driven work, where its intent is written down and where it "
                "lives only in code or in heads. If a SPEC.md exists, map how it is laid out in a spec-map.md note; never restructure it. "
                "(4) Gaps: compare the spec with the code and the history. Each difference is spec ahead (described, not built), code "
-               "ahead (built, not described) or a contradiction; never decide which side is right, ask; the human answers in a few words. "
-               "Put the evidence for each in .yo/init-report.md at /yo-propose. When the gaps are major, say so plainly and offer two "
+               "ahead (built, not described), a contradiction, or a follow-up (work that approving the spec creates: a test that will fail, a "
+               "second copy of the spec, a document pointing at something retired, a rule with no test); never decide which side is right, "
+               "ask; the human answers in a few words. Record every finding as one line in .yo/known/gaps.md, exactly "
+               "`- G-1 [spec ahead|code ahead|contradiction|follow-up] one sentence · open` (`dropped` when the human says drop it; the "
+               "script works out queued and done from the links, and a proposal cites an entry by writing its G-id in its title); an "
+               "option you offer that implies work must end as an open entry, never only in the report. Put the evidence for each in "
+               ".yo/init-report.md at /yo-propose. When the gaps are major, say so plainly and offer two "
                "options and choose neither: start from the spec (queue the missing behaviour as changes) or start from the code (draft a "
                "spec to match, then edit). No grade, nothing blocked. (5) Questions: collect what you could not settle and ask in small "
                "batches, one batch at a time, always covering Build, then Test, then Ship (with the main branch and Protect), then the "
                "gaps; if the spec has no section for project-wide rules, ask once whether to add one; \"none\" is an answer. "
                "(6) Only when the questions are answered, tell the human to say /yo-propose, and that they will approve it with "
-               "/yo-approved.")
+               "/yo-approved. Before they do, the proposal lists the open follow-ups and names any existing test it will make fail.")
 SETUP_PROPOSE = ("This proposal is the setup proposal (SPEC section 6): {why}. Draft the {title} section from the setup "
                  "conversation (a first SPEC.md if it has only a title: purpose, behaviour, structure, then the section): three parts "
                  "`### Build`, `### Test` (with exactly one `- Test: ` line holding one command in backticks), `### Ship` (with "
@@ -1083,13 +1298,18 @@ def baseline(root):
     m = re.search(r"(?m)^result: ([\w ]+?)\s*$", t)
     w = re.search(r"(?m)^(?:started|ran): (.+)$", t)
     why = re.search(r"(?m)^why: (.+)$", t)
-    return {"state": m.group(1) if m else "none", "when": w.group(1).strip() if w else "",
+    caused = re.search(r"(?m)^caused by: (.+)$", t)
+    return {"state": m.group(1) if m else "none", "when": w.group(1).strip() if w else "", "caused": caused.group(1).strip() if caused else "",
             "why": why.group(1).strip() if why else "",
             "failing": [l[4:].strip() for l in t.splitlines() if l.startswith("  - ")]}
 
 
 def baseline_line(root):
     b = baseline(root)
+    if b["state"] == "failed" and b.get("caused"):
+        n = len(b["failing"])
+        return (f"the approval of {b['caused']} made {n or 'some'} test{'s' if n != 1 else ''} fail (they passed before it): "
+                + (", ".join(b["failing"][:5]) + (" ..." if n > 5 else "") if n else "see .yo/baseline.log"))
     if b["state"] == "running":
         return f"the test baseline is running (started {b['when']})"
     if b["state"] == "failed":
@@ -1102,7 +1322,7 @@ def baseline_line(root):
     return ""
 
 
-def start_baseline(root):
+def start_baseline(root, pid=None):
     """Run test.sh once, in the background, on the main branch as it is, when the setup proposal is approved. Never holds the turn."""
     root = Path(root)
     plan = release_plan((root / "SPEC.md").read_text(), root)
@@ -1113,8 +1333,10 @@ def start_baseline(root):
     if (root / ".git").exists() and br and br != mb:
         return f" No test baseline: the checked-out branch is {br}, not the main branch {mb}."
     now = time.strftime("%Y-%m-%d %H:%M")
+    before = baseline(root)["state"]
     (root / WORK / "baseline.txt").write_text(f"# The test baseline: test.sh run once on {mb} when the setup was approved.\n"
-                                              f"result: running\nstarted: {now}\ncommand: {plan['test']}\n")
+                                              f"result: running\nstarted: {now}\ncommand: {plan['test']}\n"
+                                              + (f"before: {before}\nafter: {pid}\n" if pid else ""))
     me = root / WORK / "scripts" / "yo"
     cmd = (f"{shlex.quote(str(ts))} > {shlex.quote(str(root / WORK / 'baseline.log'))} 2>&1; "
            f"{shlex.quote(sys.executable)} {shlex.quote(str(me))} baseline-record $? {shlex.quote(now)}")
@@ -1141,11 +1363,14 @@ def record_baseline(root, rc, started):
         res, failing = "could not run", []
         msgs = [l.strip() for l in out.splitlines() if re.search(r"not found|not executable|Permission denied|No such file", l)]
         why = (msgs[-1] if msgs else f"the shell exited {rc}")[:200]
+    prev = (root / WORK / "baseline.txt").read_text() if (root / WORK / "baseline.txt").exists() else ""
+    bm, am = re.search(r"(?m)^before: (\w+)", prev), re.search(r"(?m)^after: (\S+)", prev)
+    caused = am.group(1) if (res == "failed" and bm and bm.group(1) == "passed" and am) else ""   # it passed before the approval
     (root / WORK / "baseline.txt").write_text(
         f"# The test baseline: test.sh run once on the main branch when the setup was approved. Output: .yo/baseline.log\n"
         f"result: {res}\nran: {started}, ended {time.strftime('%Y-%m-%d %H:%M')}\nexit: {rc}\n"
-        + (f"why: {why}\n" if why else "")
-        + ("failing (known from the start):\n" + "".join(f"  - {x}\n" for x in failing) if res == "failed" else ""))
+        + (f"why: {why}\n" if why else "") + (f"caused by: {caused}\n" if caused else "")
+        + ((f"failing (caused by the approval of {caused}):\n" if caused else "failing (known from the start):\n") + "".join(f"  - {x}\n" for x in failing) if res == "failed" else ""))
     return res, failing
 
 
@@ -1261,7 +1486,7 @@ def on_prompt(root, data):
         st["try_msg"] = None
         if x:
             with open(item_path(root, x), "a") as f:
-                f.write(f"\n## Human ({today()})\n{quote(args)}\n")
+                f.write(f"\n## Human · {stamp()}\n{quote(args)}\n")
             st["current"] = {"cmd": name, "id": x, "awaiting": False}
             begin_turn(root, st)
             save(root, st)
@@ -1291,7 +1516,7 @@ def on_prompt(root, data):
                 return reject(f"/{cur['cmd']} {i} is waiting for you. Say /{cur['cmd']} again with what you want: "
                               "an answer, a change of plan, or that it should stop.")
             with open(p, "a") as f:
-                f.write(f"\n## Human reply\n{quote(args)}\n")
+                f.write(f"\n## Human · {stamp()} (reply)\n{quote(args)}\n")
             cur["awaiting"] = False
             begin_turn(root, st)
             save(root, st)
@@ -1336,7 +1561,7 @@ def on_prompt(root, data):
         t = st["thread"] if st["thread"] and item_path(root, st["thread"]) and item_path(root, st["thread"]).exists() else None
         if t:
             with open(item_path(root, t), "a") as f:
-                f.write(f"\n## Human (/yo-do)\n{quote(args)}\n")
+                f.write(f"\n## Human · {stamp()} (/yo-do)\n{quote(args)}\n")
         scratch = os.path.join(tempfile.gettempdir(), "yo-do-" + (note_slug(args)[:40] or "job"))
         st["current"] = {"cmd": name, "id": t, "awaiting": False}
         begin_turn(root, st)
@@ -1352,11 +1577,20 @@ def on_prompt(root, data):
     if name == "yo":
         t = st["thread"]
         if t:
-            with open(item_path(root, t), "a") as f:
-                f.write(f"\n## Human\n{quote(args)}\n")
+            tp = item_path(root, t)
+            idle = thread_idle_hours(tp)
+            digest = thread_digest(tp) if sid != st.get("seen_sid") else ""   # a session that has not seen the thread
+            with open(tp, "a") as f:
+                f.write(f"\n## Human · {stamp()}\n{quote(args)}\n")
             note = f"Continuing open thread {t}."
+            if digest:
+                note += f" Where it stood: {digest}"
+            note += (f" It has had no message for {int(idle)} hours: say so in one line and ask whether to continue it or start a new one "
+                     f"(the human parks it with /yo-park-it)." if idle > 8 else
+                     " If this message is about something else than the thread, say so in one line and ask whether to continue it "
+                     "or start a new one (the human parks it with /yo-park-it); never split it yourself.")
         else:
-            t = mk(root, st, "T", args, {}, f"## Human\n{quote(args)}\n")
+            t = mk(root, st, "T", args, {}, f"## Human · {stamp()}\n{quote(args)}\n")
             links = refs_to_links(root, t, find_refs(root, args), name)
             if links:
                 set_meta(root, t, **{"from": " ".join(links)})
@@ -1365,6 +1599,7 @@ def on_prompt(root, data):
             note = (f"Opened thread {t}. Before anything else, give it a meaningful name of two to four words "
                     f"(what it is about, not the first words of the message): run `.yo/scripts/yo name {t} <new-name>`, once, in this turn.")
         st["current"] = {"cmd": name, "id": t, "awaiting": False}
+        st["seen_sid"] = sid
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
@@ -1388,7 +1623,7 @@ def on_prompt(root, data):
             return reject("Nothing to propose from: no thread is open. Start one with /yo and say what you want.")
         if args:
             with open(item_path(root, t), "a") as f:
-                f.write(f"\n## Human (notes for the proposal)\n{quote(args)}\n")
+                f.write(f"\n## Human · {stamp()} (notes for the proposal)\n{quote(args)}\n")
         st["current"] = {"cmd": name, "id": t, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -1396,8 +1631,12 @@ def on_prompt(root, data):
         return context(f"[yo] Draft one proposal from open thread {t} (.yo/threads/{t}/{t}.md). Copy SPEC.md to "
                        f".yo/threads/{t}/code/{t}-SPEC.txt, edit the copy, then run "
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
-                       f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'} "
-                       f"(a new one withdraws it). May write: .yo/threads/{t}/, .yo/changes/, and the knowledge notes in .yo/known/: "
+                       f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'}. "
+                       + (f"A proposal is live and not approved: if this is the same idea, revise it in place with "
+                          f"`.yo/scripts/yo revise {st['proposal']} <the copy> [--title \"<intent>\"]` (it keeps its number; say \"revised {st['proposal']}\"), "
+                          f"never `yo new`. Use `yo new` only for a different idea, which withdraws it (say so in one line, asking one question when unclear). "
+                          if st["proposal"] else "")
+                       + f"May write: .yo/threads/{t}/, .yo/changes/, and the knowledge notes in .yo/known/: "
                        f"if the human corrected or confirmed a note's purpose in this thread, edit only its `Purpose:` line and set "
                        f"`status: reviewed`. Never edit SPEC.md. If the proposal changes only what SPEC.md says and needs no change "
                        f"to the product (a wording fix, a Protect entry), add `--no-build` to `yo new`, and say in the reply that it "
@@ -1442,7 +1681,7 @@ def on_prompt(root, data):
         fix = re.match(r"fix\s*:\s*(.+)", args, re.S)
         if fix:
             b = mk(root, st, "C", fix.group(1), {"fixes": oneline(fix.group(1), 120), "status": "approved"},
-                   f"## Human\n{quote(args)}\n")
+                   f"## Human · {stamp()}\n{quote(args)}\n")
             links = refs_to_links(root, b, find_refs(root, fix.group(1)), name)
             if links:
                 set_meta(root, b, **{"from": " ".join(links)})
@@ -1453,7 +1692,10 @@ def on_prompt(root, data):
             if args:
                 return reject("/yo-build takes no number. Type /yo-build, or /yo-build fix: <defect>.")
             if not st["to_build"]:
-                return reject("Nothing to build: no change has been approved. Type /yo-approved first, or /yo-build fix: <defect>.")
+                done_c = sorted(i for i in all_items(root) if kind_of(root, i) == "C" and read_fm(item_path(root, i))[0].get("status") in ("done", "live", "built", "retired"))
+                gl = gaps_line(root)
+                return reject("Nothing to build: no change is waiting" + (f", and the spec matches the code as of {L(done_c[-1])}" if done_c else "") +
+                              ". Change the spec with /yo and /yo-propose, and a build follows; or /yo-build fix: <defect>." + (f" {gl}." if gl else ""))
             b = st["to_build"][0]
             mb0 = read_fm(item_path(root, b))[0]
             if mb0.get("fixes"):   # a fix that failed before: retried, and named as a fix (SPEC section 6)
@@ -1512,7 +1754,7 @@ def on_prompt(root, data):
             if "## Ship" not in text:
                 f.write("\n## Ship\n")
             if args:
-                f.write(f"\n## Human\n{quote(args)}\n")
+                f.write(f"\n## Human · {stamp()}\n{quote(args)}\n")
         close_open_thread(root, st)
         st["current"] = {"cmd": name, "id": v, "awaiting": False}
         begin_turn(root, st)
@@ -1693,7 +1935,7 @@ def record_reply(root, t, text):
     body = linkify(root, "\n".join(lines).strip(), skip=(t,))
     if body:
         with open(p, "a") as f:
-            f.write(f"\n## Claude\n{body}\n")
+            f.write(f"\n## Claude · {stamp()}\n{body}\n")
 
 
 def on_stop(root, data):
@@ -1841,13 +2083,53 @@ READ_CMDS = {"cat", "head", "tail", "ls", "find", "grep", "egrep", "fgrep", "rg"
              "cd", "echo", "printf", "sort", "uniq", "cut", "tr", "nl", "column", "comm", "cmp", "basename", "dirname",
              "realpath", "readlink", "du", "df", "which", "type", "date", "true", "tree", "jq", "md5sum", "sha256sum", "git", "yo"}
 READ_GIT = {"log", "show", "diff", "status", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog", "describe", "tag", "remote"}
-READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal", "setup-facts"}
+READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal", "setup-facts", "gaps", "history"}
 
 
-def readonly_bash(command):
+def subst_groups(command):
+    """Split a command into the text with each `$(...)` and backtick group replaced by a word, and the groups' contents."""
+    out, inner, i = "", [], 0
+    while i < len(command):
+        if command.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(command) and depth:
+                depth += {"(": 1, ")": -1}.get(command[j], 0)
+                j += 1
+            if depth:
+                return None, []
+            inner.append(command[i + 2:j - 1])
+            out += "SUBST"
+            i = j
+        elif command[i] == "`":
+            j = command.find("`", i + 1)
+            if j < 0:
+                return None, []
+            inner.append(command[i + 1:j])
+            out += "SUBST"
+            i = j + 1
+        else:
+            out += command[i]
+            i += 1
+    return out, inner
+
+
+AWK_UNSAFE = re.compile(r"system\s*\(|\|\s*\"|>>?\s*[\"$\w/.]|getline\s*<|-i\s*inplace|--in-place|(^|\s)-f\b")
+
+
+def readonly_bash(command, scan=False):
     """None when a shell command only reads (what /yo may run, SPEC section 8), else the part that is not read-only.
-    Every part of a pipe or list must be a known reader; redirects to files, command substitution and subshells fail."""
+    Every part of a pipe or list must be a known reader; redirects to files, command substitution and subshells fail.
+    While the setup scan is active (`scan`), `awk` without redirects, command substitution around reads and subshells
+    are also allowed (SPEC section 6)."""
     import shlex
+    if scan:
+        command, inner = subst_groups(command)
+        if command is None:
+            return "an unparsable command"
+        for sub in inner:
+            bad = readonly_bash(sub, scan=True)
+            if bad:
+                return bad
     try:
         lx = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
         lx.whitespace_split = True
@@ -1860,7 +2142,9 @@ def readonly_bash(command):
         if t in ("|", "||", "&&", ";", "&", ";;"):
             segs.append(cur); cur = []
         elif t in ("(", ")"):
-            return "a subshell"
+            if not scan:
+                return "a subshell"
+            segs.append(cur); cur = []   # a group of reads: each command in it is checked on its own
         elif set(t) <= set("<>&|") and ">" in t:   # a redirect: only to /dev/null or another stream
             nxt = toks[i + 1] if i + 1 < len(toks) else ""
             if t.endswith("&") or t == ">&":
@@ -1890,7 +2174,10 @@ def readonly_bash(command):
         args = seg[1:]
         if base in ("python3", "python") and args and os.path.basename(args[0]) == "yo":
             base, args = "yo", args[1:]
-        if base not in READ_CMDS:
+        if base == "awk" and scan:
+            if AWK_UNSAFE.search(" ".join(args)):
+                return "awk (only without redirects, system(), pipes or -f)"
+        elif base not in READ_CMDS:
             return w
         if base == "git":
             while args and args[0] in ("-C", "--no-pager", "-c"):
@@ -1942,6 +2229,7 @@ def on_pretool(root, data):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": banner(f"✗ Only you start Yo commands: I may not run /{nm.split()[0]} myself. Type it if you want it.")}}
     def deny(why):
+        thread_yo(root, st, why)   # one short line in the open thread (SPEC section 10)
         w = warn_line(st)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": banner(f"✗ {why}" + (f"\n{w}" if w else ""))}}
@@ -1955,9 +2243,9 @@ def on_pretool(root, data):
         if hit:
             return deny(f"I held back a shell command that names {hit}, which SPEC.md's Protect line keeps out of reach.")
         if cur0 and cur0["cmd"] == "yo":
-            bad = readonly_bash(ti.get("command", ""))
+            bad = readonly_bash(ti.get("command", ""), scan=setup_active(root, st))
             if bad:
-                return deny(f"I held back a shell command ({bad}): /yo only reads and talks. "
+                return deny(f"I held back a shell command ({bad}): /yo only reads and talks. Use grep, sed -n, cat, head, ls or find to read. "
                             "/yo-propose drafts a change to this project; /yo-do does a job outside it.")
         return None
     path = ti.get("file_path") or ti.get("notebook_path")
@@ -2033,7 +2321,7 @@ def record(root, st, prompt, reply):
         if p and p.exists():
             plain = " ".join(l.strip() for l in body_lines(reply) if l.strip())
             with open(p, "a") as f:
-                f.write(f"\n## Yo\n> {oneline(prompt, 200)}\n{plain}\n")
+                f.write(f"\n## Yo · {stamp()}\n> {oneline(prompt, 200)}\n{plain}\n")
     except OSError:
         pass
 
@@ -2154,6 +2442,29 @@ def cmd_hook(ev):
         print(json.dumps(out))
 
 
+def proposal_summary(old, new):
+    """For a large proposed spec: what changed first, section by section (SPEC section 6, show-proposal)."""
+    a, b = old.splitlines(), new.splitlines()
+    head, sects = "(top)", {}
+    heads = []
+    for l in b:
+        if l.startswith("#"):
+            head = l.lstrip("#").strip()
+        heads.append(head)
+    order = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        h = heads[j1] if j1 < len(heads) else (heads[-1] if heads else "(top)")
+        if h not in sects:
+            sects[h] = [0, 0]
+            order.append(h)
+        sects[h][0] += j2 - j1
+        sects[h][1] += i2 - i1
+    out = ["What changed, section by section (+ added, - removed lines):"] + [f"  {h}: +{sects[h][0]} -{sects[h][1]}" for h in order]
+    return "\n".join(out) + "\n\n── The whole proposed spec ──\n\n"
+
+
 def cmd_statusline():
     try:
         data = json.load(sys.stdin)
@@ -2192,6 +2503,9 @@ def cmd_statusline():
     else:
         waiting = "nothing waiting"
     parts = ["yo", doing] + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"live {st['live'] or '-'}"]
+    n_open = sum(gap_counts(root)[0].values())
+    if n_open:
+        parts.append(f"{n_open} gap{'' if n_open == 1 else 's'} open")
     print(" │ ".join(parts))
 
 
@@ -3209,7 +3523,37 @@ def main(argv):
     elif c == "show-proposal":   # the whole proposed SPEC.md, the file the hook keeps; no model tokens
         write_proposed(root, st)
         f = root / WORK / "PROPOSED-SPEC.md"
-        print(f.read_text() if f.exists() else proposed_text(root, st), end="")
+        text = f.read_text() if f.exists() else proposed_text(root, st)
+        cur = (root / "SPEC.md").read_text() if (root / "SPEC.md").exists() else ""
+        print((proposal_summary(cur, text) if len(text) > 20_000 and cur and cur != text else "") + text, end="")
+    elif c == "gaps":   # the gap register: what the setup scan found and where each item stands; no model tokens
+        print(gaps_text(root))
+    elif c == "history":   # entries from the threads and log.tsv, on demand; no model tokens
+        o = dict(zip(a[0::2], a[1::2]))
+        print(history_text(root, o.get("--since"), o.get("--thread")))
+    elif c == "revise":   # a live proposal is revised in place and keeps its number (SPEC section 6)
+        if not st["current"] or st["current"]["cmd"] != "yo-propose":
+            die("proposals are revised only under /yo-propose")
+        pid = a[0] if a else ""
+        if not pid or st["proposal"] != pid or read_fm(item_path(root, pid))[0].get("status") != "proposed":
+            die(f"{pid or 'a change'} is not the live proposal: only a live, unapproved proposal is revised; use `yo new C` after a rejection or for a different idea")
+        opts = dict(zip(a[2::2], a[3::2]))
+        if opts.get("--title"):
+            set_meta(root, pid, title=oneline(opts["--title"], 100_000))
+            meta, body = read_fm(item_path(root, pid))
+            write_fm(item_path(root, pid), meta, re.sub(r"(?m)^Intent:.*$", lambda m: "Intent: " + oneline(opts["--title"], 100_000), body, count=1))
+        new_text = Path(a[1]).read_text()
+        d = write_diff(root, pid, new_text)
+        if d is None:
+            die("no difference from SPEC.md")
+        if setup_needed(root) and br_section(new_text) != br_section((root / "SPEC.md").read_text()):
+            set_meta(root, pid, setup="yes", build="none")
+        meta, body = read_fm(item_path(root, pid))
+        n = len(re.findall(r"(?m)^## Revision \d+", body)) + 2
+        write_fm(item_path(root, pid), meta, body.rstrip() + f"\n\n## Revision {n} · {stamp()}\nIntent: {meta.get('title', pid)}\n")
+        make_index(root)
+        write_proposed(root, load(root))
+        print(f"{pid}: revised (revision {n}, diff {d.count(chr(10))} lines). It keeps its number. The human reads it with {SHOW_PROPOSAL}.")
     elif c == "spec":
         die("`yo spec` is retired: `yo show-proposal` prints the whole proposed SPEC.md (also kept in .yo/PROPOSED-SPEC.md)")
     elif c == "watch":
@@ -3340,7 +3684,7 @@ def main(argv):
             p.parent.mkdir(parents=True, exist_ok=True)
             write_fm(p, {"id": x, "type": KINDS["X"], "status": "open", "date": today(), "title": oneline(title, 100_000)},
                      f"# {oneline(title, 100_000)}\n\n## Question\n\n## Budget\n{budget}\n\n## Kill criterion\n\n"
-                     f"## Human\n{quote(st.get('try_msg') or title)}\n")
+                     f"## Human · {stamp()}\n{quote(st.get('try_msg') or title)}\n")
             links = refs_to_links(root, x, find_refs(root, st.get("try_msg") or ""), "yo-try")
             if links:
                 set_meta(root, x, **{"from": " ".join(links)})
@@ -3351,7 +3695,7 @@ def main(argv):
             budget = config(root).get("try_budget", "30 minutes, one worktree")
             set_meta(root, x, status="open")
             with open(item_path(root, x), "a") as f:
-                f.write(f"\n## Continued {today()}\nBudget: {budget}\n\n## Human\n{quote(st.get('try_msg') or '')}\n")
+                f.write(f"\n## Continued · {stamp()}\nBudget: {budget}\n\n## Human · {stamp()}\n{quote(st.get('try_msg') or '')}\n")
         st["try"], st["try_msg"] = x, None
         cur["id"] = x
         st["current"] = cur

@@ -197,7 +197,7 @@ class Flow(unittest.TestCase):
         m = (self.d / f".yo/threads/{t}/{t}.md").read_text()
         self.hook("stop", last_assistant_message=self.MARKED + f"Thread: {t}\nThe plan is C-999 and plan-talk.\n")
         f = (self.d / f".yo/threads/{t}/{t}.md").read_text()
-        self.assertIn("## Claude\nThe plan is C-999 and plan-talk.", f)            # no mark, no Thread line, no self-link
+        self.assertRegex(f, r"## Claude · \d{4}-\d{2}-\d{2} \d{2}:\d{2}\nThe plan is C-999 and plan-talk\.")            # no mark, no Thread line, no self-link
         self.prompt("/yo-status")
         x = h.read_text()
         for s in ("/yo what-is-the-plan", "/yo-status plan-talk", "what is the plan", "The plan is C-999", "Yo", "thread:"):
@@ -1022,7 +1022,7 @@ class Flow(unittest.TestCase):
         self.prompt("/yo a topic"); self.hook("stop")
         self.prompt("/yo-park-it spec: later"); self.prompt("/yo-status")
         t = (self.d / f".yo/threads/{self.nm('a topic')}/{self.nm('a topic')}.md").read_text()
-        self.assertIn("## Yo\n> /yo-park-it spec: later", t); self.assertIn("> /yo-status", t); self.assertIn("Parked", t)
+        self.assertRegex(t, r"## Yo · \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n> /yo-park-it spec: later"); self.assertIn("> /yo-status", t); self.assertIn("Parked", t)
         self.newp("A change"); scratch = self.d / "s.txt"; scratch.write_text((self.d / "SPEC.md").read_text() + "\n- more\n")
         self.run_cl("diff", self.state()["proposal"], str(scratch)); self.hook("stop")
         self.prompt("/yo-approved")       # closes the thread: the reply goes into the change file
@@ -1816,7 +1816,7 @@ class SetupC076(unittest.TestCase):
         c2 = self.state()["proposal"]; self.assertNotEqual(c, c2)
         self.assertEqual(self.yo("diff", c2, str(self.setup_draft())).returncode, 0); self.hook("stop")
         o = self.hookp("/yo-approved")
-        self.assertIn("Nothing to build: it is done", o["reason"]); self.assertIn("test baseline is running", o["reason"])
+        self.assertIn("Nothing to build: the spec and the code agree", o["reason"]); self.assertIn("test baseline is running", o["reason"])
         self.assertEqual(read_status(self.d / f".yo/changes/{c2}.md"), "done"); self.assertEqual(self.state()["to_build"], [])
         import time
         for _ in range(100):
@@ -1871,6 +1871,175 @@ class BaselineAndReadonlyC076(unittest.TestCase):
         self.assertIn("name these as known", o["hookSpecificOutput"]["additionalContext"])
         self.run_cl("build-done", c, "fail")
         self.assertIn("Known from the baseline (failing before this build): test_a (t.T)", (self.d / f".yo/changes/{c}.md").read_text())
+
+
+
+class GapsC081(Flow):
+    """C-081: the gap register, revising a proposal in place, thread records with times, the resume digest, yo history."""
+    def mod(self):
+        import importlib.machinery, importlib.util
+        l = importlib.machinery.SourceFileLoader("yo_mod81", str(BIN)); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("yo_mod81", l))
+        l.exec_module(m); return m
+
+    def register(self):
+        (self.d / ".yo/known").mkdir(exist_ok=True)
+        (self.d / ".yo/known/gaps.md").write_text(
+            "---\nid: gaps\ntype: seeded\nstatus: unreviewed\ndate: 2026-12-12\n---\n# Gap register\n\n"
+            "- G-1 [follow-up] The rules page still shows V7. · open\n"
+            "- G-2 [spec ahead] Overnight carry is not built in live. · open\n"
+            "- G-3 [code ahead] A flag the spec never mentions. · dropped\n")
+
+    def test_the_register_is_read_and_shown_without_a_model(self):
+        self.assertEqual(self.run_cl("gaps").strip().startswith("No gap register"), True)
+        self.register()
+        out = self.run_cl("gaps")
+        self.assertIn("gaps: 1 spec ahead · 0 code ahead · 0 contradictions · 1 follow-up open · 0 queued", out)
+        self.assertIn("- G-1 [follow-up] The rules page still shows V7. · open", out); self.assertIn("G-3 [code ahead] A flag the spec never mentions. · dropped", out)
+        self.assertIn("not a fresh comparison", out)
+        self.assertIn("gaps: 1 spec ahead", self.prompt("/yo-status")["reason"])
+        line = subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}), capture_output=True, text=True).stdout
+        self.assertIn("2 gaps open", line)
+
+    def test_an_entry_is_queued_by_a_proposal_that_cites_it_and_done_when_shipped(self):
+        self.register()
+        self.prompt("/yo the rules page"); self.prompt("/yo-propose")
+        c = self.run_cl("new", "C", "--from", self.state()["thread"], "--title", "Fix the rules page (G-1)").split()[0]
+        self.assertIn("G-1 [follow-up] The rules page still shows V7. · queued [[" + c + "]]", self.run_cl("gaps"))
+        self.assertIn("1 queued", self.run_cl("gaps"))
+        m = self.mod(); st = m.gap_entries(self.d)
+        self.assertEqual(m.gap_status(self.d, st[0], [(c, "live", "G-1")]), "done")
+        self.assertEqual(m.gap_status(self.d, st[0], [(c, "withdrawn", "G-1")][:0]), "open")
+
+    def test_a_live_proposal_is_revised_in_place_and_keeps_its_number(self):
+        self.prompt("/yo reword it"); self.prompt("/yo-propose")
+        t = self.state()["thread"]
+        copy = self.d / f".yo/threads/{t}/code/{t}-SPEC.txt"; copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text(SPEC0.replace("Release: tag.", "Release: tag it."))
+        c = self.run_cl("new", "C", "--from", t, "--title", "first wording").split()[0]
+        self.run_cl("diff", c, str(copy))
+        copy.write_text(SPEC0.replace("Release: tag.", "Release: tag it, then push."))
+        self.prompt("/yo-propose")
+        out = self.run_cl("revise", c, str(copy), "--title", "second wording")
+        self.assertIn("revised (revision 2", out); self.assertEqual(self.state()["proposal"], c)
+        body = (self.d / f".yo/changes/{c}.md").read_text()
+        self.assertIn("then push", body); self.assertNotIn("first wording", body.split("## Diff")[0].split("Intent:")[1].splitlines()[0])
+        self.assertRegex(body, r"## Revision 2 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+        self.assertEqual(read_status(self.d / f".yo/changes/{c}.md"), "proposed")   # nothing was withdrawn
+        self.assertEqual(len(list((self.d / ".yo/changes").glob("C-*.md"))), 1)
+        ctx = self.prompt("/yo-propose")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(f"yo revise {c}", ctx); self.assertIn("never `yo new`", ctx)
+        self.prompt("/yo-approved")
+        r = subprocess.run([sys.executable, str(self.cl), "revise", c, str(copy)], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)   # an approved change is never edited
+
+    def test_threads_carry_times_and_the_hooks_refusals(self):
+        self.prompt("/yo hello"); t = self.state()["thread"]
+        o = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / "src/a.py")}); self.assertTrue(o)
+        o = self.hook("pretool", tool_name="Bash", tool_input={"command": "rm -rf x"}); self.assertTrue(o)
+        f = (self.d / f".yo/threads/{t}/{t}.md").read_text()
+        self.assertRegex(f, r"## Human · \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n> hello")
+        self.assertRegex(f, r"## Yo · \d{4}-\d{2}-\d{2} \d{2}:\d{2}\nI held back a write to src/a.py")
+        self.assertIn("I held back a shell command (rm)", f)
+        self.assertIn("Use grep, sed -n, cat, head, ls or find to read", o["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_a_new_session_gets_a_digest_and_an_idle_thread_a_question(self):
+        self.prompt("/yo first idea"); t = self.state()["thread"]
+        ctx = self.prompt("/yo second idea")["hookSpecificOutput"]["additionalContext"]       # same session: nothing to catch up on
+        self.assertNotIn("Where it stood", ctx); self.assertIn("about something else than the thread", ctx)
+        ctx = self.hook("prompt", prompt="/yo third idea", session_id="s2")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Where it stood: The human's last message: second idea", ctx)
+        f = self.d / f".yo/threads/{t}/{t}.md"
+        f.write_text(re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", "2026-12-01 09:00", f.read_text()))
+        ctx = self.hook("prompt", prompt="/yo fourth idea", session_id="s2")["hookSpecificOutput"]["additionalContext"]
+        self.assertRegex(ctx, r"no message for \d+ hours: say so in one line and ask whether to continue it or start a new one")
+
+    def test_yo_history_slices_the_threads_without_a_model(self):
+        self.prompt("/yo alpha"); t = self.state()["thread"]
+        f = self.d / f".yo/threads/{t}/{t}.md"
+        f.write_text(f.read_text().replace(re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", f.read_text()).group(0), "2026-12-01 09:00") + "\n## Claude · 2026-12-02 10:00\nLater reply.\n")
+        all_ = self.run_cl("history", "--thread", t)
+        self.assertIn("2026-12-01 09:00 ·", all_); self.assertIn("Later reply.", all_)
+        late = self.run_cl("history", "--since", "2026-12-02 00:00")
+        self.assertIn("Later reply.", late); self.assertNotIn("> alpha", late)   # the early thread entry is cut; the log line is newer
+
+    def test_the_index_row_of_a_thread_has_outcome_time_and_gist(self):
+        self.prompt("/yo beta"); t = self.state()["thread"]
+        p = self.d / f".yo/threads/{t}/{t}.md"
+        p.write_text(p.read_text() + "\n## Claude · 2026-12-03 11:30\nThis is the gist. And a second sentence.\n")
+        self.run_cl("index")
+        idx = (self.d / ".yo/INDEX.txt").read_text()
+        self.assertIn("| Outcome | Last entry | Last reply, first sentence |", idx)
+        self.assertIn("| 2026-12-03 11:30 | This is the gist. |", idx)
+
+    def test_a_large_proposal_shows_what_changed_first(self):
+        m = self.mod()
+        old = "# T\n\n## One\n" + "line\n" * 5000 + "## Two\nkeep\n"
+        new = old.replace("keep\n", "keep\nadded\nmore\n")
+        self.assertGreater(len(new), 20_000)
+        out = m.proposal_summary(old, new)
+        self.assertIn("Two: +2 -0", out); self.assertNotIn("One:", out); self.assertIn("The whole proposed spec", out)
+
+    def test_the_scan_may_use_awk_and_substitutions_for_reading_only(self):
+        m = self.mod(); r = m.readonly_bash
+        self.assertEqual(r("wc -l $(git ls-files) | awk '{print $1}'", scan=True), None)
+        self.assertEqual(r("(cd src; ls) | head", scan=True), None)
+        self.assertIsNotNone(r("awk '{print $1}' f")); self.assertIsNotNone(r("echo $(ls)")); self.assertIsNotNone(r("(ls)"))
+        for bad in ("echo $(rm x)", "awk '{print > \"x\"}' f", "awk 'BEGIN{system(\"ls\")}'", "cat f > out", "awk -f prog.awk f"):
+            self.assertIsNotNone(r(bad, scan=True), bad)
+
+    def test_a_failure_the_approval_caused_is_named_as_caused_by_it(self):
+        b, log_ = self.d / ".yo/baseline.txt", self.d / ".yo/baseline.log"
+        b.write_text("result: running\nstarted: 2026-12-12 10:00\nbefore: passed\nafter: C-009\n")
+        log_.write_text("FAILED tests/test_a.py::test_rules_page\n")
+        self.run_cl("baseline-record", "1", "2026-12-12 10:00")
+        t = b.read_text()
+        self.assertIn("caused by: C-009", t); self.assertIn("failing (caused by the approval of C-009)", t)
+        self.assertIn("approval of C-009 made 1 test fail (they passed before it)", self.mod().baseline_line(self.d))
+        b.write_text("result: running\nstarted: 2026-12-12 10:00\nbefore: none\nafter: C-009\n")
+        self.run_cl("baseline-record", "1", "2026-12-12 10:00")
+        self.assertIn("known from the start", b.read_text()); self.assertNotIn("caused by", b.read_text())
+
+    def test_build_with_nothing_waiting_says_why_and_names_the_open_items(self):
+        self.register()
+        o = self.prompt("/yo-build")
+        self.assertIn("no change is waiting", o["reason"]); self.assertIn("Change the spec with /yo and /yo-propose", o["reason"])
+        self.assertIn("gaps: 1 spec ahead", o["reason"])
+
+
+for _n in [n for n in dir(Flow) if n.startswith("test")]:   # the inherited Flow tests run once, in Flow
+    setattr(GapsC081, _n, None)
+
+
+
+class SetupFollowUpsC081(unittest.TestCase):
+    """C-081: approving the setup proposal says why nothing is built and does not lose the open items."""
+    setUp, init, state, yo, hook = Learn.setUp, Learn.init, Learn.state, Learn.yo, Learn.hook
+    facts, setup_draft, propose_setup, proposal = Learn.facts, Learn.setup_draft, Learn.propose_setup, Learn.proposal
+
+    def test_approval_names_the_open_items_and_opens_a_thread_for_them(self):
+        self.init(); self.hook("prompt", prompt="/yo scan the repo"); self.hook("stop")
+        (self.d / ".yo/known").mkdir(exist_ok=True)
+        (self.d / ".yo/known/gaps.md").write_text("---\nid: gaps\ntype: seeded\nstatus: unreviewed\ndate: 2026-12-12\n---\n"
+                                                  "- G-1 [follow-up] Retire PLAN.md. · open\n- G-2 [spec ahead] Overnight carry. · open\n")
+        self.propose_setup()
+        o = self.hook("prompt", prompt="/yo-approved")
+        r = o["reason"]
+        self.assertIn("Nothing to build: the spec and the code agree", r)
+        self.assertIn("2 open items in the gap register are not queued (follow-up, spec ahead): say /yo to turn them into proposals", r)
+        self.assertEqual(self.state()["thread"], "follow-ups-from-setup")
+        f = (self.d / ".yo/threads/follow-ups-from-setup/follow-ups-from-setup.md").read_text()
+        self.assertIn("- G-1 [follow-up] Retire PLAN.md.", f); self.assertIn("- G-2 [spec ahead] Overnight carry.", f)
+        ctx = self.hook("prompt", prompt="/yo-propose", session_id="s9")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("follow-ups-from-setup", ctx)
+        self.assertIsNone(self.state()["scan"])
+        self.assertIn("status: done", (self.d / ".yo/known/scan.md").read_text())
+
+    def test_no_open_items_no_thread(self):
+        self.init(); self.hook("prompt", prompt="/yo scan the repo"); self.hook("stop")
+        self.propose_setup()
+        r = self.hook("prompt", prompt="/yo-approved")["reason"]
+        self.assertIn("the spec and the code agree", r); self.assertNotIn("open item", r)
+        self.assertIsNone(self.state()["thread"])
 
 
 class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md

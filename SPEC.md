@@ -349,6 +349,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-080]] First /yo scans the whole repo, maps the spec and gaps, asks questions, then proposes C-1; init only installs and leaves Yo off
 - [[C-081]] Setup leaves visible follow-ups (gap register, yo gaps), proposals revise in place, a new-topic guard, threads hold timestamps and hook answers, resume digest and yo history
 - [[C-082]] Reply order stated on every turn so the banner is right the first time; resend asked as a reminder
+- [[C-084]] /yo-ship pushes main and the release tag to origin as its outward step
 
 ## 15. Build, test and ship
 
@@ -367,5 +368,6 @@ The unit tests must pass before a build is ready to ship. They check the mechani
 ### Ship
 
 - Main branch: `main`
-- `.yo/scripts/ship.sh` merges `build/C-n` into `main` and tags `C-n`. Outward steps: none (no publish or deploy). The human publishes the remote URL.
+- `.yo/scripts/ship.sh` merges `build/C-n` into `main` and tags `C-n`. Outward step: after the merge and the tag, `/yo-ship` pushes `main` and the new tag to `origin` (the remote URL is the human's to set; Yo never changes it). `/yo-ship` names the push first, and a failed push leaves the release done locally and says so.
+- Deploy (outward): `git push origin main "$1"` (the script is given the change number, which is also the tag name)
 - Update installed projects: `yo self-update`, then `yo init --update` in each project.

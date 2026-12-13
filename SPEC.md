@@ -8,18 +8,7 @@ Make it unambiguous, at every moment, what the human is doing with Claude, and m
 
 What Yo adds to Claude, in one sentence (the README says it in plain words): Claude's memory is an unreviewed set of notes the model writes and consults at its own discretion; Yo adds a provenance-typed graph, written deterministically by hooks from the human's verbatim words and human-approved changes, versioned against one source of truth (`SPEC.md`), and injects each item's linked neighbours into the model's context on every command. Yo is about the spec: the conversation is always about what the product should do, and building and shipping exist only to make the product match it.
 
-The README is for someone deciding whether to download Yo and learning to use it. It is short and sells: better said, not longer. It covers only the current commands and what works today, with no history, retired names or internal detail, and never mentions the projects Yo was first used on. It is in this order:
-
-1. The headline `Yo: Graph-Driven Development for Claude Code`, the tagline **Your agent forgets why. Yo doesn't.**, and one sentence: spec-driven development with a knowledge graph, where every idea, decision, rejection and release is linked and handed back to Claude as you work.
-2. A short worked example of the graph paying off (an idea rejected earlier comes back, and Claude brings up why), with the loop (talk, propose, approve, build, ship).
-3. **The knowledge graph**, the thing Yo leads with: its nodes, its links and how they are used, said exactly. On each `/yo`, `/yo-propose` and `/yo-build`, Claude is given the names of up to eight related items, found by links and then by shared words, and opens the ones that matter. It is not a search by meaning. It stays on the user's machine, so people who clone the repo do not get it.
-4. **Yo, OpenSpec and Spec Kit**: a short comparison of what each keeps, whether conversations are recorded, whether past history reaches the agent by itself, and which agents each runs with (Yo: Claude Code only). Claims about other tools are checked against their own documentation before release, say "not described" where the documentation is silent, and do not call hooks or recorded rejections unique to Yo.
-5. **Why "yo"?**: two letters, easy to type (`/yo` inside Claude Code), and a friendly hello: you say "yo!" to Claude.
-6. Install, with the public address (`git clone https://github.com/krn0x/yo.git`), and the commands. The `yo` commands it lists are only the ones a person types in a terminal and uses now and then: `yo init`, `yo init --update`, `yo self-update`, `yo --version`, `yo uninstall`, `yo show-proposal`, `yo gaps` and `yo history`. The rest of the `yo` subcommands exist for Claude and the scripts, and the README does not say that they exist. It describes what is live: a build is committed on its own branch and read with `git diff <main>...build/C-n`, ship deletes the merged build branch, a first release is undone with an offered undo, and setup happens in the first `/yo`, never in `yo init`.
-7. License.
-8. As the very last line of the file, and nowhere else: a note that this is not Yeoman, whose command is also `yo`.
-
-The README is an external document. It holds nothing personal or machine-specific: no user names, home folders or paths from the author's machines. It is not contributor material: how to run Yo's own tests belongs in this spec. The examples in the public files (README, this spec, tests) use made-up names.
+The README is for someone deciding whether to try Yo. It is short and sells Yo as graph-driven development, with the author's own reasons for building it. It says nothing untrue or unchecked, holds nothing personal or machine-specific, describes only what works today, and lists only the commands a person types. It installs from `https://github.com/krn0x/yo.git`. The examples in the public files (README, this spec, tests) use made-up names.
 
 ## 2. Principles
 
@@ -378,6 +367,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-087]] Fewer and quieter held-back commands under /yo, and tests delete their temp folders
 - [[C-088]] Public launch: graph-led README, a thorough uninstall, Apache 2.0 license, made-up example names
 - [[C-089]] Install address is github.com/krn0x/yo
+- [[C-090]] README sells Yo with the author's story, keeping graph-driven development
 
 ## 15. Build, test and ship
 

@@ -2,7 +2,21 @@
 
 **Your agent forgets why. Yo doesn't.**
 
-Spec-driven development with a knowledge graph: every idea, decision, rejection and release is linked, and handed back to Claude as you work.
+Spec-driven development with a knowledge graph: every idea, decision, rejection and release is linked, and the related ones are handed back to Claude as you work.
+
+## Why I built it
+
+I was spending too much time rambling to Claude, wasting tokens and slipping my schedules. AI seems to be approaching superintelligence, a natural language interface lets me say anything whenever I want, and Claude always cooperates. It's very easy to get lost.
+
+I tried OpenSpec and Spec Kit and found them too complex for my purposes. What I wanted was for Claude to do all the coding, and for my part to be agreeing with Claude on a `SPEC.md`.
+
+At first I wrote my specs myself, with a lot of care. Then I realized it was time to have Claude write them for me, inside clear guardrails. That gave me the flow Yo has today.
+
+I often forgot to `/clear`, and burned tokens carrying old conversation around. Now Yo tells me when it's safe to `/clear` and what that saves, and it picks up from where we left off. The knowledge graph helps a lot there. Claude has its own memory, but for me it doesn't work as well as Yo's graph.
+
+For me, Yo is much simpler than OpenSpec or Spec Kit, and it works excellently. I wrote Yo using Yo! If it works for you too, that's great.
+
+## How it goes
 
 ```
 /yo let's cache the search results
@@ -16,15 +30,15 @@ Spec-driven development with a knowledge graph: every idea, decision, rejection 
 /yo-ship        merged and tagged: it is part of your work
 ```
 
-*(An illustration; the wording is Claude's.)* Talk, propose, approve, build, ship. Nothing happens that you did not type, and every step joins the graph.
+*(An illustration; the wording is Claude's.)* Talk, propose, approve, build, ship. Claude starts nothing you did not ask for, and every step joins the graph.
 
 ## The knowledge graph
 
-Your project's history is usually lost in closed chat windows. Yo keeps it as plain Markdown, written by hooks as you work, with nothing for you to maintain.
+Months later, Claude can still tell you why you said no. Your project's history is usually lost in closed chat windows. Yo keeps it as plain Markdown, written by hooks as you work, with nothing for you to maintain.
 
 **Nodes**
 
-- **Threads**: your conversations with Claude, word for word.
+- **Threads**: your messages and Claude's replies, word for word.
 - **Changes** (`C-n`): each proposal, its diff to `SPEC.md`, why it was approved or rejected, how it was built and when it shipped.
 - **Experiments**: what was tried, what it found, and where its code and data are.
 - **Parked ideas**, and **knowledge notes** from the first scan of your project.
@@ -34,7 +48,7 @@ Your project's history is usually lost in closed chat windows. Yo keeps it as pl
 
 **Use.** On each `/yo`, `/yo-propose` and `/yo-build`, Yo gives Claude the names of up to eight related items, found by links and then by shared words. Claude opens the ones that matter. It is not a search by meaning. Rejections stay in: a "no" is a decision too.
 
-**See it.** Open `.yo/` as an [Obsidian](https://obsidian.md) vault. The graph stays on your machine: `.yo/` is never committed, so people who clone your repo do not get it.
+**See it.** Open `.yo/` as an [Obsidian](https://obsidian.md) vault and look at the entire graph: your conversations, decisions, releases and spec, all linked. For me, that's a big bonus. The graph stays on your machine: `.yo/` is never committed, so people who clone your repo do not get it.
 
 ## Yo, OpenSpec and Spec Kit
 
@@ -45,7 +59,7 @@ Your project's history is usually lost in closed chat windows. Yo keeps it as pl
 | Past history reaches the agent by itself | Not described | Not described | Yes, the related items |
 | Works with | 30+ assistants | Many coding agents | Claude Code only |
 
-OpenSpec and Spec Kit are good at turning intent into documents and code, and work with far more agents. Choose Yo when you want Claude to know *why* your project is the way it is. Yo also holds its rules with hooks (Claude's edits to `SPEC.md` are refused, and it cannot start a build or release on its own) and keeps every experiment.
+Yo is deliberately simple: one spec, and no plan or task files to look after. OpenSpec and Spec Kit are good at turning intent into documents and code, and work with far more agents. Choose Yo when you want Claude to know *why* your project is the way it is. Yo also holds its rules with hooks (Claude's edits to `SPEC.md` are refused, and it cannot start a build or release on its own) and keeps every experiment.
 
 ## Why "yo"?
 
@@ -69,7 +83,7 @@ Inside Claude Code, every message starts with one of these:
 
 | Command | What it does |
 |---|---|
-| `/yo <message>` | Talk it through. Claude reads and writes nothing. |
+| `/yo <message>` | Talk it through. Claude reads, but changes nothing. |
 | `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. |
 | `/yo-approved` | Applies it to `SPEC.md`. Only you can do this. |
 | `/yo-rejected [reason]` | Turns it down, and remembers why. |

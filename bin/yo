@@ -2798,7 +2798,7 @@ def strip_settings(path):
         del s["statusLine"]
     d = s.get("permissions", {}).get("deny")
     if d is not None:
-        d[:] = [x for x in d if not x.startswith(("Edit(/.yo/", "Edit(/yo-work/", "Edit(/work/", "Edit(/scripts/", "Edit(/.claude/**)"))]
+        d[:] = [x for x in d if not (x in DENY or x in OLD_DENY or x.startswith(("Edit(/.yo/", "Edit(/yo-work/")))]
         if not d:
             del s["permissions"]["deny"]
         if not s["permissions"]:
@@ -3439,72 +3439,253 @@ def cmd_init(args):
         print("Start `claude` here and say `/yo`.")
 
 
+# ---------------------------------------------------------------- uninstall (SPEC section 10): no trace left but git history
+
+YO_REF = re.compile(r"(?<![\w-])\[\[[CBPV]-\d+\]\]|\.yo/|(?<![\w-])/yo(?![\w/])|\b[Yy]o\b")
+
+
+def git_dir_of(root):
+    r = git(root, "rev-parse", "--git-dir")
+    return (root / r.stdout.strip()).resolve() if r.returncode == 0 else None
+
+
+def merged(root, ref, main):
+    return git(root, "merge-base", "--is-ancestor", ref, main).returncode == 0
+
+
+def yo_worktrees(root):
+    """The experiment worktrees Yo made: (path, head, branch or None), whether or not the folder still exists."""
+    out = []
+    homes = [str(root / w / "try") + os.sep for w in (WORK, "yo-work", "work")]
+    for block in git(root, "worktree", "list", "--porcelain").stdout.split("\n\n"):
+        f = dict(l.split(" ", 1) for l in block.splitlines() if " " in l)
+        if f.get("worktree", "").startswith(tuple(homes)):
+            out.append((Path(f["worktree"]), f.get("HEAD", ""), f.get("branch", "")[len("refs/heads/"):] or None))
+    return out
+
+
+def yo_git_items(root, main):
+    """Worktrees, branches and tags Yo made, each with whether it holds work found nowhere in the main branch."""
+    trees = []
+    for path, head, br in yo_worktrees(root):
+        dirty = path.is_dir() and bool(git(path, "status", "--porcelain", "--ignored").stdout.strip())
+        trees.append({"path": path, "branch": br, "work": dirty or not merged(root, head, main)})
+    branches = sorted({b for b in git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split()
+                       if re.fullmatch(r"build/[CB]-\d{3,}", b)} | {t["branch"] for t in trees if t["branch"] and t["branch"] != main})
+    tags = [t for t in git(root, "tag", "-l").stdout.split() if re.fullmatch(r"[CVB]-\d+", t)
+            and git(root, "log", "-1", "--format=%s", f"{t}^{{commit}}").stdout.strip() == f"ship {t}"]
+    return trees, [(b, not merged(root, b, main)) for b in branches], [(t, not merged(root, t, main)) for t in tags]
+
+
+def spec_without_yo(text):
+    """SPEC.md without Yo's marks: the Approvals links (and the section when nothing else is in it) and the yo-sources line."""
+    text = re.sub(r"(?m)^[ \t]*<!--\s*yo-sources:.*?-->[ \t]*\n(?:[ \t]*\n)?", "", text)
+    m = APPROVALS_RE.search(text)
+    if not m:
+        return text
+    nxt = re.compile(r"^## ", re.M).search(text, m.end())
+    end = nxt.start() if nxt else len(text)
+    keep = [l for l in text[m.end():end].split("\n")
+            if not re.match(r"\s*[-*] \[\[[A-Z]+-\d+\]\]", l) and not l.startswith("Every approved proposal adds one line")]
+    body = "\n".join(keep).strip()
+    head = text[:m.start()].rstrip("\n")
+    tail = text[end:]
+    if body:
+        return text[:m.end()] + "\n\n" + body + "\n" + ("\n" + tail if tail else "")
+    return head + ("\n\n" + tail if tail else "\n")
+
+
+def without_block(text):
+    """CLAUDE.md without Yo's block, under either name."""
+    found = False
+    for b, e in ((BEGIN, END), (OLD_BEGIN, OLD_END)):
+        if b in text:
+            found = True
+            text = re.sub(r"\n*" + re.escape(b) + r".*?" + re.escape(e) + r"\n?", "\n", text, flags=re.S)
+    return (text.strip("\n") + "\n" if text.strip() else "") if found else text
+
+
+def free_path(p):
+    n, q = 2, p
+    while q.exists():
+        q, n = p.with_name(f"{p.name}-{n}"), n + 1
+    return q
+
+
+def mentions(root):
+    if git(root, "rev-parse", "--git-dir").returncode:
+        return []
+    r = git(root, "grep", "--untracked", "-n", "-I", "-E", r"\.yo/|/yo|[Yy]o|\[\[[CBPV]-[0-9]+\]\]", "--", ".")
+    return [l[:160] for l in r.stdout.splitlines() if YO_REF.search(l.split(":", 2)[-1])]
+
+
+def remote_tags(root, tags):
+    found = []
+    for remote in git(root, "remote").stdout.split():
+        try:
+            r = subprocess.run(["git", "-C", str(root), "ls-remote", "--tags", remote], capture_output=True, text=True,
+                               timeout=15, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        except subprocess.TimeoutExpired:
+            continue
+        names = {l.split("refs/tags/")[-1].replace("^{}", "") for l in r.stdout.splitlines()}
+        found += [f"{t} on {remote}" for t in tags if t in names]
+    return found
+
+
 def cmd_uninstall(args):
-    """Remove Yo from a project: .yo/ and the marked footprints. Never SPEC.md or the product."""
+    """Remove Yo from a project, leaving no trace but git history. Never the product's code, never a rewritten commit."""
     rest = [a for a in args if not a.startswith("--")]
     proj = Path(rest[0] if rest else ".").resolve()
-    root = find_root(proj) or proj
-    plan = []
-    if (root / WORK).exists():
-        plan.append(f"delete the folder {WORK}/")
-    tpl_cmds = [f"{c}.md" for c in CMDS]
-    cmds = [f for f in tpl_cmds if (root / ".claude" / "commands" / f).exists()]
-    agents = sorted(p.name for p in (root / ".claude" / "agents").glob("yo-*.md")) if (root / ".claude" / "agents").exists() else []
-    if cmds or agents:
-        plan.append("delete .claude/commands/" + ", ".join(cmds) + (" and .claude/agents/" + ", ".join(agents) if agents else ""))
-    sps = [f for f in (root / ".claude" / "settings.local.json", root / ".claude" / "settings.json") if f.exists() and "scripts/yo" in f.read_text()]
-    for f in sps:
-        plan.append(f"remove the Yo hooks, status line and deny rules from .claude/{f.name}")
-    gd = git(root, "rev-parse", "--git-dir")
-    gdir = (root / gd.stdout.strip()).resolve() if gd.returncode == 0 else None
-    if gdir and ((gdir / "info" / "exclude").exists() and GIT_MARK + " (added by Yo)" in (gdir / "info" / "exclude").read_text()
-                 or (gdir / "hooks" / "pre-commit").exists() and GIT_MARK + " pre-commit" in (gdir / "hooks" / "pre-commit").read_text()):
-        plan.append("remove Yo's lines from .git/info/exclude and its check from .git/hooks/pre-commit")
-    cm = root / "CLAUDE.md"
-    if cm.exists() and BEGIN in cm.read_text():
-        plan.append("remove the marked Yo block from CLAUDE.md")
-    gi = root / ".gitignore"
-    if gi.exists() and "# yo" in gi.read_text():
-        plan.append("remove the line ending '# yo' from .gitignore")
+    top = git(proj, "rev-parse", "--show-toplevel")
+    root = find_root(proj) or (Path(top.stdout.strip()).resolve() if top.returncode == 0 else proj)
+    yes, gdir = "--yes" in args, git_dir_of(root)
+    main = main_branch(root)
+    if gdir and git(root, "rev-parse", "--verify", "-q", main).returncode:
+        main = "master" if git(root, "rev-parse", "--verify", "-q", "master").returncode == 0 else "HEAD"
+    trees, branches, tags = yo_git_items(root, main) if gdir else ([], [], [])
+    homes = [root / w for w in (WORK, "yo-work", "work") if (root / w / "state.json").exists() or (w == WORK and (root / w).is_dir())]
+
+    cl = root / ".claude"
+    files = [cl / "commands" / f"{c}.md" for c in CMDS]
+    files += [cl / rel for rel, marker in OLD_FILES.items() if (cl / rel).is_file() and marker in (cl / rel).read_text()]
+    files = [f for f in files if f.is_file()] + sorted((cl / "agents").glob("yo-*.md"))
+    sets = [f for f in (cl / "settings.local.json", cl / "settings.json") if f.is_file() and re.search(r"scripts/(yo|clauder)\b", f.read_text())]
+    cm, spec, gi = root / "CLAUDE.md", root / "SPEC.md", root / ".gitignore"
+    edits = {}   # path -> new text, or None to delete
+    if cm.is_file() and without_block(cm.read_text()) != cm.read_text():
+        edits[cm] = without_block(cm.read_text()) or None
+    if spec.is_file():
+        new = spec_without_yo(spec.read_text())
+        stub = new.strip() in ("", f"# {root.name}")
+        if stub or new != spec.read_text():
+            edits[spec] = None if stub else new
+    if gi.is_file() and any(l.endswith("# yo") for l in gi.read_text().splitlines()):
+        keep = [l for l in gi.read_text().splitlines() if not l.endswith("# yo")]
+        edits[gi] = "\n".join(keep) + "\n" if keep else None
+    ex = gdir / "info" / "exclude" if gdir else None
+    excluded = bool(ex and ex.exists() and GIT_MARK + " (added by Yo)" in ex.read_text())
+    pc = None
+    if gdir:
+        hp = Path(git(root, "rev-parse", "--git-path", "hooks").stdout.strip())
+        pc = (hp if hp.is_absolute() else root / hp) / "pre-commit"
+        pc = pc if pc.is_file() and GIT_MARK + " pre-commit" in pc.read_text() else None
+
+    rel = lambda p: str(p.relative_to(root)) if p.is_relative_to(root) else str(p)
+    plan = [f"delete the folder {rel(h)}/" for h in homes]
+    if files:
+        plan.append("delete " + ", ".join(rel(f) for f in files))
+    plan += [f"remove the Yo hooks, status line and deny rules from {rel(f)}" for f in sets]
+    plan += [(f"delete {rel(f)}" if t is None else f"take Yo's parts out of {rel(f)}") for f, t in edits.items()]
+    if excluded or pc:
+        plan.append("remove Yo's lines from .git/info/exclude and its check from the pre-commit hook")
+    for what, items in (("experiment worktree", [(rel(t["path"]), t["work"]) for t in trees]), ("branch", branches), ("tag", tags)):
+        plan += [f"remove the {what} {name}" + (" (it holds work found nowhere else: kept unless you say to delete it)" if work else "")
+                 for name, work in items]
     if not plan:
         print("nothing of Yo found here")
         return
-    print("yo uninstall will:\n" + "\n".join("  - " + p for p in plan) + "\nIt never touches SPEC.md, your product or git history.")
-    if "--yes" not in args:
-        if input("Remove Yo? [y/N] ").strip().lower() != "y":
-            print("nothing removed")
-            return
-    for f in cmds:
-        (root / ".claude" / "commands" / f).unlink()
-    for f in agents:
-        (root / ".claude" / "agents" / f).unlink()
-    for f in sps:
+
+    def ask(question, default):
+        if yes:
+            return default
+        try:
+            a = input(question + (" [Y/n] " if default else " [y/N] ")).strip().lower()
+        except EOFError:
+            return False
+        return default if not a else a == "y"
+
+    print("yo uninstall will:\n" + "\n".join("  - " + p for p in plan) + "\nIt never rewrites git history or touches your code.")
+    if not yes and not ask("Remove Yo?", False):
+        print("nothing removed")
+        return
+    saved = None
+    if homes and "--no-save" not in args and ask(f"Save a copy of Yo's records outside the project first ({root.name}-yo-records)?", True):
+        saved = free_path(root.parent / f"{root.name}-yo-records")
+        skip = lambda d, names: [n for n in names if n == "__pycache__" or (n == "tree" and Path(d).parent.name == "try")]
+        for h in homes:
+            shutil.copytree(h, saved / h.name.lstrip("."), symlinks=True, ignore=skip)
+
+    # Tracked files whose changes are Yo's alone are committed; one with the human's uncommitted changes is edited only.
+    touched = list(edits) + files + sets + ([pc] if pc and pc.is_relative_to(root) else [])
+    touched = [f for f in touched if not gdir or not f.is_relative_to(gdir)]
+    tracked = [f for f in touched if gdir and git(root, "ls-files", "--error-unmatch", "--", rel(f)).returncode == 0]
+    commit = [f for f in tracked if git(root, "diff", "--quiet", "HEAD", "--", rel(f)).returncode == 0]
+    held = [rel(f) for f in tracked if f not in commit and f in edits]
+
+    kept, delete = [], {}
+    for name, work in [(rel(t["path"]), t["work"]) for t in trees] + branches + tags:
+        delete[name] = not work or (not yes and ask(f"Delete {name}? It holds work that is nowhere else.", False))
+    for t in trees:   # first, because .yo/ cannot go while a kept worktree is inside it
+        name = rel(t["path"])
+        if not t["path"].is_dir():
+            if delete[name]:
+                git(root, "worktree", "remove", "--force", str(t["path"]))
+            else:
+                kept.append(f"the record of the missing worktree {name} (`git worktree list`)")
+        elif delete[name]:
+            r = git(root, "worktree", "remove", "--force", str(t["path"]))
+            if r.returncode:
+                die(f"could not remove the worktree {name}: {r.stderr.strip()}. Nothing else was removed.")
+        else:
+            dest = free_path(root.parent / f"{root.name}-yo-kept" / t["path"].parent.name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            r = git(root, "worktree", "move", str(t["path"]), str(dest))
+            if r.returncode:
+                die(f"could not move the worktree {name} out of the project: {r.stderr.strip()}. Nothing else was removed.")
+            kept.append(f"the experiment worktree, moved to {dest}")
+            if t["branch"]:
+                delete[t["branch"]] = False
+    for b, _ in branches:
+        if delete[b] and git(root, "branch", "-D", b).returncode == 0:
+            continue
+        kept.append(f"the branch {b}")
+    for t, _ in tags:
+        if delete[t]:
+            git(root, "tag", "-d", t)
+        else:
+            kept.append(f"the tag {t}")
+
+    for f in files:
+        f.unlink()
+    for f in sets:
         strip_settings(f)
-    if gdir:
-        ex = gdir / "info" / "exclude"
-        if ex.exists():
-            t = ex.read_text().splitlines()
-            t = [l for l in t if l not in EXCLUDES and l != GIT_MARK + " (added by Yo)"]
-            ex.write_text("\n".join(t) + "\n" if t else "")
-        pc = gdir / "hooks" / "pre-commit"
-        if pc.exists() and GIT_MARK + " pre-commit" in pc.read_text():
-            t = re.sub(re.escape(GIT_MARK) + r" pre-commit.*?" + re.escape(GIT_MARK) + r" end\n?", "", pc.read_text(), flags=re.S).rstrip("\n")
-            pc.write_text(t + "\n") if t.strip() and t.strip() != "#!/bin/sh" else pc.unlink()
-    for sub in ("commands", "agents"):
-        d = root / ".claude" / sub
-        if d.exists() and not any(d.iterdir()):
+    for f, text in edits.items():
+        f.unlink() if text is None else f.write_text(text)
+    if excluded:
+        lines = [l for l in ex.read_text().splitlines() if l not in EXCLUDES and l != GIT_MARK + " (added by Yo)"]
+        ex.write_text("\n".join(lines) + "\n" if lines else "")
+    if pc:
+        t = re.sub(re.escape(GIT_MARK) + r" pre-commit.*?" + re.escape(GIT_MARK) + r" end\n?", "", pc.read_text(), flags=re.S).rstrip("\n")
+        pc.write_text(t + "\n") if t.strip() and t.strip() != "#!/bin/sh" else pc.unlink()
+    for d in (cl / "commands", cl / "agents", cl):
+        if d.is_dir() and not any(d.iterdir()):
             d.rmdir()
-    if (root / ".claude").exists() and not any((root / ".claude").iterdir()):
-        (root / ".claude").rmdir()
-    if cm.exists() and BEGIN in cm.read_text():
-        t = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", "", cm.read_text(), flags=re.S).rstrip("\n")
-        cm.write_text(t + "\n") if t.strip() else cm.unlink()
-    if gi.exists():
-        keep = [l for l in gi.read_text().splitlines() if not l.endswith("# yo")]
-        gi.write_text("\n".join(keep) + "\n") if keep else gi.unlink()
-    if (root / WORK).exists():
-        shutil.rmtree(root / WORK)
-    print("Yo removed. SPEC.md and your product are untouched.")
+    for h in homes:
+        shutil.rmtree(h)
+    note = None
+    if commit:
+        paths = [rel(f) for f in commit]
+        git(root, "add", "-A", "--", *paths)
+        r = git(root, "commit", "-q", "-m", "remove Yo", "--", *paths)
+        note = f"committed on {current_branch(root) or 'HEAD'}: {', '.join(paths)}" if r.returncode == 0 \
+            else f"could not commit ({r.stderr.strip()[:200]}): commit {', '.join(paths)} yourself"
+
+    print("Yo removed. Your code and git history are untouched.")
+    if saved:
+        print(f"  records saved in {saved}")
+    if note:
+        print("  " + note)
+    if held:
+        print("  not committed, because you had uncommitted changes there: " + ", ".join(held))
+    for k in kept:
+        print("  kept: " + k)
+    left = mentions(root)
+    if left:
+        print(f"  other mentions of Yo, not edited ({len(left)}):\n    " + "\n    ".join(left[:30]) + ("\n    …" if len(left) > 30 else ""))
+    far = remote_tags(root, [t for t, _ in tags]) if tags else []
+    if far:
+        print("  Yo's tags still on a remote, which uninstall never touches: " + ", ".join(far))
+    print("  Start a new Claude Code session in this folder (/exit, then claude).")
 
 
 # ---------------------------------------------------------------- CLI

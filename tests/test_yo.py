@@ -1497,10 +1497,10 @@ class Gate(Flow):
         self.assertEqual(d(tool_name="Write", tool_input={"file_path": str(Path.home() / "live/app/f")}), "deny")
 
     def test_relative_protect_entries_and_linked_memory(self):
-        (self.d / ".yo/config.json").write_text(json.dumps({"protect": ["scripts/backup_data.sh"]}))
+        (self.d / ".yo/config.json").write_text(json.dumps({"protect": ["scripts/nightly_job.sh"]}))
         d = lambda **kw: (self.hook("pretool", **kw) or {}).get("hookSpecificOutput", {}).get("permissionDecision")
-        self.assertEqual(d(tool_name="Bash", tool_input={"command": "bash scripts/backup_data.sh"}), "deny")
-        self.assertEqual(d(tool_name="Bash", tool_input={"command": f"bash {self.d}/scripts/backup_data.sh"}), "deny")
+        self.assertEqual(d(tool_name="Bash", tool_input={"command": "bash scripts/nightly_job.sh"}), "deny")
+        self.assertEqual(d(tool_name="Bash", tool_input={"command": f"bash {self.d}/scripts/nightly_job.sh"}), "deny")
         self.assertIsNone(d(tool_name="Bash", tool_input={"command": "bash scripts/other.sh"}))
         home = Path(tempfile.mkdtemp()); real = Path(tempfile.mkdtemp(dir=str(home)))
         slot = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.d.resolve())); slot.parent.mkdir(parents=True)
@@ -1787,7 +1787,8 @@ class Learn(unittest.TestCase):
         self.assertEqual((self.d / "CLAUDE.md").read_text().strip(), "mine"); self.assertEqual((self.d / ".gitignore").read_text().strip(), "node_modules")
         self.assertEqual(json.loads((self.d / ".claude/settings.json").read_text()), {"permissions": {"allow": ["Bash(ls)"]}})
         self.assertFalse(list((self.d / ".claude").glob("commands/*")) or list((self.d / ".claude").glob("agents/*")))
-        self.assertTrue((self.d / "SPEC.md").exists() and (self.d / "app.js").exists())
+        self.assertFalse((self.d / "SPEC.md").exists())   # Yo's empty stub goes with it (C-088)
+        self.assertTrue((self.d / "app.js").exists())
 
     def test_old_work_folder_is_migrated(self):
         self.init("--no-analyse")
@@ -2152,6 +2153,74 @@ class VersionC085(unittest.TestCase):
             r = self.sh(repo, "bash", ".yo/scripts/ship.sh", *(["1.0"] if is_yo else []))
             self.assertEqual(self.sh(repo, "git", "show", "C-002:VERSION").stdout.strip(), "1.0" if is_yo else "7.7")
             self.assertEqual("Yo version 1.0" in r.stdout, is_yo)
+
+
+class UninstallC088(unittest.TestCase):
+    setUp = Flow.setUp   # the same project, without running Flow's own tests again
+
+    def sh(self, *a, cwd=None):
+        return subprocess.run(a, cwd=cwd or self.d, check=True, capture_output=True, text=True).stdout
+
+    def uninstall(self, *a):
+        r = subprocess.run([sys.executable, str(BIN), "uninstall", str(self.d), "--yes", *a], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def traces(self):
+        spec = "# Shop\n\nSells things.\n\n## Build, test and ship\n\n<!-- yo-sources: README.md=abc -->\n\n- Test: `true`\n\n" \
+               "## Approvals\n\nEvery approved proposal adds one line to this list, so `SPEC.md` links to the changes behind it.\n\n- [[C-001]] A thing\n"
+        (self.d / "SPEC.md").write_text(spec); (self.d / "notes.md").write_text("Run /yo-build to build.\nyoyo and york are fine.\n")
+        self.sh("git", "add", "SPEC.md", "notes.md"); self.sh("git", "commit", "-qm", "spec")
+        self.sh("git", "branch", "build/C-001")
+        self.sh("git", "commit", "-qm", "ship C-001", "--allow-empty"); self.sh("git", "tag", "C-001")
+        self.sh("git", "tag", "mine-1")
+
+    def check_clean(self):
+        self.assertEqual((self.d / "SPEC.md").read_text(), "# Shop\n\nSells things.\n\n## Build, test and ship\n\n- Test: `true`\n")
+        self.assertNotIn("yo:begin", (self.d / "CLAUDE.md").read_text() if (self.d / "CLAUDE.md").exists() else "")
+        self.assertNotIn("yo:begin", self.sh("git", "grep", "-I", "-l", "-e", "Sells", "-e", "yo:begin", "HEAD", "--", "SPEC.md", "notes.md"))
+        self.assertEqual(self.sh("git", "tag").split(), ["mine-1"])
+        self.assertNotIn("build/", self.sh("git", "branch"))
+        self.assertEqual(self.sh("git", "status", "--porcelain"), "")
+
+    def test_nothing_of_yo_is_left_and_the_cleanup_is_committed(self):
+        self.traces()
+        out = self.uninstall()
+        self.check_clean()
+        self.assertFalse((self.d / ".yo").exists())
+        saved = self.d.parent / f"{self.d.name}-yo-records"
+        self.assertTrue((saved / "yo/state.json").exists()); shutil.rmtree(saved)
+        self.assertIn("notes.md:1:", out); self.assertNotIn("notes.md:2:", out); self.assertIn("new Claude Code session", out)
+        self.assertIn("nothing of Yo found here", self.uninstall())
+
+    def test_it_cleans_up_after_the_folder_was_deleted_by_hand(self):
+        self.traces()
+        shutil.rmtree(self.d / ".yo")
+        self.uninstall()
+        self.check_clean()
+        self.assertFalse((self.d / ".claude").exists())
+
+    def test_work_found_nowhere_else_is_kept(self):
+        self.traces()
+        tree = self.d / ".yo/try/cache/tree"
+        self.sh("git", "worktree", "add", "-q", "--detach", str(tree))
+        (tree / "data.csv").write_text("1\n")
+        self.sh("git", "checkout", "-qb", "build/C-002"); self.sh("git", "commit", "-qm", "unshipped", "--allow-empty")
+        self.sh("git", "checkout", "-q", "main")
+        out = self.uninstall("--no-save")
+        kept = self.d.parent / f"{self.d.name}-yo-kept"
+        self.assertEqual((kept / "cache/data.csv").read_text(), "1\n")
+        self.assertIn("build/C-002", self.sh("git", "branch")); self.assertIn("kept: the branch build/C-002", out)
+        self.assertFalse((self.d / ".yo").exists())
+        shutil.rmtree(kept)
+
+    def test_the_humans_uncommitted_changes_are_not_committed(self):
+        self.traces()
+        (self.d / "SPEC.md").write_text((self.d / "SPEC.md").read_text().replace("Sells things.", "Sells more things."))
+        out = self.uninstall("--no-save")
+        self.assertIn("not committed, because you had uncommitted changes there: SPEC.md", out)
+        self.assertIn("SPEC.md", self.sh("git", "status", "--porcelain"))
+        self.assertNotIn("yo-sources", (self.d / "SPEC.md").read_text())
 
 
 class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md

@@ -1,14 +1,18 @@
 Removing Yo from this project
 =============================
 
-Run `yo uninstall` (it lists what it will remove and asks first). Or by hand:
+Run `yo uninstall`. It lists what it will do, asks first, and leaves no trace of Yo but git history. Or by hand:
 
-1. Delete the folder .yo/ (state, records, scripts, rules, this file).
-2. Delete the files .claude/commands/yo*.md and .claude/agents/yo-*.md.
-3. In .claude/settings.local.json (or, in an older install, .claude/settings.json) remove every entry whose command mentions .yo/scripts/yo
-   (the three hooks and the statusLine) and the deny rules that start with "Edit(/.yo/".
+1. Copy .yo/ somewhere outside the project if you want the records. Move or remove experiment worktrees first
+   (`git worktree list` shows the ones under .yo/try/), then delete the folder .yo/.
+2. Delete the files .claude/commands/yo*.md that Yo made and .claude/agents/yo-*.md.
+3. In .claude/settings.local.json (or, in an older install, .claude/settings.json) remove every entry whose command mentions
+   .yo/scripts/yo (the hooks and the statusLine) and the deny rules that start with "Edit(/.yo/" or name /.claude/**.
 4. In CLAUDE.md delete the block between <!-- yo:begin ... --> and <!-- yo:end -->.
-5. In .git/info/exclude delete the lines under "# yo (added by Yo)", and in .git/hooks/pre-commit
-   delete the block from "# yo pre-commit" to "# yo end" (Yo's guard against committing .yo/).
+5. In SPEC.md delete the Approvals list of [[C-n]] links and the <!-- yo-sources: ... --> line. Keep the rest.
+6. In .git/info/exclude delete the lines under "# yo (added by Yo)", and in .git/hooks/pre-commit
+   delete the block from "# yo pre-commit" to "# yo end".
+7. Delete Yo's branches (build/C-n) and tags (C-n, on commits titled "ship C-n"). Check first that they hold nothing you need.
+8. Commit the changes, and start a new Claude Code session.
 
-Not removed: SPEC.md, the product, and git history. Code that /yo-build wrote is your product.
+Your code and git history stay. Code that /yo-build wrote is your product.

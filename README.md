@@ -4,7 +4,7 @@
 
 We ramble, and expect AI to make sense of it all and use each piece in the right place at the right time. It doesn't. It guesses, forgets and runs ahead. Soon nobody knows what was agreed, what changed or why, and tokens burn on old conversation. There are plenty of tools for this, all still evolving, but none that governs the whole journey from idea to experiment to release.
 
-**Yo does.** It gives you and Claude a defined way to work together. Talk, propose, approve, experiment, build, ship: each is a command, and Claude can do only what that command allows. What you agree on lives in one file, `SPEC.md`, and Claude builds from it. A knowledge graph links every idea, decision and experiment and brings back the right ones when they matter, which Claude's own memory doesn't do well enough. Yo even tells you when it's safe to `/clear`.
+**Yo does.** It gives you and Claude a defined way to work together. Talk, propose, approve, experiment, build, ship: each is a command, and Claude can do only what that command allows. What you agree on lives in one file, `SPEC.md`, and Claude builds from it. A knowledge graph links what you discuss and do, so Claude can find it again and show where it came from. Yo even tells you when it's safe to `/clear`.
 
 Ramble all you like. Nothing changes until you say so. Yo is built using Yo.
 
@@ -54,21 +54,22 @@ It never picks a side or restructures your spec. You answer a few short question
 
 ## The knowledge graph
 
-Every step above leaves a record. Yo links those records into a knowledge graph, so when a subject comes up again, Claude gets what you decided and why, including what you turned down. Hooks write it in plain Markdown as you work, with nothing for you to maintain.
+Everything you discuss or do with Yo leaves a note, and Yo links the notes with `[[wikilinks]]`. Scripts write and link them as you work, with no model and nothing for you to maintain.
 
-- **Threads:** your messages and Claude's replies, word for word.
-- **Changes** (`C-n`): each proposal, its diff to `SPEC.md`, why it was approved or rejected, and when it shipped.
-- **Experiments:** what was tried, what it found, and where its code and data are.
+- **Threads:** your messages and Claude's replies.
+- **Changes** (`C-n`): each proposal and its diff to `SPEC.md`, then its approval or rejection, build and release.
+- **Jobs** (`/yo-do`): what you asked, which files were written and which commands ran. A command is kept as typed, so keep passwords out of it.
+- **Experiments:** what was tried and what it found.
 - **Parked ideas**, and **knowledge notes** from the first audit.
 - **`SPEC.md`**, which links to every change that shaped it.
 
-These are joined by `[[wikilinks]]`. On each `/yo`, `/yo-propose` and `/yo-build`, Yo gives Claude the names of up to eight related items, found by links and then by shared words. It is not a search by meaning.
+With each `/yo`, `/yo-propose` and `/yo-build`, Claude gets a short map of related notes: found by what you name and the words you use, followed two links out, each with how it ended. It opens what matters, and names its source when you ask about the past. It matches words, not meaning, so it can miss things you describe differently.
 
-Open `.yo/` as an [Obsidian](https://obsidian.md) vault to see the entire graph. It stays on your machine: `.yo/` is never committed.
+Open `.yo/` as an [Obsidian](https://obsidian.md) vault to see the whole graph. It stays on your machine: `.yo/` is never committed.
 
 ## Why another SDD tool?
 
-Most spec-driven development tools organize the documents that lead to code. **Yo governs the whole conversation:** a state machine where hooks limit what Claude can do at each step, a knowledge graph that brings back every decision that matters, and a word from Yo when it's safe to `/clear`.
+Most spec-driven development tools organize the documents that lead to code. **Yo governs the whole conversation:** a state machine where hooks limit what Claude can do at each step, a knowledge graph of what you discussed and did, with its source, and a word from Yo when it's safe to `/clear`.
 
 ## Commands
 

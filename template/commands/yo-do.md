@@ -11,4 +11,4 @@ The hook accepted an ad-hoc job; the scratch folder is in the `[yo]` context lin
 2. Anything that turns up beyond the list: report it and stop; it needs another `/yo-do`.
 3. Scratch work goes in the temp folder the `[yo]` line names. Any other place must be in your list.
 4. Never write to this project, its `.git` included: pushing it is a release step for `/yo-ship`, and changing it goes through `/yo-propose`. Never touch a protected path. Never edit `SPEC.md`, the product or Yo's records.
-5. Reply briefly: what was done, where, and anything left undone.
+5. Reply briefly: what was made or changed, where, and anything left undone. The hook keeps your reply, the files written and the commands run in the job's note.

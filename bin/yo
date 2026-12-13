@@ -24,13 +24,13 @@ from pathlib import Path
 # One number per change (C-n); threads, questions, experiments and parked items are named by date and title.
 # P, B and V (and numbered T, Q, X, K) are read as history from projects that used them.
 KINDS = {"C": "change", "T": "thread", "X": "experiment", "K": "parked", "N": "seeded", "QNA": "qna",
-         "Q": "question", "P": "proposal", "B": "build", "V": "version"}
+         "Q": "question", "P": "proposal", "B": "build", "V": "version", "J": "job"}
 DIR_KIND = {"changes": "C", "threads": "T", "qna": "QNA", "tell-me": "Q", "try": "X", "park": "K", "known": "N",
-            "proposals": "P", "build": "B", "ship": "V"}
+            "proposals": "P", "build": "B", "ship": "V", "jobs": "J"}
 DIRS = {**{k: d for d, k in DIR_KIND.items()}, "A": "tell-me"}
-NEW_DIRS = ["changes", "threads", "try", "park"]
+NEW_DIRS = ["changes", "threads", "try", "park", "jobs"]
 INITIAL = {"C": "proposed", "T": "open", "X": "open", "K": "open"}
-SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked", "N": "Seeded notes (what the project knew before Yo)",
+SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked", "J": "Jobs (/yo-do)", "N": "Seeded notes (what the project knew before Yo)",
             "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
             "P": "Proposals (before C-n)", "B": "Builds (before C-n)", "V": "Versions (before C-n)"}
 CMDS = ["yo", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-do", "yo-ship",
@@ -73,11 +73,11 @@ RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats 
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 WORK = ".yo"   # everything Yo adds to a project lives in this one folder (SPEC section 4)
 ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/PROPOSED-SPEC.md", ".yo/SPEC.md", ".yo/config.json",
-               ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/")
+               ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/", ".yo/jobs/", ".yo/turn.json")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
-                 "try": None, "held": None, "try_msg": None, "transcript": None, "scan": None, "seen_sid": None}
+                 "try": None, "held": None, "try_msg": None, "relinked": False, "transcript": None, "scan": None, "seen_sid": None}
 
 
 HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may run (SPEC section 9)
@@ -104,8 +104,12 @@ def L(i):
     return f"[[{i}]]"
 
 
+TILDE_RE = re.compile(r"(?ms)^(~{3,})[^\n]*$.*?^\1[ \t]*$")
+
+
 def links_in(text):
     """Wikilinks outside code fences and inline code (those are examples, not references)."""
+    text = TILDE_RE.sub("", text)   # the commands a job ran are kept in ~~~ fences
     text = re.sub(r"```.*?```", "", text, flags=re.S)
     text = re.sub(r"`[^`\n]*`", "", text)
     return LINK_RE.findall(text)
@@ -157,7 +161,7 @@ def find_root(start):
 def named_path(root, n):
     """The file of a thread, question, experiment or parked item named by date and title."""
     w = Path(root) / WORK
-    cands = [w / "threads" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md", w / "known" / f"{n}.md"]
+    cands = [w / "threads" / n / f"{n}.md", w / "try" / n / f"{n}.md", w / "park" / f"{n}.md", w / "known" / f"{n}.md", w / "jobs" / f"{n}.md"]
     if n.endswith("-result"):
         cands.append(w / "try" / n[:-len("-result")] / f"{n}.md")
     return next((c for c in cands if c.exists()), w / "_missing" / f"{n}.md")
@@ -392,7 +396,7 @@ def all_items(root):
         for p in sorted(base.iterdir()):
             nm = p.stem if p.is_file() else p.name
             m = ID_RE.fullmatch(nm)
-            if (m and m.group(1) == t) or (t in ("T", "X", "K", "N") and NAME_RE.fullmatch(nm)):
+            if (m and m.group(1) == t) or (t in ("T", "X", "K", "N", "J") and NAME_RE.fullmatch(nm)):
                 if item_path(root, nm).exists():
                     out.append(nm)
     return out
@@ -423,52 +427,93 @@ should so that the their then there this to was we what when where which who why
 again make makes made add adds use uses new old one all any more less just also only about""".split())
 
 
+MAP_LINES, MAP_BYTES, HUB = 8, 1024, 25   # HUB: an item with more neighbours is shown, not walked through
+
+
+def stems(text):   # "relay", "relayed" and "relaying" are one word: compare the first five letters
+    return {w[:5] for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 and w not in STOP_WORDS}
+
+
+def name_re(names):
+    """Any of these names, as a whole word; a path part (`/tmp/<name>/x`) counts."""
+    return re.compile(r"(?<![\w-])(" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![\w-])")
+
+
 def related(root, item, message):
-    """Names Claude should know about for this turn (SPEC section 9): the item's link neighbours, then items whose titles
-    share a meaningful word with the message. Computed on the spot; nothing is stored."""
+    """The map of what bears on this turn (SPEC section 9): from the current item, what the message names and the records
+    that hold its less common words, links are followed both ways, two steps. Computed on the spot; no model."""
     try:
-        def stems(text):   # "relay", "relayed" and "relaying" are one word: compare the first five letters
-            return {w[:5] for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 and w not in STOP_WORDS}
-        words = stems(message)
+        records = {}
+        for i in all_items(root):
+            p = item_path(root, i)
+            meta, body = read_fm(p)
+            if kind_of(root, i) == "X":   # an experiment is one record: its brief and its result
+                rp = p.parent / f"{i}-result.md"
+                body += "\n" + rp.read_text() if rp.exists() else ""
+            records[i] = (meta, body)
+        near = {i: set() for i in records}
         back = backlinks(root)
-        out = []
-        if item and item_path(root, item) and item_path(root, item).exists():
-            out += [l.strip() for l in links_in(item_path(root, item).read_text())]
-            out += sorted(back.get(item, ()))
-        items = all_items(root)
-        dated = []
-        for i in items:
-            m, _ = read_fm(item_path(root, i))
-            extra = ""
-            if kind_of(root, i) == "X":   # an experiment is also found by the Outcome line of its result
-                rp = item_path(root, i).parent / f"{i}-result.md"
-                if rp.exists():
-                    om = re.search(r"(?mi)^#+\s*Outcome\s*\n+(.+)$|^Outcome:\s*(.+)$", rp.read_text())
-                    extra = (om.group(1) or om.group(2)) if om else ""
-            tw = stems(m.get("title", "") + " " + i.replace("-", " ") + " " + extra)
-            if words & tw:
-                dated.append((m.get("date", ""), i))
-        out += [i for _, i in sorted(dated, reverse=True)]
-        out = [n for n in out if kind_of(root, n) != "N"] + [n for n in out if kind_of(root, n) == "N"]   # seeded notes rank last
-        seen, names = set(), []
-        for n in out:
-            if n and n != item and n != "SPEC" and n not in seen and item_path(root, n) and item_path(root, n).exists() \
-                    and read_fm(item_path(root, n))[0].get("status") != "withdrawn":   # replaced by a later proposal
-                seen.add(n)
-                names.append(n)
-        def show(n):
-            m = read_fm(item_path(root, n))[0]
-            t = m.get("title", "")
-            mark = {"rejected": " (rejected)", "unreviewed": " (unreviewed)"}.get(m.get("status"), "")
-            return (f"{n} ({oneline(t, 50)})" if t and t != n else n) + mark
-        return ", ".join(show(n) for n in names[:8])
+        for tgt, sources in back.items():
+            for src in sources:
+                src = src[:-len("-result")] if src.endswith("-result") else src
+                if src in records and tgt in records and src != tgt:   # SPEC.md is no step: it links every change
+                    near[src].add(tgt)
+                    near[tgt].add(src)
+        named = set()
+        hyphenated = [i for i in records if "-" in i]
+        if hyphenated and message:
+            named = set(name_re(hyphenated).findall(message))
+        words = stems(message)
+        texts = {i: stems(m.get("title", "") + " " + i.replace("-", " ") + " " + re.sub(r"(?ms)^```diff\n.*?^```", "", b))
+                 for i, (m, b) in records.items()}
+        rare = max(5, len(records) // 5)
+        words = {w for w in words if sum(w in t for t in texts.values()) <= rare}
+        score = {i: len(words & texts[i]) for i in records}
+        titled = {i: len(words & stems(records[i][0].get("title", "") + " " + i.replace("-", " "))) for i in records}
+        hits = sorted((i for i in records if score[i] and i != item),
+                      key=lambda i: (titled[i], score[i], records[i][0].get("date", ""), i), reverse=True)[:6]
+        seeds = ([item] if item in records else []) + sorted(named) + hits
+        routes, dist, how = {}, {}, {}
+        def reach(n, seed, d, why):
+            routes.setdefault(n, set()).add(seed)
+            if d < dist.get(n, 9):
+                dist[n], how[n] = d, why
+        for seed in dict.fromkeys(seeds):
+            reach(seed, seed, 0, "you named it" if seed in named else "holds your words")
+            for one in near[seed]:
+                reach(one, seed, 1, f"linked with {seed}")
+                if len(near[one]) <= HUB:
+                    for two in near[one]:
+                        if two != seed:
+                            reach(two, seed, 2, f"two links from {seed}, by {one}")
+        def keep(n):
+            return n != item and records[n][0].get("status") != "withdrawn"   # replaced by a later proposal
+        order = sorted((n for n in routes if keep(n)), key=lambda n: (records[n][0].get("date", ""), n), reverse=True)
+        order.sort(key=lambda n: (kind_of(root, n) == "N", n not in named, -len(routes[n]), dist[n]))   # notes rank last
+        out, size = [], 0
+        for n in order:
+            meta = records[n][0]
+            title = oneline(meta.get("title", ""), 40)
+            status = meta.get("status", "?")
+            om = re.search(r"(?mi)^#+[ \t]*Outcome\b[^\n]*\n+(.+)$|^Outcome:\s*(.+)$", records[n][1]) if kind_of(root, n) == "X" else None
+            ended = meta.get("outcome") or (om and (om.group(1) or om.group(2))) or status
+            if status == "rejected":
+                ended = "(rejected)"
+            elif status == "unreviewed":
+                ended = "(unreviewed)"
+            line = f"- {n}" + (f" ({title})" if title and title != n else "") + f" · {how[n]} · {oneline(ended, 40)}"
+            if len(out) == MAP_LINES or size + len(line.encode()) > MAP_BYTES:
+                break
+            out.append(line)
+            size += len(line.encode()) + 1
+        return "\n".join(out)
     except Exception:
         return ""
 
 
 def related_line(root, item, message):
     r = related(root, item, message)
-    return f" related: {r}. Open one with `.yo/scripts/yo show <name>` only if it matters." if r else ""
+    return f"\nrelated:\n{r}\nOpen the ones that bear on this with `.yo/scripts/yo show <name>`." if r else ""
 
 
 # ---------------------------------------------------------------- gap register and thread records (SPEC section 10)
@@ -566,6 +611,277 @@ def gaps_text(root):
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- records: wikilinks, timestamps, job notes (SPEC section 9)
+
+NOTE_DIRS = ("changes", "threads", "try", "park", "known", "jobs")
+WIKI_SPAN = re.compile(r"(\[\[[^\]\n]*\]\])")
+STAMP_IN = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+
+
+def note_files(root):
+    w = Path(root) / WORK
+    for d in NOTE_DIRS:
+        for f in (w / d).rglob("*.md"):
+            parts = f.relative_to(w).parts
+            if "code" not in parts and "tree" not in parts and not f.is_symlink():
+                yield f
+
+
+def link_names(root):
+    """(names that become links, {a file's path: the note that stands for it})."""
+    names = {i for i in all_items(root) if ID_RE.fullmatch(i) or "-" in i}
+    files = {"SPEC.md": "SPEC"}
+    for i in all_items(root):
+        if kind_of(root, i) == "N":
+            src = read_fm(item_path(root, i))[0].get("source", "")
+            try:
+                rel = Path(src).relative_to(Path(root).resolve()).as_posix() if src else ""
+            except ValueError:
+                rel = ""
+            if rel:
+                files[rel] = i
+    return names, files
+
+
+def sections(body):
+    """The body cut before every `## ` heading that is not inside a fence."""
+    parts, cur, fence = [], [], None
+    for line in body.splitlines(keepends=True):
+        m = re.match(r"(`{3,}|~{3,})", line)
+        if m and fence is None:
+            fence = m.group(1)
+        elif fence and line.rstrip() == fence:
+            fence = None
+        elif fence is None and line.startswith("## ") and cur:
+            parts.append("".join(cur))
+            cur = []
+        cur.append(line)
+    return parts + ["".join(cur)] if cur else parts
+
+
+def link_entry(entry, names, files, skip):
+    """Link one entry to what it names, each once. The human's words (`>` lines) are never changed: what cannot be written
+    in place goes on a `Links:` line under the entry."""
+    head = entry.split("\n", 1)[0]
+    if head.startswith("## Diff"):
+        return entry
+    actions = head.startswith("## Actions")   # there the names inside the fenced commands count too
+    linked, later = {t.strip() for t in links_in(entry)}, []
+    pats = sorted(names | set(files), key=len, reverse=True)
+    if not pats:
+        return entry
+    find = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, pats)) + r")(?![\w-])")
+
+    def note(word):
+        t = files.get(word, word)
+        if t not in skip and t not in linked and t not in later:
+            later.append(t)
+
+    def plain(m, text):
+        word = m.group(1)
+        t = files.get(word, word)
+        if t in skip or t in linked:
+            return word
+        before, after = text[m.start() - 1:m.start()], text[m.end():m.end() + 2]
+        if word in files or before in "/.\\[" and before or after[:1] == "/" or re.match(r"\.\w", after):
+            note(word)
+            return word
+        linked.add(t)
+        return f"[[{t}]]"
+
+    out, fence = [], None
+    for n, line in enumerate(entry.split("\n")):
+        m = re.match(r"(`{3,}|~{3,})", line)
+        if m and fence is None:
+            fence = m.group(1)
+        elif fence and line.rstrip() == fence:
+            fence = None
+        elif fence:
+            if actions:
+                for w in find.findall(line):
+                    note(w)
+        elif n == 0 and line.startswith(("## ", "# ")) or line.startswith("# "):
+            pass
+        elif line.startswith((">", "Links:", "- wrote ", "- ran ")):
+            for w in find.findall(WIKI_SPAN.sub(" ", line)):
+                note(w)
+        else:
+            parts = re.split(r"(`[^`\n]*`|\[\[[^\]\n]*\]\])", line)
+            for k, part in enumerate(parts):
+                if part.startswith("`"):
+                    inner = part.strip("`")
+                    if inner.startswith("[[") and inner.endswith("]]"):   # a link lost inside code formatting
+                        inner = inner[2:-2]
+                    if inner in names and inner not in skip and inner not in linked:
+                        parts[k] = f"[[{inner}]]"
+                        linked.add(inner)
+                    else:
+                        for w in find.findall(part):
+                            note(w)
+                elif not part.startswith("[["):
+                    parts[k] = find.sub(lambda mm, part=part: plain(mm, part), part)
+            line = "".join(parts)
+        out.append(line)
+    text = "\n".join(out)
+    later = [t for t in later if t not in linked]
+    if later:
+        add = " ".join(L(t) for t in later)
+        if re.search(r"(?m)^Links: ", text):
+            text = re.sub(r"(?m)^(Links: .*)$", lambda m: f"{m.group(1)} {add}", text, count=1)
+        else:
+            tail = text[len(text.rstrip("\n")):]
+            text = text.rstrip("\n") + f"\nLinks: {add}" + tail
+    return text
+
+
+def link_file(root, f, names, files):
+    text = f.read_text()
+    fm = re.match(r"---\n.*?\n---\n?", text, re.S)
+    head, body = (fm.group(0), text[fm.end():]) if fm else ("", text)
+    skip = {f.stem, f.parent.name} if f.parent.name != f.parent.parent.name else {f.stem}
+    skip -= set(NOTE_DIRS)
+    new = head + "".join(link_entry(e, names, files, skip) for e in sections(body))
+    if new != text:
+        f.write_text(new)
+        return True
+    return False
+
+
+def unstamped(text):
+    """Entry headings (`## …`, outside fences) with no date and minute."""
+    return [e.split("\n", 1)[0].rstrip() for e in sections(text) if e.startswith("## ") and not STAMP_IN.search(e.split("\n", 1)[0])]
+
+
+def turn_path(root):
+    return Path(root) / WORK / "turn.json"
+
+
+def tidy(root):
+    """After a hook: every note changed since the last look gets a time on each new heading and its wikilinks. The first
+    look only remembers what is there, so headings already written are never rewritten."""
+    tp = turn_path(root)
+    try:
+        seen = json.loads(tp.read_text())
+    except (OSError, ValueError):
+        seen = None
+    now, names, files = {}, None, None
+    for f in note_files(root):
+        rel = f.relative_to(root).as_posix()
+        st_ = f.stat()
+        old = (seen or {}).get(rel)
+        if old and old[:2] == [st_.st_mtime_ns, st_.st_size]:
+            now[rel] = old
+            continue
+        if seen is not None:
+            if names is None:
+                names, files = link_names(root)
+            left = list(old[2]) if old else []
+            lines, fence = f.read_text().split("\n"), None
+            for n, line in enumerate(lines):
+                m = re.match(r"(`{3,}|~{3,})", line)
+                if m and fence is None:
+                    fence = m.group(1)
+                elif fence and line.rstrip() == fence:
+                    fence = None
+                elif fence is None and line.startswith("## ") and not STAMP_IN.search(line):
+                    if line.rstrip() in left:
+                        left.remove(line.rstrip())
+                    else:
+                        lines[n] = f"{line.rstrip()} · {stamp()}"
+            new = "\n".join(lines)
+            if new != f.read_text():
+                f.write_text(new)
+            link_file(root, f, names, files)
+            st_ = f.stat()
+        now[rel] = [st_.st_mtime_ns, st_.st_size, unstamped(f.read_text())]
+    tp.write_text(json.dumps(now))
+
+
+def job_name(root, args):
+    """The job note's name, which is also its folder's."""
+    base = "yo-do-" + (note_slug(args)[:40].strip("-") or "job")
+    n, name = 1, base
+    while name_taken(root, name) or os.path.exists(os.path.join(tempfile.gettempdir(), name)):
+        n += 1
+        if n > 1000:
+            raise RuntimeError(f"no free name for {base!r} in 1000 tries")
+        name = f"{base}-{n}"
+    return name
+
+
+def write_job(root, name, args, thread, status, when=None):
+    p = Path(root) / WORK / "jobs" / f"{name}.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    folder = os.path.join(tempfile.gettempdir(), name)
+    meta = {"id": name, "type": "job", "status": status, "date": (when or today())[:10], "title": oneline(args, 100), "folder": folder}
+    if thread:
+        meta["from"] = L(thread)
+    write_fm(p, meta, f"# {name}\n\n## Human · {when or stamp()} (/yo-do)\n{quote(args)}\n\nFolder: {folder}/\n")
+    return p
+
+
+def job_action(root, job, line):
+    """A file written or a command run, as the tool hook saw it (SPEC section 9)."""
+    p = item_path(root, job) if job else None
+    if not p or not p.exists():
+        return
+    head = "" if "\n## Actions" in p.read_text() else f"\n## Actions · {stamp()}\n"
+    with open(p, "a") as f:
+        f.write(head + line + "\n")
+
+
+def job_reply(root, job, text):
+    p = item_path(root, job) if job else None
+    if not p or not p.exists():
+        return
+    body = "\n".join(body_lines(text)).strip()
+    if body:
+        with open(p, "a") as f:
+            f.write(f"\n## Claude · {stamp()}\n{body}\n")
+    set_meta(root, job, status="done")
+
+
+def past_jobs(root):
+    """Notes for the /yo-do jobs run before jobs had notes, from log.tsv and the threads (`yo init --update`)."""
+    lg = Path(root) / WORK / "log.tsv"
+    if not lg.exists():
+        return 0
+    have = [read_fm(f)[1] for f in (Path(root) / WORK / "jobs").glob("*.md")]
+    used, made = {}, 0
+    for line in lg.read_text().splitlines():
+        f = line.split("\t")
+        if len(f) < 6 or f[2] != "yo-do" or f[4] != "accepted":
+            continue
+        when, t, args = f[0].replace("T", " ")[:16], f[3] if f[3] != "-" else None, re.sub(r"^/(?:yo:)?yo-do\s*", "", f[5])
+        if any(f"## Human · {when} (/yo-do)" in b for b in have):
+            continue
+        reply, full = "", args
+        if t and item_path(root, t) and item_path(root, t).exists():
+            secs = [e for e in sections(read_fm(item_path(root, t))[1]) if e.startswith("## ")]
+            mine = [k for k, e in enumerate(secs) if "(/yo-do)" in e.split("\n", 1)[0]]
+            k = used.get(t, 0)
+            used[t] = k + 1
+            if k < len(mine):
+                full = "\n".join(l[2:] for l in secs[mine[k]].splitlines()[1:] if l.startswith("> ")) or args
+                nxt = secs[mine[k] + 1] if mine[k] + 1 < len(secs) else ""
+                reply = nxt.split("\n", 1)[1].strip() if nxt.startswith("## Claude") else ""
+        else:
+            t = None
+        base = "yo-do-" + (note_slug(args)[:40].strip("-") or "job")
+        name, n = base, 1
+        while name_taken(root, name):
+            n += 1
+            name = f"{base}-{n}"
+        p = write_job(root, name, full, t, "done", when)
+        with open(p, "a") as fh:
+            if reply:
+                fh.write(f"\n## Claude · {when}\n{reply}\n")
+            fh.write(f"\n## Recovered · {stamp()}\nMade from log.tsv and the thread. The files written and commands run were not recorded"
+                     + ("" if reply else ", and Claude's reply was not found") + ("" if t else "; the message may be cut at 80 characters") + ".\n")
+        made += 1
+    return made
+
+
 def thread_yo(root, st, text):
     """One short `## Yo` line in the open thread for something the hook refused or answered (SPEC section 10)."""
     try:
@@ -615,8 +931,8 @@ def thread_digest(p, limit=1000):
         return ""
     def last(who):
         return next((b for w, _, b in reversed(secs) if w == who and b), "")
-    h = re.sub(r"(?m)^> ?", "", last("Human")).strip()
-    c = last("Claude")
+    h = re.sub(r"(?m)^> ?|^Links: .*$", "", last("Human")).strip()
+    c = re.sub(r"(?m)^Links: .*$", "", last("Claude"))
     c = next((x for x in re.split(r"\n\s*\n", c) if x.strip() and not x.strip().startswith("Thread:")), "").strip()
     y = "" if (h or c) else last("Yo")
     parts = [("The human's last message: " + oneline(h, 400)) if h else "", ("Claude's last reply began: " + oneline(c, 500)) if c else "",
@@ -1016,6 +1332,9 @@ def ship_done(root, st, vid, rollback_of=None):
     old = st["live"]
     if old and old != vid:
         set_meta(root, old, status="rolled back" if rollback_of == old else "retired")
+        if rollback_of == old:
+            with open(item_path(root, old), "a") as f:
+                f.write(f"\n## Rolled back · {stamp()}\nThe live version went back to {L(vid)}.\n")
     st["live"] = vid
     if not rollback_of:
         st["candidate"] = None
@@ -1068,11 +1387,13 @@ TRY_END = ("The experiment stays open after this turn: never end it yourself. On
            "then repeat back the outcome line. At the budget or kill criterion, say so and ask the human.")
 
 
-def close_open_thread(root, st):
+def close_open_thread(root, st, cmd, ident):
     """Starting a build, experiment or release means the human moved on: the open thread closes by itself."""
     t = st["thread"]
     if t:
         set_meta(root, t, status="closed", outcome="no change, moved on")
+        with open(item_path(root, t), "a") as f:
+            f.write(f"\n## Yo · {stamp()}\nClosed by /{cmd}" + (f": {L(ident)}" if ident else "") + ".\n")
         st["thread"] = None
 
 
@@ -1436,7 +1757,7 @@ def on_prompt(root, data):
         if lt and (not st["current"] or (lt["cmd"] == "yo-try" and st["current"]["cmd"] != "yo-try")):
             if st["current"]:   # an experiment's background task finished while a build waits: hold the build
                 st["held"] = st["current"]
-            st["current"] = {"cmd": lt["cmd"], "id": lt["id"], "awaiting": False}
+            st["current"] = {"cmd": lt["cmd"], "id": lt["id"], "awaiting": False, "job": lt.get("job")}
             begin_turn(root, st)
             save(root, st)
             log(root, sid, lt["cmd"], lt["id"], "continued", "background task finished")
@@ -1493,7 +1814,7 @@ def on_prompt(root, data):
 
     # /yo and /yo-propose last one turn: a new human message means that turn is over, even if its Stop never cleared it
     if cur and cur["cmd"] in ("yo", "yo-propose", "yo-do") and not cur.get("awaiting"):
-        st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
+        st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")}
         st["current"] = cur = None
         save(root, st)
     if cur and cur["cmd"] == "yo-try":   # an experiment turn whose Stop never came: give back what it held
@@ -1556,6 +1877,8 @@ def on_prompt(root, data):
         if cur.get("awaiting"):
             return reject(f"/{cur['cmd']} {cur['id']} is waiting for you. Say /{cur['cmd']} again with your answer, "
                           f"or tell it to stop. Only /yo-park-it and /yo-status work meanwhile.")
+        if name == "yo-do" and args:
+            write_job(root, job_name(root, args), args, None, "refused")
         return reject(f"/{name} didn't run: /{cur['cmd']} {cur['id']} is still working. "
                       f"/yo-park-it and /yo-status work meanwhile. If it is stuck, /yo-exit clears it.")
 
@@ -1571,13 +1894,13 @@ def on_prompt(root, data):
                 return reject(f"Nothing parked: the thread {t} has no exchange yet. Add the text: /yo-park-it <text>.")
             m0, _ = read_fm(item_path(root, t))
             k = mk(root, st, "K", t, {"kind": kind, "from": L(t)},
-                   f"## Thread [[{t}]]\n\nParked from the thread: {m0.get('title', t)}\n")
+                   f"## Thread · {stamp()}\n[[{t}]]\n\nParked from the thread: {m0.get('title', t)}\n")
             set_meta(root, t, status="closed", outcome=f"parked {L(k)}")
             st["thread"] = None
             save(root, st)
             log(root, sid, name, k, "accepted", prompt)
             return block(st, f"Parked the thread {t} as {k} ({kind}) and closed it. Your next /yo starts a new thread; /yo {k} brings this one back.{clear_line(st)}", ok=True)
-        k = mk(root, st, "K", text, {"kind": kind}, f"## Text\n{quote(text)}\n")
+        k = mk(root, st, "K", text, {"kind": kind}, f"## Text · {stamp()}\n{quote(text)}\n")
         save(root, st)
         log(root, sid, name, k, "accepted", prompt)
         return block(st, f"Parked {k} ({kind}). Nothing else ran.", ok=True)
@@ -1586,11 +1909,13 @@ def on_prompt(root, data):
         if not args:
             return reject("Nothing to do: say what, /yo-do <what>. It works outside this project; changes to this project go through /yo-propose.")
         t = st["thread"] if st["thread"] and item_path(root, st["thread"]) and item_path(root, st["thread"]).exists() else None
+        job = job_name(root, args)
+        write_job(root, job, args, t, "open")
         if t:
             with open(item_path(root, t), "a") as f:
-                f.write(f"\n## Human · {stamp()} (/yo-do)\n{quote(args)}\n")
-        scratch = os.path.join(tempfile.gettempdir(), "yo-do-" + (note_slug(args)[:40] or "job"))
-        st["current"] = {"cmd": name, "id": t, "awaiting": False}
+                f.write(f"\n## Human · {stamp()} (/yo-do)\n{quote(args)}\nLinks: {L(job)}\n")
+        scratch = os.path.join(tempfile.gettempdir(), job)
+        st["current"] = {"cmd": name, "id": t, "awaiting": False, "job": job}
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
@@ -1682,7 +2007,7 @@ def on_prompt(root, data):
         p = item_path(root, prop)
         meta, body = read_fm(p)
         meta["status"] = "rejected"
-        write_fm(p, meta, body + f"\n## Rejected\n{quote(reason) if reason else '> (no reason given)'}\n")
+        write_fm(p, meta, body + f"\n## Rejected · {stamp()}\n{quote(reason) if reason else '> (no reason given)'}\n")
         st["proposal"] = None
         save(root, st)
         write_proposed(root, st)
@@ -1735,8 +2060,8 @@ def on_prompt(root, data):
         bp = item_path(root, b)
         if "## Build" not in bp.read_text():
             with open(bp, "a") as f:
-                f.write("\n## Build\n")
-        close_open_thread(root, st)
+                f.write(f"\n## Build · {stamp()}\n")
+        close_open_thread(root, st, name, b)
         st["current"] = {"cmd": name, "id": b, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -1785,10 +2110,10 @@ def on_prompt(root, data):
         text = rec.read_text()
         with open(rec, "a") as f:
             if "## Ship" not in text:
-                f.write("\n## Ship\n")
+                f.write(f"\n## Ship · {stamp()}\n")
             if args:
                 f.write(f"\n## Human · {stamp()}\n{quote(args)}\n")
-        close_open_thread(root, st)
+        close_open_thread(root, st, name, v)
         st["current"] = {"cmd": name, "id": v, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -1948,15 +2273,6 @@ def history(root, head, text):
         pass
 
 
-def linkify(root, text, skip=()):
-    """Change numbers and existing item names in a reply become wikilinks (only names with a hyphen, so plain words stay)."""
-    names = {i for i in all_items(root) if i not in skip and (ID_RE.fullmatch(i) or "-" in i)}
-    if not names:
-        return text
-    pat = re.compile(r"(?<![\[\w/.-])(" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True)) + r")(?![\]\w/-])")
-    return pat.sub(lambda m: f"[[{m.group(1)}]]", text)
-
-
 def record_reply(root, t, text):
     """Claude's final reply in a /yo or /yo-propose turn goes into the thread file, by the hook (SPEC section 9)."""
     p = item_path(root, t) if t else None
@@ -1967,7 +2283,7 @@ def record_reply(root, t, text):
         lines.pop(0)
     if lines and lines[0].strip().startswith(f"Thread: {t}"):
         lines.pop(0)
-    body = linkify(root, "\n".join(lines).strip(), skip=(t,))
+    body = "\n".join(lines).strip()   # linked by tidy, after the hook
     if body:
         with open(p, "a") as f:
             f.write(f"\n## Claude · {stamp()}\n{body}\n")
@@ -1984,7 +2300,7 @@ def on_stop(root, data):
         st["relay"] = None
         cur = st.get("current")
         if cur and cur["cmd"] in ("yo", "yo-propose", "yo-do", "yo-try") and not cur.get("awaiting"):   # a relay inside a one-turn command ends it too
-            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
+            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")}
             st["current"] = st.get("held") if cur["cmd"] == "yo-try" else None
             if cur["cmd"] == "yo-try":
                 st["held"] = None
@@ -2001,19 +2317,23 @@ def on_stop(root, data):
     write_proposed(root, st)
     write_mirror(root)
     cur = st["current"]
+    lt = st.get("last_turn")
+    resent = lt if not cur and data.get("stop_hook_active") and lt and lt["cmd"] in ("yo", "yo-propose", "yo-do") else None
+    ran = cur or resent
+    job = ran.get("job") if ran and ran["cmd"] == "yo-do" else None
     talk = cur and cur["cmd"] in ("yo", "yo-propose") and st.get("thread")
-    talk_thread = st.get("thread") if (talk or (cur and cur["cmd"] == "yo-do")) else None
+    talk_thread = st.get("thread") if ran and ran["cmd"] in ("yo", "yo-propose", "yo-do") else None
     if not data.get("stop_hook_active"):
         st["nameable"] = None   # a thread is renamed only in the turn that opened it
     if cur:
         audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
         if cur["cmd"] in ("yo", "yo-propose", "yo-do"):
             st["current"] = None
-            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]}
+            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")}
         elif cur["cmd"] == "yo-try":   # one turn of the experiment; the experiment itself stays open
             st["current"] = st.get("held")
             st["held"] = None
-            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"]} if cur["id"] else None
+            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")} if cur["id"] else None
         else:
             cur["awaiting"] = True
         save(root, st)
@@ -2032,6 +2352,8 @@ def on_stop(root, data):
         history(root, "Claude", text)
         if talk_thread:
             record_reply(root, talk_thread, text)
+        if job:
+            job_reply(root, job, text)
     save(root, st)
 
 
@@ -2068,7 +2390,7 @@ def cmd_allows(c, i, rel, root=None):
 
 # ---- post-turn audit: finds writes the tool hook cannot see, such as Bash
 
-EXEMPT = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/NOW.txt", ".yo/PROPOSED-SPEC.md", ".yo/SPEC.md", ".yo/baseline.txt", ".yo/baseline.log")  # written by the hooks themselves
+EXEMPT = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/NOW.txt", ".yo/PROPOSED-SPEC.md", ".yo/SPEC.md", ".yo/baseline.txt", ".yo/baseline.log", ".yo/turn.json")  # written by the hooks themselves
 
 
 def snapshot(root):
@@ -2313,6 +2635,19 @@ def outside_ok(root, p):
 
 
 def on_pretool(root, data):
+    out = judge_tool(root, data)
+    st = load(root)
+    cur = st.get("current")
+    if out is None and not st.get("off") and cur and cur.get("job"):
+        tool, ti = data.get("tool_name") or "", data.get("tool_input") or {}
+        if tool == "Bash" and ti.get("command"):
+            job_action(root, cur["job"], f"- ran at {stamp()}:\n~~~~~\n{ti['command']}\n~~~~~")
+        elif tool in WRITE_TOOLS and (ti.get("file_path") or ti.get("notebook_path")):
+            job_action(root, cur["job"], f"- wrote {ti.get('file_path') or ti.get('notebook_path')} at {stamp()}")
+    return out
+
+
+def judge_tool(root, data):
     st = load(root)
     if st.get("relay"):
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -2520,6 +2855,11 @@ def cmd_hook(ev):
                 unk = unknown_parts(proposed_spec(root, st)[0])
                 if unk:
                     out["hookSpecificOutput"]["additionalContext"] += "\n" + SETUP_ASK.format(parts=", ".join(unk))
+        if ev in ("prompt", "stop"):
+            try:
+                tidy(root)
+            except Exception as e:   # linking is never worth a blocked message
+                log(root, data.get("session_id"), "hook-error", None, "error", f"tidy: {type(e).__name__}: {e}")
     except Exception as e:   # a hook that crashes fails open; log it, show it in /yo-status, and block a prompt instead
         msg = f"{ev}: {type(e).__name__}: {e}"[:200]
         try:
@@ -3128,7 +3468,7 @@ def write_diff(root, pid, new_text):
     newl = add_approval("".join(newl), pid, meta.get("title", pid)).splitlines(True)
     d = "".join(difflib.unified_diff(spec, newl, "a/SPEC.md", "b/SPEC.md"))
     fence = f"```diff\n{d}```"
-    body = DIFF_RE.sub(lambda m: fence, body, count=1) if DIFF_RE.search(body) else body + f"\n## Diff\n{fence}\n"
+    body = DIFF_RE.sub(lambda m: fence, body, count=1) if DIFF_RE.search(body) else body + f"\n## Diff · {stamp()}\n{fence}\n"
     write_fm(p, meta, body)
     return d
 
@@ -3217,7 +3557,7 @@ def migrate_work_folder(proj):
 
 
 def yo_ignore_lines():
-    return ["threads/*/code/", "try/*/tree/", "HISTORY.txt", "NOW.txt", "PROPOSED-SPEC.md", "SPEC.md", "baseline.txt", "baseline.log"]
+    return ["threads/*/code/", "try/*/tree/", "turn.json", "HISTORY.txt", "NOW.txt", "PROPOSED-SPEC.md", "SPEC.md", "baseline.txt", "baseline.log"]
 
 
 GIT_MARK = "# yo"
@@ -3389,6 +3729,18 @@ def cmd_init(args):
     else:
         write_mirror(proj)
     moved = migrate(proj)
+    relinked = ""
+    if update and not load(proj).get("relinked"):   # old records: job notes for past jobs, then links, once
+        past = past_jobs(proj)
+        names, files = link_names(proj)
+        n = sum(link_file(proj, f, names, files) for f in list(note_files(proj)))
+        if past or n:
+            relinked = f"linked {n} old record(s) and made {past} note(s) for past /yo-do jobs"
+    st1 = load(proj)
+    st1["relinked"] = True
+    save(proj, st1)
+    turn_path(proj).unlink(missing_ok=True)
+    tidy(proj)   # remembers the records as they are
     save(proj, load(proj))  # writes back command names mapped by load() (state saved before the rename)
     make_index(proj)
     spec = proj / "SPEC.md"
@@ -3413,6 +3765,8 @@ def cmd_init(args):
         print("  " + cm_note)
     if cj.get("main") and release_state(proj) == "ok":
         print(f"  main branch: {cj['main']} (change \"main\" in .yo/config.json if that is wrong)")
+    if relinked:
+        print("  " + relinked)
     if plan["problems"] and release_state(proj) == "ok":
         print(f"  {BR_TITLE}: " + "; ".join(plan["problems"]))
     if update and in_git:
@@ -3863,7 +4217,7 @@ def main(argv):
         extra = {"from": L(t)}
         if nobuild:
             extra["build"] = "none"
-        p = mk(root, st, "C", title, extra, f"Intent: {oneline(title, 100_000)}\n\n## Diff\n```diff\n```\n")
+        p = mk(root, st, "C", title, extra, f"Intent: {oneline(title, 100_000)}\n\n## Diff · {stamp()}\n```diff\n```\n")
         st["proposal"] = p
         save(root, st)
         print(f"{p} {item_path(root, p).relative_to(root)}" + ("  (build: none: approving it marks it done, nothing to build)" if "build" in extra else ""))
@@ -4058,7 +4412,7 @@ def main(argv):
             links = refs_to_links(root, x, find_refs(root, st.get("try_msg") or ""), "yo-try")
             if links:
                 set_meta(root, x, **{"from": " ".join(links)})
-            close_open_thread(root, st)
+            close_open_thread(root, st, "yo-try", x)
         else:
             if kind_of(root, x) != "X" or not item_path(root, x).exists():
                 die(f"no experiment named {x}")

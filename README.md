@@ -1,22 +1,42 @@
 # Yo: Graph-Driven Development for Claude Code
 
-**Your agent forgets why. Yo doesn't.**
+**We humans are bad at telling AI what we want, and AI is bad at guessing it.**
 
-Spec-driven development with a knowledge graph: every idea, decision, rejection and release is linked, and the related ones are handed back to Claude as you work.
+We ramble, and expect AI to make sense of it all and use each piece in the right place at the right time. It doesn't. It guesses, forgets and runs ahead. Soon nobody knows what was agreed, what changed or why, and tokens burn on old conversation. There are plenty of tools for this, all still evolving, but none that governs the whole journey from idea to experiment to release.
 
-## Why I built it
+**Yo does.** It gives you and Claude a defined way to work together. Talk, propose, approve, experiment, build, ship: each is a command, and Claude can do only what that command allows. What you agree on lives in one file, `SPEC.md`, and Claude builds from it. A knowledge graph links every idea, decision and experiment and brings back the right ones when they matter, which Claude's own memory doesn't do well enough. Yo even tells you when it's safe to `/clear`.
 
-I was spending too much time rambling to Claude, wasting tokens and slipping my schedules. AI seems to be approaching superintelligence, a natural language interface lets me say anything whenever I want, and Claude always cooperates. It's very easy to get lost.
+Ramble all you like. Nothing changes until you say so. Yo is built using Yo.
 
-I tried OpenSpec and Spec Kit and found them too complex for my purposes. What I wanted was for Claude to do all the coding, and for my part to be agreeing with Claude on a `SPEC.md`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/before-after.svg">
+  <img alt="Before Yo: a tangle of chat and guesswork. After Yo: audit, talk, propose, approve, build and ship, with side steps and a knowledge graph" src="docs/images/before-after-light.svg">
+</picture>
 
-At first I wrote my specs myself, with a lot of care. Then I realized it was time to have Claude write them for me, inside clear guardrails. That gave me the flow Yo has today.
+## Install
 
-I often forgot to `/clear`, and burned tokens carrying old conversation around. Now Yo tells me when it's safe to `/clear` and what that saves, and it picks up from where we left off. The knowledge graph helps a lot there. Claude has its own memory, but for me it doesn't work as well as Yo's graph.
+You need Claude Code, git and Python 3.
 
-For me, Yo is much simpler than OpenSpec or Spec Kit, and it works excellently. I wrote Yo using Yo! If it works for you too, that's great.
+```
+git clone https://github.com/krn0x/yo.git && yo/install.sh   # once: puts `yo` on your PATH
+cd your-project && yo init                                       # sets Yo up in a project
+claude
+```
 
-## How it goes
+Start `claude` here and say `/yo`.
+
+## Your first `/yo`: an audit of your project
+
+Bring any project, with or without a spec. On your first `/yo`, Claude reads the whole repository: code, tests, CI, documents, git history and its own memory of the project. Then it tells you, from a spec-driven point of view, where you stand:
+
+- how the project works and how it got here
+- where your intent is written down, and where it lives only in code or in your head
+- every gap: built but not specified, specified but not built, or the two contradicting
+- how you build, test and ship
+
+It never picks a side or restructures your spec. You answer a few short questions, and `/yo-propose` drafts the first change: a new `SPEC.md` if you had none.
+
+## From idea to release
 
 ```
 /yo let's cache the search results
@@ -30,52 +50,25 @@ For me, Yo is much simpler than OpenSpec or Spec Kit, and it works excellently. 
 /yo-ship        merged and tagged: it is part of your work
 ```
 
-*(An illustration; the wording is Claude's.)* Talk, propose, approve, build, ship. Claude starts nothing you did not ask for, and every step joins the graph.
+*(An illustration; the wording is Claude's.)*
 
 ## The knowledge graph
 
-Months later, Claude can still tell you why you said no. Your project's history is usually lost in closed chat windows. Yo keeps it as plain Markdown, written by hooks as you work, with nothing for you to maintain.
+Every step above leaves a record. Yo links those records into a knowledge graph, so when a subject comes up again, Claude gets what you decided and why, including what you turned down. Hooks write it in plain Markdown as you work, with nothing for you to maintain.
 
-**Nodes**
-
-- **Threads**: your messages and Claude's replies, word for word.
-- **Changes** (`C-n`): each proposal, its diff to `SPEC.md`, why it was approved or rejected, how it was built and when it shipped.
-- **Experiments**: what was tried, what it found, and where its code and data are.
-- **Parked ideas**, and **knowledge notes** from the first scan of your project.
+- **Threads:** your messages and Claude's replies, word for word.
+- **Changes** (`C-n`): each proposal, its diff to `SPEC.md`, why it was approved or rejected, and when it shipped.
+- **Experiments:** what was tried, what it found, and where its code and data are.
+- **Parked ideas**, and **knowledge notes** from the first audit.
 - **`SPEC.md`**, which links to every change that shaped it.
 
-**Links** are `[[wikilinks]]`: a change to the conversation it came from, the spec to its changes, a fix or experiment to the items it names.
+These are joined by `[[wikilinks]]`. On each `/yo`, `/yo-propose` and `/yo-build`, Yo gives Claude the names of up to eight related items, found by links and then by shared words. It is not a search by meaning.
 
-**Use.** On each `/yo`, `/yo-propose` and `/yo-build`, Yo gives Claude the names of up to eight related items, found by links and then by shared words. Claude opens the ones that matter. It is not a search by meaning. Rejections stay in: a "no" is a decision too.
+Open `.yo/` as an [Obsidian](https://obsidian.md) vault to see the entire graph. It stays on your machine: `.yo/` is never committed.
 
-**See it.** Open `.yo/` as an [Obsidian](https://obsidian.md) vault and look at the entire graph: your conversations, decisions, releases and spec, all linked. For me, that's a big bonus. The graph stays on your machine: `.yo/` is never committed, so people who clone your repo do not get it.
+## Why another SDD tool?
 
-## Yo, OpenSpec and Spec Kit
-
-| | [OpenSpec](https://github.com/Fission-AI/OpenSpec) | [Spec Kit](https://github.com/github/spec-kit) | Yo |
-|---|---|---|---|
-| Keeps | Proposal, spec changes, design and tasks for each change | Spec, plan and tasks, with extensions for bugs and idea assessment | One spec, plus conversations, decisions, releases and experiments |
-| Records your conversations | Not described | Not described | Yes, word for word |
-| Past history reaches the agent by itself | Not described | Not described | Yes, the related items |
-| Works with | 30+ assistants | Many coding agents | Claude Code only |
-
-Yo is deliberately simple: one spec, and no plan or task files to look after. OpenSpec and Spec Kit are good at turning intent into documents and code, and work with far more agents. Choose Yo when you want Claude to know *why* your project is the way it is. Yo also holds its rules with hooks (Claude's edits to `SPEC.md` are refused, and it cannot start a build or release on its own) and keeps every experiment.
-
-## Why "yo"?
-
-Two letters, easy to type: inside Claude Code you say `/yo`. And it is how you greet a friend. You say "yo!" to Claude, and it already knows what you have been talking about.
-
-## Install
-
-You need Claude Code, git and Python 3.
-
-```
-git clone https://github.com/krn0x/yo.git && yo/install.sh   # once: puts `yo` on your PATH
-cd your-project && yo init                                       # sets Yo up in a project
-claude
-```
-
-`yo init` only installs, and leaves Yo off. It ends with "Start `claude` here and say `/yo`." Your first `/yo` turns Yo on: Claude reads the repository and its history (never conversation transcripts), tells you how it understands your project, lists gaps between your spec and your code, and asks how you build, test and ship. It never decides which side of a gap is right. Then say `/yo-propose`.
+Most spec-driven development tools organize the documents that lead to code. **Yo governs the whole conversation:** a state machine where hooks limit what Claude can do at each step, a knowledge graph that brings back every decision that matters, and a word from Yo when it's safe to `/clear`.
 
 ## Commands
 
@@ -95,25 +88,18 @@ Inside Claude Code, every message starts with one of these:
 | `/yo-status` | Where things stand. |
 | `/yo-exit` | Turns Yo off; `/yo` turns it back on. |
 
-In a terminal:
-
-| Command | What it does |
-|---|---|
-| `yo init` | Sets Yo up in a project. |
-| `yo init --update` | Refreshes Yo in a project. |
-| `yo self-update` | Updates Yo itself. |
-| `yo --version` | Which Yo you are running, and which the project has. |
-| `yo show-proposal` | Shows the whole proposed `SPEC.md`. |
-| `yo gaps` | Lists what the first scan found between spec and code. |
-| `yo history` | Prints your threads and commands, with times. |
-| `yo uninstall` | Leaves no trace of Yo but git history. |
+In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo --version`, `yo show-proposal`, `yo gaps`, `yo history` and `yo uninstall`.
 
 ## Good to know
 
-- **Tests gate releases.** Your spec names the test command, and a deploy command if you want one. Yo does not ship while the tests fail.
-- **Protect.** A `- Protect:` line in the spec lists folders and commands Yo must never touch. It is a tripwire, not a sandbox.
-- **Phone.** With Claude Code Remote Control, set `"relay": true` in `.yo/config.json` to see Yo's answers.
-- **Uninstall** takes out Yo's files, its parts of `SPEC.md` and `CLAUDE.md`, and its branches and tags. Your spec text and code stay, work found nowhere else is kept unless you say otherwise, and it offers to save your records first.
+- **Tests gate releases.** Yo does not ship while your tests fail.
+- **Protect.** A `- Protect:` line in the spec lists what Yo must never touch. It is a tripwire, not a sandbox.
+- **Phone.** For Claude Code Remote Control, set `"relay": true` in `.yo/config.json`.
+- **Uninstall** removes Yo and keeps your code and spec text.
+
+## Why call it yo?
+
+It's two letters, and it's how you greet a friend. Say `/yo`, and Claude already knows what you've been talking about.
 
 ## License
 

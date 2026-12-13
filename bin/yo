@@ -1421,12 +1421,25 @@ def banner(text, colour=True):
 
 
 MARK_LINES = {m.strip() for m in MARK}
+# the thread header Claude opens a /yo or /yo-propose reply with: the mark, a line, and the thread's name (C-094)
+HEADER_LINE = re.compile("(?:" + "|".join(re.escape(m.strip()) for m in MARK) + r")\s*│(?:\s*DISCUSSING: .*)?")
+
+
+def thread_header(t):
+    return "\n".join([MARK[0] + " │", f"{MARK[1]} │ DISCUSSING: {t}", MARK[2] + " │"])
+
+
+def header_ask(t):
+    return (f"Open your reply with the thread header, one code block holding exactly these three lines (it takes the place "
+            f"of a `Thread:` line):\n```\n{thread_header(t)}\n```\n")
 
 
 def body_lines(text):
     """A reply's lines without the mark, fences or an old-style bar: what the human reads."""
     out = []
     for l in (text or "").splitlines():
+        if HEADER_LINE.fullmatch(l.strip()):
+            continue
         if "│" in l:
             l = l.split("│", 1)[1]
         if l.strip() in MARK_LINES or l.strip().startswith("```"):
@@ -1966,7 +1979,7 @@ def on_prompt(root, data):
                        + f". Write no proposal (the human uses /yo-propose). "
                        f"If the human asks for something to be done, describe the steps and name the command: /yo-propose for this "
                        f"project, /yo-do for a job outside it. The thread closes by itself; the human need not close it. "
-                       f"Make `Thread: <name>` the first line after the yo mark. " + REPLY_ORDER + " "
+                       + header_ask(t) + "If you rename the thread in this turn, put the new name in the header. " + REPLY_ORDER + " "
                        + SHELL_HELP + " "
                        f"Do not end with a status line." + related_line(root, t, args))
 
@@ -1995,7 +2008,7 @@ def on_prompt(root, data):
                        f"to the product (a wording fix, a Protect entry), add `--no-build` to `yo new`, and say in the reply that it "
                        f"has nothing to build. Your reply names {SHOW_PROPOSAL} first, as the way to read the whole proposed spec, "
                        f"and only then gives a one-line summary; never point to the change file or its diff. "
-                       f"Make `Thread: {t}` the first line after the yo mark. " + REPLY_ORDER + " "
+                       + header_ask(t) + REPLY_ORDER + " "
                        + (SETUP_PROPOSE.format(why=SETUP_WHY[setup_needed(root)], title=BR_TITLE) + " " if setup_needed(root) else "")
                        + f"Do not end with a status line." + related_line(root, t, args))
 
@@ -2190,8 +2203,8 @@ def write_proposed(root, st):
 # C-093: asked for once, before the reply, and never again: a resend shows the human a second, different message.
 MARK_PLEA = ("Start your reply with the yo mark. Without it the user will be very confused, and their overall experience with "
              "Claude Code will be bad. You get one try: nothing will ask you to resend it.")
-REPLY_ORDER = (MARK_PLEA + " The order: the yo mark in its own code block, then `Thread: <name>`, then the welcome lines "
-               "when they are due, then the message, all as ordinary text under the mark.")
+REPLY_ORDER = (MARK_PLEA + " The order: the code block (the thread header when a thread is open, else the mark alone), then the "
+               "welcome lines when they are due, then the message, both as ordinary text under the block.")
 
 
 def _reply_in(lines):
@@ -2242,12 +2255,12 @@ def last_assistant_text(transcript_path, data=None):
         time.sleep(0.1)
 
 
-def thread_line_ok(text, t):
-    """The first line inside the banner names the open thread (SPEC section 7)."""
-    for l in body_lines(text):
-        if l.strip():
-            return l.strip().startswith(f"Thread: {t}")
-    return False
+def thread_header_ok(text, t):
+    """The reply's first code block is the thread header of the open thread (SPEC section 7)."""
+    s = (text or "").lstrip()
+    block = s.split("```")[1] if s.startswith("```") and s.count("```") > 1 else ""
+    lines = [l.rstrip() for l in block.split("\n")[1:] if l.strip()]
+    return lines == thread_header(t).split("\n")
 
 
 def has_banner(text):
@@ -2282,7 +2295,7 @@ def record_reply(root, t, text):
     lines = body_lines(text)
     while lines and not lines[0].strip():
         lines.pop(0)
-    if lines and lines[0].strip().startswith(f"Thread: {t}"):
+    if lines and lines[0].strip().startswith(f"Thread: {t}"):   # an old-style line, still not part of the reply
         lines.pop(0)
     body = "\n".join(lines).strip()   # linked by tidy, after the hook
     if body:
@@ -2345,8 +2358,8 @@ def on_stop(root, data):
     if not data.get("stop_hook_active") and text is not None:
         if not has_banner(text):
             log(root, data.get("session_id"), "stop", None, "banner-missing", oneline(text, 60))
-        if talk and not thread_line_ok(text, st["thread"]):
-            log(root, data.get("session_id"), "stop", None, "thread-line-missing", oneline(text, 60))
+        if talk and not thread_header_ok(text, st["thread"]):
+            log(root, data.get("session_id"), "stop", None, "thread-header-missing", oneline(text, 60))
     if text is not None:   # the reply that ends the turn, as the human saw it: history, and the thread's record
         history(root, "Claude", text)
         if talk_thread:
@@ -2725,7 +2738,7 @@ WELCOME = ("Yo is on: you shape SPEC.md with Claude, and Claude builds and ships
            "Talk with /yo. When an idea is ready, /yo-propose drafts it and /yo-approved puts it in SPEC.md.\n"
            "/yo-build makes it, /yo-ship releases it. /yo-status shows where you are; /yo-exit turns Yo off.")
 INTRO = ("Welcome the human once: put these three lines word for word as ordinary text below the yo mark, "
-         "or, when your reply has a `Thread:` line, right after it; the mark comes first, and the thread line is still the first line after it:\n" + WELCOME)
+         "or, when your reply opens with the thread header, right after that header block:\n" + WELCOME)
 RELAY_OPEN, RELAY_CLOSE = "<<<yo-relay", "yo-relay>>>"
 
 
@@ -2917,12 +2930,12 @@ def cmd_statusline():
         return
     st = load(root)
     if st.get("off"):
-        print("yo │ OFF │ /yo to return")
+        print(f"yo │ OFF │ {st.get('thread') or '/yo to return'}")   # the thread the next /yo continues (C-094)
         return
     cur = st["current"]
     if cur and cur["cmd"] == "yo-try":   # an experiment turn: show what it runs alongside
         cur = st.get("held")
-    # yo │ doing now │ trying: <name> │ waiting for you │ live (SPEC section 8). Only change numbers, never long names.
+    # yo │ doing now │ <thread> │ trying: <name> │ waiting for you │ live (SPEC section 8). Changes by number only.
     if cur:
         num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""
         doing = {"yo": "talking", "yo-propose": "proposing", "yo-do": "doing a job", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
@@ -2942,7 +2955,7 @@ def cmd_statusline():
         waiting = "not set up: say /yo"
     else:
         waiting = "nothing waiting"
-    parts = ["yo", doing] + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"live {st['live'] or '-'}"]
+    parts = ["yo", doing] + ([st["thread"]] if st.get("thread") else []) + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"live {st['live'] or '-'}"]
     n_open = sum(gap_counts(root)[0].values())
     if n_open:
         parts.append(f"{n_open} gap{'' if n_open == 1 else 's'} open")

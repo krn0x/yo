@@ -56,7 +56,7 @@ Two letters, easy to type: inside Claude Code you say `/yo`. And it is how you g
 You need Claude Code, git and Python 3.
 
 ```
-git clone https://github.com/kbrmimbyl/yo.git && yo/install.sh   # once: puts `yo` on your PATH
+git clone https://github.com/krn0x/yo.git && yo/install.sh   # once: puts `yo` on your PATH
 cd your-project && yo init                                       # sets Yo up in a project
 claude
 ```

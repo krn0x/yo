@@ -8,7 +8,7 @@ Make it unambiguous, at every moment, what the human is doing with Claude, and m
 
 What Yo adds to Claude, in one sentence (the README says it in plain words): Claude's memory is an unreviewed set of notes the model writes and consults at its own discretion; Yo adds a provenance-typed graph, written deterministically by hooks from the human's verbatim words and human-approved changes, versioned against one source of truth (`SPEC.md`), and injects each item's linked neighbours into the model's context on every command. Yo is about the spec: the conversation is always about what the product should do, and building and shipping exist only to make the product match it.
 
-The README is for someone deciding whether to try Yo. It is short and sells Yo as graph-driven development, with the author's own reasons for building it. It says nothing untrue or unchecked, holds nothing personal or machine-specific, describes only what works today, and lists only the commands a person types. It installs from `https://github.com/krn0x/yo.git`. The examples in the public files (README, this spec, tests) use made-up names.
+The README is for someone deciding whether to try Yo. It is short and sells Yo as graph-driven development. It opens with the problem: people are poor at telling AI what they want and AI is poor at guessing it, so both need a defined way of working, which Yo gives. It speaks about the problem and the product, not about a person: no "I" and no story. Near the top a picture shows work before and after Yo, with every step, in a light and a dark version kept in `docs/images/`. Its sections, in order: install; what the first `/yo` finds in a project; from idea to release; the knowledge graph; why another spec-driven tool, naming no other tool; commands; good to know; why the name; license. It says nothing untrue or unchecked, holds nothing personal or machine-specific, describes only what works today, and lists only the commands a person types. It installs from `https://github.com/krn0x/yo.git`. The examples in the public files (README, this spec, tests) use made-up names.
 
 ## 2. Principles
 
@@ -368,6 +368,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-088]] Public launch: graph-led README, a thorough uninstall, Apache 2.0 license, made-up example names
 - [[C-089]] Install address is github.com/krn0x/yo
 - [[C-090]] README sells Yo with the author's story, keeping graph-driven development
+- [[C-091]] README opens with the problem and shows work before and after Yo
 
 ## 15. Build, test and ship
 
@@ -375,7 +376,7 @@ This repository is Yo itself; its product is `bin/yo`, `template/` and `install.
 
 ### Build
 
-No compile step, because `bin/yo` is a script. `/yo-build` edits the product (`bin/yo`, `template/`, `tests/`, `README.md`). Half of Yo's behaviour is text that `yo init` copies into a project (command files, `rules.template.md`, the `CLAUDE.md` block, the runbook), so a build that changes a command or a rule updates those texts and the README with it.
+No compile step, because `bin/yo` is a script. `/yo-build` edits the product (`bin/yo`, `template/`, `tests/`, `README.md`, `docs/images/`). Half of Yo's behaviour is text that `yo init` copies into a project (command files, `rules.template.md`, the `CLAUDE.md` block, the runbook), so a build that changes a command or a rule updates those texts and the README with it.
 
 ### Test
 

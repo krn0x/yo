@@ -15,7 +15,7 @@ The README is for someone deciding whether to download Yo and learning to use it
 3. **The knowledge graph**, the thing Yo leads with: its nodes, its links and how they are used, said exactly. On each `/yo`, `/yo-propose` and `/yo-build`, Claude is given the names of up to eight related items, found by links and then by shared words, and opens the ones that matter. It is not a search by meaning. It stays on the user's machine, so people who clone the repo do not get it.
 4. **Yo, OpenSpec and Spec Kit**: a short comparison of what each keeps, whether conversations are recorded, whether past history reaches the agent by itself, and which agents each runs with (Yo: Claude Code only). Claims about other tools are checked against their own documentation before release, say "not described" where the documentation is silent, and do not call hooks or recorded rejections unique to Yo.
 5. **Why "yo"?**: two letters, easy to type (`/yo` inside Claude Code), and a friendly hello: you say "yo!" to Claude.
-6. Install, with the public address (`git clone https://github.com/kbrmimbyl/yo.git`), and the commands. The `yo` commands it lists are only the ones a person types in a terminal and uses now and then: `yo init`, `yo init --update`, `yo self-update`, `yo --version`, `yo uninstall`, `yo show-proposal`, `yo gaps` and `yo history`. The rest of the `yo` subcommands exist for Claude and the scripts, and the README does not say that they exist. It describes what is live: a build is committed on its own branch and read with `git diff <main>...build/C-n`, ship deletes the merged build branch, a first release is undone with an offered undo, and setup happens in the first `/yo`, never in `yo init`.
+6. Install, with the public address (`git clone https://github.com/krn0x/yo.git`), and the commands. The `yo` commands it lists are only the ones a person types in a terminal and uses now and then: `yo init`, `yo init --update`, `yo self-update`, `yo --version`, `yo uninstall`, `yo show-proposal`, `yo gaps` and `yo history`. The rest of the `yo` subcommands exist for Claude and the scripts, and the README does not say that they exist. It describes what is live: a build is committed on its own branch and read with `git diff <main>...build/C-n`, ship deletes the merged build branch, a first release is undone with an offered undo, and setup happens in the first `/yo`, never in `yo init`.
 7. License.
 8. As the very last line of the file, and nowhere else: a note that this is not Yeoman, whose command is also `yo`.
 
@@ -377,6 +377,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-085]] Yo gets a version number, starting at 0.1, shown by yo --version and /yo-status
 - [[C-087]] Fewer and quieter held-back commands under /yo, and tests delete their temp folders
 - [[C-088]] Public launch: graph-led README, a thorough uninstall, Apache 2.0 license, made-up example names
+- [[C-089]] Install address is github.com/krn0x/yo
 
 ## 15. Build, test and ship
 

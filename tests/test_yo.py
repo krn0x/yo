@@ -226,7 +226,7 @@ class Flow(unittest.TestCase):
         self.prompt("/yo first"); self.newp("A change")                                # makes C-001
         self.hook("stop", last_assistant_message=self.MARKED + f"Thread: {self.state()['thread']}\nDrafted C-001, see [[C-001]] too.")
         f = item_text = (self.d / f".yo/threads/{self.nm('first')}/{self.nm('first')}.md").read_text()
-        self.assertIn("Drafted [[C-001]], see [[C-001]] too.", f)
+        self.assertIn("Drafted C-001, see [[C-001]] too.", f)   # C-092: a link is written once per entry
         self.assertEqual(self.run_cl("check").strip(), "ok")
 
     def test_no_mark_while_off(self):
@@ -2221,6 +2221,74 @@ class UninstallC088(unittest.TestCase):
         self.assertIn("not committed, because you had uncommitted changes there: SPEC.md", out)
         self.assertIn("SPEC.md", self.sh("git", "status", "--porcelain"))
         self.assertNotIn("yo-sources", (self.d / "SPEC.md").read_text())
+
+
+class RecallC092(Flow):
+    def reply(self, text):
+        self.hook("stop", last_assistant_message=Flow.MARKED + f"Thread: {self.state()['thread']}\n{text}")
+
+    def thread(self):
+        return self.d / ".yo/threads" / self.state()["thread"] / f"{self.state()['thread']}.md"
+
+    def test_names_in_replies_and_messages_become_links_that_count(self):
+        self.prompt("/yo-park-it defect: export button crashes"); self.hook("stop")
+        self.prompt("/yo look at export-button-crashes and SPEC.md")
+        self.reply("See `[[export-button-crashes]]` in `yo show export-button-crashes`.")
+        t = self.thread().read_text()
+        self.assertIn("> look at export-button-crashes and SPEC.md\nLinks: ", t)        # the human's words stay
+        self.assertIn("[[SPEC]]", t)
+        self.assertIn("See [[export-button-crashes]] in `yo show export-button-crashes`.", t)
+        self.assertIn(self.state()["thread"], self.run_cl("links", "export-button-crashes"))
+
+    def test_a_job_has_a_note_with_what_it_did(self):
+        self.prompt("/yo a box"); self.hook("stop")
+        o = self.prompt("/yo-do build the box")
+        job = "yo-do-build-the-box"
+        p = self.d / ".yo/jobs" / f"{job}.md"
+        self.assertIn("status: open", p.read_text())            # there before anything runs
+        self.assertIn(job, json.dumps(o))
+        self.hook("pretool", tool_name="Bash", tool_input={"command": "[[ -d x ]] && echo hi"})
+        self.hook("pretool", tool_name="Write", tool_input={"file_path": f"/tmp/{job}/Dockerfile"})
+        self.reply("Made the box.")
+        t = p.read_text()
+        for want in ("status: done", "> build the box", "[[ -d x ]] && echo hi", f"- wrote /tmp/{job}/Dockerfile", "Made the box."):
+            self.assertIn(want, t)
+        for line in t.splitlines():
+            if line.startswith("## "):
+                self.assertRegex(line, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+        self.assertIn(f"[[{job}]]", self.thread().read_text())
+        self.run_cl("index"); self.assertIn("## Jobs", (self.d / ".yo/INDEX.txt").read_text())
+        self.assertEqual(self.run_cl("check").strip(), "ok")
+
+    def test_the_map_follows_links_two_steps(self):
+        self.prompt("/yo a sandbox for trials"); self.newp("Trials run in a sandbox"); self.hook("stop")
+        first = self.state()["thread"]
+        self.prompt("/yo-park-it"); self.hook("stop")
+        self.prompt("/yo-park-it defect: zebra stripes"); self.hook("stop")
+        self.hook("stop")
+        self.prompt("/yo the scripts"); self.reply("They follow C-001.")
+        self.prompt("/yo-park-it"); self.hook("stop")
+        a = self.prompt("/yo what about the zebra sandbox")["hookSpecificOutput"]["additionalContext"]
+        m = a.split("related:", 1)[1]
+        self.assertIn(first, m); self.assertIn("C-001", m); self.assertIn("zebra-stripes", m)
+        self.assertLessEqual(len([l for l in m.splitlines() if l.startswith("- ")]), 8)
+
+    def test_update_relinks_old_records_and_recovers_jobs(self):
+        self.prompt("/yo-park-it defect: export button crashes"); self.hook("stop")
+        (self.d / ".yo/changes/C-007.md").write_text("---\nid: C-007\ntype: change\nstatus: live\ndate: 2026-01-01\n---\n"
+                                                     "## Build\nFixed `export-button-crashes`.\n")
+        with open(self.d / ".yo/log.tsv", "a") as f:
+            f.write("2026-01-02T03:04:05\ts0\tyo-do\t-\taccepted\t/yo-do tidy the shed\n")
+        sj = self.d / ".yo/state.json"; j = self.state(); j["relinked"] = False; sj.write_text(json.dumps(j))
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)
+        c = (self.d / ".yo/changes/C-007.md").read_text()
+        self.assertIn("## Build\nFixed [[export-button-crashes]].", c)          # linked; the old heading is not rewritten
+        job = (self.d / ".yo/jobs/yo-do-tidy-the-shed.md").read_text()
+        self.assertIn("were not recorded", job); self.assertIn("2026-01-02 03:04", job)
+
+
+for _n in [n for n in vars(Flow) if n.startswith("test_")]:
+    setattr(RecallC092, _n, None)   # only the tests above belong to recall
 
 
 class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md

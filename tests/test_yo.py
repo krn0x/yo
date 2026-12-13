@@ -232,9 +232,9 @@ class Flow(unittest.TestCase):
     def test_no_mark_while_off(self):
         self.prompt("/yo-exit")
         o = self.hook("stop", last_assistant_message=self.MARKED + "hello")
-        self.assertEqual(o["decision"], "block"); self.assertIn("plain text", o["reason"])
+        self.assertIsNone(o)                                                          # C-093: logged, never resent
+        self.assertIn("banner-while-off", (self.d / ".yo/log.tsv").read_text())
         self.assertIsNone(self.hook("stop", last_assistant_message="hello"))
-        self.assertIsNone(self.hook("stop", last_assistant_message=self.MARKED + "x", stop_hook_active=True))
 
     def test_a_bare_yo_thread_gets_its_new_name_as_title(self):
         self.prompt("/yo"); t = self.state()["thread"]
@@ -1026,9 +1026,9 @@ class Flow(unittest.TestCase):
         self.relay_on()
         good = "```\n\u2577 \u2577\u256d\u2500\u256e\n\u2570\u2500\u2524\u2570\u2500\u256f\n\u2570\u2500\u256f\n```\nhi"
         self.assertIsNone(ask(good))
-        self.assertIsNotNone(ask("hi\n```\n\u2577 \u2577\u256d\u2500\u256e\n```"))            # the mark must come first
-        o = ask("Plain words, no banner."); self.assertEqual(o["decision"], "block"); self.assertIn("banner", o["raw"])
-        self.assertIsNone(self.hook("stop", transcript_path=str(tp), stop_hook_active=True))   # asked once per turn
+        self.assertIsNone(ask("hi\n```\n\u2577 \u2577\u256d\u2500\u256e\n```"))               # the mark must come first:
+        self.assertIn("banner-missing", (self.d / ".yo/log.tsv").read_text())                 # a late one is a miss
+        self.assertIsNone(ask("Plain words, no banner."))                                    # C-093: never resent
         self.assertIn("banner-missing", (self.d / ".yo/log.tsv").read_text())
         tool_only = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}})
         tp.write_text(tool_only + "\n"); self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
@@ -1037,6 +1037,16 @@ class Flow(unittest.TestCase):
         self.assertIsNotNone(ask("Something else."))                                            # a relay must repeat the result
         self.assertIsNone(ask(o["raw"]))                                                          # plain confirmation: accepted
         self.assertIsNone(ask("Plain words while off."))                                         # no banner is wanted while off
+
+    def test_a_missed_mark_or_thread_line_is_logged_and_the_reply_stands(self):
+        ctx = self.prompt("/yo a topic")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("You get one try", ctx); self.assertIn("very confused", ctx)
+        self.assertIsNone(self.hook("stop", last_assistant_message="Plain answer kept."))
+        log = (self.d / ".yo/log.tsv").read_text()
+        self.assertIn("banner-missing", log); self.assertIn("thread-line-missing", log)
+        t = self.state()["thread"]
+        self.assertIn("Plain answer kept.", (self.d / f".yo/threads/{t}/{t}.md").read_text())
+        self.assertIn("You get one try", (self.d / ".yo/rules.md").read_text())
 
     def test_exit_confirmation_has_no_banner(self):
         o = self.prompt("/yo-exit"); self.assertNotIn("\u2502", o["raw"]); self.assertTrue(o["raw"].startswith("\u2713 Yo is OFF"))
@@ -1335,7 +1345,7 @@ class Flow(unittest.TestCase):
         say = lambda first: tp.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text",
                   "text": "```\n╷ ╷╭─╮ │ " + first + "\n╰─┤╰─╯ │ hi\n```"}]}}) + "\n")
         say("hi there"); o = self.hook("stop", transcript_path=str(tp))
-        self.assertEqual(o["decision"], "block"); self.assertIn("Thread: clone-setup", o["reason"])
+        self.assertIsNone(o); self.assertIn("thread-line-missing", (self.d / ".yo/log.tsv").read_text())   # C-093
         self.prompt("/yo more"); say("Thread: clone-setup"); self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
         self.prompt("/yo again")                                                         # not the opening turn: no renaming
         r = subprocess.run([sys.executable, str(self.cl), "name", "clone-setup", "other-name"], cwd=self.d, capture_output=True, text=True)

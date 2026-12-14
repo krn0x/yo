@@ -3,6 +3,8 @@
 #        .yo/scripts/ship.sh 1.0        in the Yo repo only: give this release that version number
 #        .yo/scripts/ship.sh rollback   revert the live change and make the previous one live again
 #        .yo/scripts/ship.sh undo-first [--show]   take the main branch back before the first release and remove its tag
+#        .yo/scripts/ship.sh undo       take back a half-done release of which nothing has left this machine
+# Safe to run again: a release or rollback that stopped partway is finished, and steps already done are skipped.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 CL=.yo/scripts/yo
@@ -12,6 +14,25 @@ MAIN=$($CL get main)
 git rev-parse --verify -q "refs/heads/$MAIN" >/dev/null || { echo "the main branch '$MAIN' does not exist: create it, or set \"main\" in .yo/config.json"; exit 1; }
 if [ -x .yo/scripts/deploy.sh ]; then
   hit=$($CL check-protect .yo/scripts/deploy.sh) || { echo "deploy.sh names the protected $hit: not shipping"; exit 1; }
+fi
+# Each step is noted in .yo/releasing.txt, so a release that stops partway can be finished or taken back.
+note() { echo "$*" > .yo/releasing.txt; }
+trap 'rc=$?; [ $rc -eq 0 ] || $CL half-release >&2 || true' EXIT
+if [ -f .yo/releasing.txt ] && git rev-parse -q --verify MERGE_HEAD >/dev/null; then git merge --abort; fi
+if [ "${1:-}" = undo ]; then
+  rel=""; [ -f .yo/releasing.txt ] && read -r rel _ < .yo/releasing.txt
+  merge=""; [ -n "$rel" ] && [ "$rel" != rollback ] && merge=$($CL release-merge "$rel")
+  [ -n "$merge" ] || { echo "no release is half done: nothing to undo"; exit 1; }
+  [ -z "$($CL left-machine)" ] || { echo "something may have left this machine: finish with ship.sh, then roll back"; exit 1; }
+  [ "$(git rev-parse "$MAIN")" = "$merge" ] || { echo "$MAIN has moved on since $rel was merged: not rewriting it"; exit 1; }
+  [ -z "$(git status --porcelain -- . ':(exclude).yo' ':(exclude)VERSION')" ] || { echo "uncommitted product files: not rewriting $MAIN"; exit 1; }
+  git checkout -q "$MAIN"
+  git rev-parse --verify -q "refs/heads/build/$rel" >/dev/null || git branch "build/$rel" "$merge^2"
+  git reset -q --hard "$merge^1"
+  git tag -d "$rel" >/dev/null 2>&1 || true
+  $CL restore >/dev/null
+  $CL release-undone "$rel"
+  exit 0
 fi
 # Yo's own state (.yo/) is never committed: it is kept out of git, so the tree is clean when this ends.
 commit_state() { :; }
@@ -34,48 +55,76 @@ if [ "${1:-}" = undo-first ]; then
   exit 0
 fi
 if [ "${1:-}" = rollback ]; then
-  live=$($CL get live); target=$($CL get rollback-target)
+  live=$($CL get live); target=$($CL get rollback-target); was=""; step=""
+  [ -f .yo/releasing.txt ] && read -r was l tg step < .yo/releasing.txt
+  if [ "$was" = rollback ]; then live=$l; target=$tg; else step=""; fi   # one stopped partway is finished
   [ -n "$live" ] || { echo "nothing live"; exit 1; }
   [ -n "$target" ] || { echo "$live is the first release, so there is no earlier version to go back to. To take $MAIN back before it, run: .yo/scripts/ship.sh undo-first"; exit 1; }
   git checkout "$MAIN"
-  # Reverse the product files of the live merge only. A plain `git revert -m 1` would also revert the
-  # .yo/ records and SPEC.md, which later commits have changed, and conflict with them.
-  patch_file=$(mktemp)
-  git diff "$live^1" "$live" -- . ':(exclude).yo' ':(exclude)SPEC.md' > "$patch_file"
-  [ -s "$patch_file" ] || { echo "nothing to roll back in $live"; exit 1; }
-  git apply -R --index "$patch_file"
-  git commit -q -m "rollback $live (back to $target)"
+  msg="rollback $live (back to $target)"
+  if [ -z "$(git log "$MAIN" -n 200 --format=%s | grep -xF "$msg" || true)" ]; then
+    note "rollback $live $target"
+    # Reverse the product files of the live merge only. A plain `git revert -m 1` would also revert the
+    # .yo/ records and SPEC.md, which later commits have changed, and conflict with them.
+    patch_file=$(mktemp)
+    git diff "$live^1" "$live" -- . ':(exclude).yo' ':(exclude)SPEC.md' > "$patch_file"
+    [ -s "$patch_file" ] || { echo "nothing to roll back in $live"; exit 1; }
+    if git apply -R --index --check "$patch_file" 2>/dev/null; then git apply -R --index "$patch_file"
+    elif ! git apply --cached --check "$patch_file" 2>/dev/null; then echo "the rollback does not apply to $MAIN as it is now"; exit 1; fi
+    git commit -q -m "$msg"
+  fi
   $CL restore >/dev/null   # git may have removed Yo's command files
-  run_step deploy "$target"
+  if [ "$step" != deployed ] && [ -x .yo/scripts/deploy.sh ]; then
+    note "rollback $live $target deploying"; run_step deploy "$target"; note "rollback $live $target deployed"
+  fi
   $CL ship-done "$target" --rollback-of "$live"
   commit_state "work: $target live (rolls back $live)"
   exit 0
 fi
 asked=""
 if [[ "${1:-}" =~ ^[0-9]+\.[0-9]+$ ]]; then asked=$1; shift; fi
-cand=$($CL get candidate)
-[ -n "$cand" ] || { echo "no candidate"; exit 1; }
-[ -z "${1:-}" ] || [ "$1" = "$cand" ] || { echo "the candidate is $cand, not $1"; exit 1; }
-# A candidate must carry product commits: refuse an empty branch, and uncommitted product files.
-[ -z "$(git status --porcelain -- . ':(exclude).yo')" ] || { echo "uncommitted product files: commit them on build/$cand first"; exit 1; }
-git diff --quiet "$MAIN...build/$cand" -- . ':(exclude).yo' ':(exclude)SPEC.md' && { echo "build/$cand has no product commits"; exit 1; }
-[ -x .yo/scripts/test.sh ] || { echo "no test step: add a line \`- Test: \`the command\`\` (or \`- Test: none\`) to the Test part of Build, test and ship in SPEC.md"; exit 1; }
-git merge-base --is-ancestor "$MAIN" "build/$cand" || { echo "$MAIN has moved since build/$cand was made: rebuild (or merge $MAIN into build/$cand) so the shipped tree is the tested one"; exit 1; }
-git checkout -q "build/$cand"
-run_step test || { echo "the tests failed on build/$cand: not shipping"; $CL baseline-known; exit 1; }
-git checkout "$MAIN"
-version=$($CL release-version "$asked")   # empty outside the Yo repo; refuses a number already used
-git merge --no-ff "build/$cand" -m "ship $cand"
-if [ -n "$version" ]; then   # the release sets the number, in the release commit itself
-  echo "$version" > VERSION
-  git add VERSION
-  git diff --cached --quiet || git commit -q --amend --no-edit
-  echo "Yo version $version"
+rel=""; step=""; merge=""
+[ -f .yo/releasing.txt ] && read -r rel step < .yo/releasing.txt
+[ -n "$rel" ] && [ "$rel" != rollback ] && merge=$($CL release-merge "$rel")
+if [ -n "$merge" ]; then   # a release that stopped after the merge: go on from there
+  cand=$rel
+  git checkout -q "$MAIN" 2>/dev/null || { git checkout -q -- VERSION && git checkout -q "$MAIN"; }
+else
+  step=""
+  cand=$($CL get candidate)
+  [ -n "$cand" ] || { echo "no candidate"; exit 1; }
+  [ -z "${1:-}" ] || [ "$1" = "$cand" ] || { echo "the candidate is $cand, not $1"; exit 1; }
+  # A candidate must carry product commits: refuse an empty branch, and uncommitted product files.
+  [ -z "$(git status --porcelain -- . ':(exclude).yo')" ] || { echo "uncommitted product files in your folder: commit or stash them first"; exit 1; }
+  git diff --quiet "$MAIN...build/$cand" -- . ':(exclude).yo' ':(exclude)SPEC.md' && { echo "build/$cand has no product commits"; exit 1; }
+  [ -x .yo/scripts/test.sh ] || { echo "no test step: add a line \`- Test: \`the command\`\` (or \`- Test: none\`) to the Test part of Build, test and ship in SPEC.md"; exit 1; }
+  git merge-base --is-ancestor "$MAIN" "build/$cand" || { echo "$MAIN has moved since build/$cand was made: merge $MAIN into it in .yo/build/$cand/tree and test there, so the shipped tree is the tested one"; exit 1; }
+  git checkout -q --detach "build/$cand"   # the build's own folder holds the branch
+  run_step test || { git checkout -q "$MAIN"; echo "the tests failed on build/$cand: not shipping"; $CL baseline-known; exit 1; }
+  git checkout "$MAIN"
+  $CL release-version "$asked" >/dev/null   # refuses a number already used, before anything changes
+  note "$cand merging"
+  git merge --no-ff "build/$cand" -m "ship $cand"
 fi
-git tag "$cand"
+if ! git rev-parse -q --verify "refs/tags/$cand" >/dev/null; then
+  version=$($CL release-version "$asked")   # empty outside the Yo repo
+  if [ -n "$version" ] && [ "$(git show HEAD:VERSION 2>/dev/null)" != "$version" ]; then   # the release sets the number, in the release commit itself
+    echo "$version" > VERSION
+    git add VERSION
+    git commit -q --amend --no-edit
+  fi
+  [ -z "$version" ] || echo "Yo version $version"
+  git tag "$cand"
+fi
 $CL restore >/dev/null   # a merge that untracks Yo files deletes them from disk
-run_step deploy "$cand"
-# Tidy: the merged build branch is only a name now; the commits stay in $MAIN, the tag marks the release (git refuses an unmerged branch).
+if [ "$step" != deployed ]; then
+  [ "$step" = deploying ] || note "$cand tagged"
+  if [ -x .yo/scripts/deploy.sh ]; then note "$cand deploying"; run_step deploy "$cand"; note "$cand deployed"; fi
+fi
+# Tidy: the build's folder goes, and the merged build branch is only a name now; the commits stay in $MAIN, the tag
+# marks the release (git refuses an unmerged branch).
+git worktree remove --force ".yo/build/$cand/tree" >/dev/null 2>&1 || true
+git worktree prune
 git branch -d "build/$cand" >/dev/null 2>&1 || true
 $CL ship-done "$cand"
 commit_state "work: $cand live"

@@ -5,7 +5,7 @@ argument-hint: [anything you want to say]
 ---
 /yo-ship $ARGUMENTS
 
-0. Read the human's sentence, if any, and do what it says (ship, go on, change course, roll back, or stop). A bare `/yo-ship` ships the candidate. A rollback or anything unclear is confirmed first: say what you understood and stop. To stop, run `.yo/scripts/yo stop <C>`.
+0. Read the human's sentence, if any, and do what it says (ship, go on, change course, roll back, or stop). A bare `/yo-ship` ships the candidate. A rollback or anything unclear is confirmed first: say what you understood and stop. To stop, run `.yo/scripts/yo stop <C>`. When the `[yo]` line says a release is half done, say so and finish it, or, on a sentence asking to undo it, confirm first and then run `.yo/scripts/ship.sh undo` (only while nothing has left the machine). The script is safe to run again.
 1. State what ships: the spec delta since the last release, linking the real change (for example `[[C-012]]`, never a placeholder).
    In the Yo repo only, name the version this release gets (the `[yo]` line says it) before releasing; when the sentence names one (`/yo-ship 1.0`), run `.yo/scripts/ship.sh 1.0`.
 2. Run the script from the `[yo]` context line (`.yo/scripts/ship.sh`, or `.yo/scripts/ship.sh rollback`); steps are in `.yo/RUNBOOK.md`. Yo's own state is kept out of git, so the script commits none. If it fails, stop and report; do not hand-edit state.

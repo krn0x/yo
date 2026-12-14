@@ -593,12 +593,17 @@ class Flow(unittest.TestCase):
         self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live -")
         today = datetime.date.today().isoformat()
         self.prompt("/yo a rather long topic about many things")
-        out = line(); self.assertNotIn(today, out); self.assertNotIn("thread", out)      # never a long name, no thread field
-        self.assertEqual(out, "yo \u2502 talking \u2502 nothing waiting \u2502 live -")            # never "yo \u2502 yo"
-        self.hook("stop"); self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live -")
+        name = self.state()["thread"]; out = line(); self.assertNotIn(today, out)
+        self.assertEqual(out, f"yo \u2502 talking \u2502 {name} \u2502 nothing waiting \u2502 live -")   # the bare name, never "yo \u2502 yo"
+        self.hook("stop"); self.assertEqual(line(), f"yo \u2502 idle \u2502 {name} \u2502 nothing waiting \u2502 live -")
+        self.prompt("/yo-exit"); self.assertEqual(line(), f"yo \u2502 OFF \u2502 {name}")          # seen before the next /yo
+        self.prompt("/yo back"); self.hook("stop"); self.prompt("/yo-park-it")
+        self.assertEqual(line(), "yo \u2502 idle \u2502 nothing waiting \u2502 live -")
+        self.prompt("/yo-exit"); self.assertEqual(line(), "yo \u2502 OFF \u2502 /yo to return")
+        self.prompt("/yo again"); self.hook("stop"); name = self.state()["thread"]
         self.newp("a change"); new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(new)); self.hook("stop")
-        self.assertEqual(line(), "yo \u2502 idle \u2502 C-001 proposed: approve or reject \u2502 live -")
+        self.assertEqual(line(), f"yo \u2502 idle \u2502 {self.state()['thread']} \u2502 C-001 proposed: approve or reject \u2502 live -")
         self.prompt("/yo-approved")
         self.assertEqual(line(), "yo \u2502 idle \u2502 C-001 approved: ready to build \u2502 live -")
         self.prompt("/yo-build"); out = line()                                               # running: the mode, not a queue
@@ -794,9 +799,18 @@ class Flow(unittest.TestCase):
 
     def _git(self, *a): return subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
 
-    def test_welcome_goes_after_the_thread_line(self):
+    def test_recorded_replies_keep_their_bars(self):   # C-095
+        self.prompt("/yo a topic")
+        text = "yo \u2502 idle \u2502 live -\n\u2502 a \u2502 b \u2502"
+        self.hook("stop", last_assistant_message=self.MARKED + text)
+        t = self.state()["thread"]
+        for f in (f".yo/threads/{t}/{t}.md", ".yo/HISTORY.txt"):
+            self.assertIn(text, (self.d / f).read_text())
+
+    def test_welcome_goes_after_the_thread_header(self):
         ctx = self.prompt("/yo hi")["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("right after it", ctx); self.assertIn("`Thread:` line", ctx)
+        self.assertIn("right after that header block", ctx)
+        self.assertIn(f"\u2570\u2500\u2524\u2570\u2500\u256f \u2502 DISCUSSING: {self.state()['thread']}", ctx)
 
     def test_passing_build_commits_only_what_it_wrote_on_its_branch(self):
         (self.d / "mine.txt").write_text("the human's own\n")
@@ -1038,12 +1052,12 @@ class Flow(unittest.TestCase):
         self.assertIsNone(ask(o["raw"]))                                                          # plain confirmation: accepted
         self.assertIsNone(ask("Plain words while off."))                                         # no banner is wanted while off
 
-    def test_a_missed_mark_or_thread_line_is_logged_and_the_reply_stands(self):
+    def test_a_missed_mark_or_thread_header_is_logged_and_the_reply_stands(self):
         ctx = self.prompt("/yo a topic")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("You get one try", ctx); self.assertIn("very confused", ctx)
         self.assertIsNone(self.hook("stop", last_assistant_message="Plain answer kept."))
         log = (self.d / ".yo/log.tsv").read_text()
-        self.assertIn("banner-missing", log); self.assertIn("thread-line-missing", log)
+        self.assertIn("banner-missing", log); self.assertIn("thread-header-missing", log)
         t = self.state()["thread"]
         self.assertIn("Plain answer kept.", (self.d / f".yo/threads/{t}/{t}.md").read_text())
         self.assertIn("You get one try", (self.d / ".yo/rules.md").read_text())
@@ -1345,8 +1359,13 @@ class Flow(unittest.TestCase):
         say = lambda first: tp.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text",
                   "text": "```\n╷ ╷╭─╮ │ " + first + "\n╰─┤╰─╯ │ hi\n```"}]}}) + "\n")
         say("hi there"); o = self.hook("stop", transcript_path=str(tp))
-        self.assertIsNone(o); self.assertIn("thread-line-missing", (self.d / ".yo/log.tsv").read_text())   # C-093
-        self.prompt("/yo more"); say("Thread: clone-setup"); self.assertIsNone(self.hook("stop", transcript_path=str(tp)))
+        self.assertIsNone(o); self.assertIn("thread-header-missing", (self.d / ".yo/log.tsv").read_text())   # C-093
+        log = lambda: (self.d / ".yo/log.tsv").read_text().count("thread-header-missing")
+        self.prompt("/yo more"); before = log()
+        head = "```\n\u2577 \u2577\u256d\u2500\u256e \u2502\n\u2570\u2500\u2524\u2570\u2500\u256f \u2502 DISCUSSING: clone-setup\n\u2570\u2500\u256f    \u2502\n```\nhello there"
+        self.assertIsNone(self.hook("stop", last_assistant_message=head)); self.assertEqual(log(), before)
+        f = (self.d / ".yo/threads/clone-setup/clone-setup.md").read_text()
+        self.assertIn("\nhello there", f); self.assertNotIn("DISCUSSING", f)          # the header is not recorded
         self.prompt("/yo again")                                                         # not the opening turn: no renaming
         r = subprocess.run([sys.executable, str(self.cl), "name", "clone-setup", "other-name"], cwd=self.d, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)

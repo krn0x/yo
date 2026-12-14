@@ -263,6 +263,8 @@ def load(root):
     for k in ("current", "last_turn"):  # state saved before the rename
         if isinstance(st.get(k), dict) and st[k].get("cmd") in OLD:
             st[k]["cmd"] = OLD[st[k]["cmd"]]
+    h = st.get("held")
+    st["held"] = [h] if isinstance(h, dict) else (h or [])
     return st
 
 
@@ -351,15 +353,50 @@ def status_of(root, i):
     return read_fm(p)[0].get("status", "?") if p and p.exists() else "missing"
 
 
+# ---------------------------------------------------------------- unfinished commands
+# `current` is the command whose turn it is; `held` is the stack of unfinished commands put aside under it (SPEC section 6,
+# Running commands). A build or release stays unfinished until it is done; `paused` marks a command whose turn is over.
+
+LONG = ("yo-build", "yo-ship")           # unfinished across messages until done, failed or stopped
+ONE_TURN = ("yo", "yo-propose", "yo-do", "yo-try")
+
+
+def long_running(st):
+    """The unfinished build or release, wherever it is in the stack, or None."""
+    return next((c for c in [st.get("current"), *reversed(st.get("held") or [])] if c and c["cmd"] in LONG), None)
+
+
+def put_aside(st):
+    """The current command makes way for another: it stays unfinished, its turn is over."""
+    if st.get("current"):
+        st["held"] = (st.get("held") or []) + [dict(st["current"], paused=True)]
+        st["current"] = None
+
+
+def take_back(st):
+    """The command on top is over: what was under it is current again. A build or release then waits for the human."""
+    held = st.get("held") or []
+    c = held.pop() if held else None
+    if c and c["cmd"] in LONG:
+        c["awaiting"] = True
+    st["current"], st["held"] = c, held
+
+
+def finished(st, cmd, ident=None):
+    """A build or release ended: it leaves the stack, wherever it is."""
+    def match(c):
+        return bool(c) and c["cmd"] == cmd and ident in (None, c["id"])
+    if match(st.get("current")):
+        st["current"] = None
+    st["held"] = [c for c in st.get("held") or [] if not match(c)]
+
+
 # ---------------------------------------------------------------- status footer
 
 def legal(st, root):
-    cur = st["current"]
+    cur = long_running(st)
     if cur:
-        n = ["/yo-park-it", "/yo-status", "/yo-try"]
-        if cur.get("awaiting"):
-            n += [f"/{cur['cmd']} <your answer, or tell it to stop>"]
-        return n
+        return ["/yo", "/yo-try", "/yo-park-it", "/yo-status", "/yo-stop", f"/{cur['cmd']} <your answer, or tell it to stop>"]
     n = ["/yo", "/yo-try", "/yo-park-it", "/yo-status"]
     if st["thread"]:
         n.append("/yo-propose")
@@ -1327,7 +1364,7 @@ def build_done(root, st, bid, result):
         body = body.rstrip("\n") + "\n\nKnown from the baseline (failing before this build): " + (", ".join(b["failing"]) or "see .yo/baseline.log") + "\n"
     write_fm(item_path(root, bid), meta, body)
     info = commit_build(root, bid, meta) if result == "pass" else ""
-    st["current"] = None
+    finished(st, "yo-build", bid)
     save(root, st)
     return info
 
@@ -1401,14 +1438,15 @@ def release_undone(root, st, cid):
     """A half-done release was taken back (ship.sh undo): the build is ready to ship again."""
     set_meta(root, cid, status="built")
     st["candidate"] = cid
-    st["current"] = None
+    finished(st, "yo-ship")
     (Path(root) / WORK / "releasing.txt").unlink(missing_ok=True)
     save(root, st)
 
 
 def stop_all(root, st):
     """/yo-stop: end whatever is running or waiting, undo nothing, and say what is left (SPEC section 6)."""
-    ran = [c for c in (st["current"], st.get("held")) if c]
+    ran = [c for c in (st["current"], *reversed(st.get("held") or [])) if c]
+    ran = [c for c in ran if c["cmd"] != "yo"] or ran   # a talk about something unfinished is not worth naming
     out = []
     for c in ran:
         cmd, i = c["cmd"], c["id"]
@@ -1434,7 +1472,8 @@ def stop_all(root, st):
             out.append("Stopped this turn of /yo-try." + (f" The experiment {x} stays open: /yo-try goes on with it." if x else ""))
         else:
             out.append(f"Stopped /{cmd}. What it had written is left as it was.")
-    st["current"] = st["held"] = st["try_msg"] = None
+    st["current"] = st["try_msg"] = None
+    st["held"] = []
     save(root, st)
     if not ran:
         half = half_release(root)
@@ -1453,7 +1492,7 @@ def ship_done(root, st, vid, rollback_of=None):
     st["live"] = vid
     if not rollback_of:
         st["candidate"] = None
-    st["current"] = None
+    finished(st, "yo-ship")
     (Path(root) / WORK / "releasing.txt").unlink(missing_ok=True)
     save(root, st)
 
@@ -1464,7 +1503,7 @@ def undo_first(root, st, vid):
     if st["live"] == vid:
         st["live"] = None
     st["candidate"] = vid
-    st["current"] = None
+    finished(st, "yo-ship")
     save(root, st)
 
 
@@ -1490,8 +1529,9 @@ def rename_thread(root, st, old, new, sub="threads"):
     for k in ("thread", "nameable"):
         if st.get(k) == old:
             st[k] = new
-    if st.get("current") and st["current"].get("id") == old:
-        st["current"]["id"] = new
+    for c in [st.get("current"), *(st.get("held") or [])]:
+        if c and c.get("id") == old:
+            c["id"] = new
 
 
 TRY_SECTIONS = ("Outcome (one line), What was done, Where things are (paths to the code, outputs and data), How to continue "
@@ -1674,7 +1714,7 @@ def status_text(root, st):
         p = item_path(root, i) if i else None
         m = read_fm(p)[0] if p and p.exists() else {}
         return f"{i} ({m.get('status', '?')}) {m.get('title', '')}".strip()
-    cur, audit = st["current"], st.get("audit")
+    cur, audit = long_running(st) or st["current"], st.get("audit")
     return "\n".join([
         "Yo is " + ("OFF" if st.get("off") else "on"),
         f"thread:    {desc(st['thread']) if st['thread'] else 'none'}",
@@ -1924,9 +1964,11 @@ def on_prompt(root, data):
         # Not a human message: Claude Code reports a finished background task (a sub-agent). Let it through.
         # If it arrives after a turn-scoped command ended, reopen that command so its final answer is the one kept.
         lt = st.get("last_turn")
+        cur = st["current"]
+        if cur and cur["cmd"] in LONG and cur.pop("paused", None):
+            save(root, st)   # its own background work finished: the build or release goes on
         if lt and (not st["current"] or (lt["cmd"] == "yo-try" and st["current"]["cmd"] != "yo-try")):
-            if st["current"]:   # an experiment's background task finished while a build waits: hold the build
-                st["held"] = st["current"]
+            put_aside(st)   # an experiment's background task finished while a build waits: hold the build
             st["current"] = {"cmd": lt["cmd"], "id": lt["id"], "awaiting": False, "job": lt.get("job")}
             begin_turn(root, st)
             save(root, st)
@@ -1935,12 +1977,17 @@ def on_prompt(root, data):
     if st.get("last_turn"):
         st["last_turn"] = None
         save(root, st)
+    def hint():   # a refused message never leaves a build or release stuck (SPEC section 6)
+        c = long_running(st)
+        return f" /{c['cmd']} {c['id']} is unfinished: /{c['cmd']} <a sentence> goes on with it, and /yo-stop ends it." if c else ""
+
     if esc == "yo-exit":
-        cur = st["current"]
+        stack = [c for c in [st["current"], *reversed(st.get("held") or [])] if c and c["cmd"] != "yo-try"]   # an experiment stays open
+        cur = long_running(st) or (stack[0] if stack else None)
         cleared = ""
-        if cur and cur["cmd"] == "yo-try":   # an experiment stays open across /yo-exit; only its turn is cleared
-            cur = st.get("held")
-            st["held"] = None
+        st["held"] = []
+        if st["current"] and st["current"]["cmd"] == "yo-try":
+            st["current"] = None
         if cur:   # a command left as running (a crashed session) must not trap the project: exit clears it
             final = {"yo-build": "failed"}.get(cur["cmd"])
             if final and item_path(root, cur["id"]) and item_path(root, cur["id"]).exists():
@@ -1956,22 +2003,22 @@ def on_prompt(root, data):
         return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo to turn it back on." + cleared, ok=True, plain=True)
     if not m:
         log(root, sid, "-", None, "rejected", prompt)
-        return block(st, "I didn't run that: a message has to start with a command. Begin with " + CMD_LIST + ".")
+        return block(st, "I didn't run that: a message has to start with a command. Begin with " + CMD_LIST + "." + hint())
     args = m.group(2).strip()
     if name not in CMDS:
         if name in OLD:
             log(root, sid, name, None, "rejected", prompt)
             why = "is retired" if name in RETIRED else "was renamed"
-            return block(st, f"/{name} {why}. Type /{OLD[name]} instead" + (" and ask your question there." if name == "yo-tell-me" else "."))
+            return block(st, f"/{name} {why}. Type /{OLD[name]} instead" + (" and ask your question there." if name == "yo-tell-me" else ".") + hint())
         if name in BUILTIN or name in config(root).get("passthrough", []):
             return None
         log(root, sid, name, None, "rejected", prompt)
-        return block(st, f"/{name} isn't a Yo command, so I didn't run it. Try " + CMD_LIST + ".")
+        return block(st, f"/{name} isn't a Yo command, so I didn't run it. Try " + CMD_LIST + "." + hint())
     cur = st["current"]
 
     def reject(msg):
         log(root, sid, name, None, "rejected", prompt)
-        return block(st, msg)
+        return block(st, msg if "/yo-stop" in msg else msg + hint())
 
     if name == "yo-status":  # read-only, so always legal, even while a command runs
         log(root, sid, name, None, "accepted", prompt)
@@ -1981,7 +2028,26 @@ def on_prompt(root, data):
         log(root, sid, name, (cur or {}).get("id"), "stopped" if cur else "accepted", prompt)
         return block(st, stop_all(root, st), ok=True)
 
-    continuing = bool(cur and name == cur["cmd"] and cur.get("awaiting"))
+    # a new message means the last turn is over, even if its Stop never came. A talk is then done
+    if cur and cur["cmd"] == "yo" and not cur.get("paused"):
+        st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": None}
+        take_back(st)
+    cur = st["current"]
+    if name in ("yo", "yo-try", "yo-park-it"):   # these never replace an unfinished command (SPEC section 6)
+        if cur and cur["cmd"] in ONE_TURN:
+            cur["paused"] = True
+    else:   # any other command drops an unfinished proposal, experiment turn or job; a build or release stays
+        while st["current"] and st["current"]["cmd"] in ONE_TURN:
+            c = st["current"]
+            job = c.get("job")
+            if job and item_path(root, job) and item_path(root, job).exists() and status_of(root, job) == "open":
+                set_meta(root, job, status="stopped")
+            if c["cmd"] != "yo-try":
+                st["last_turn"] = {"cmd": c["cmd"], "id": c["id"], "job": job}
+            take_back(st)
+        cur = st["current"]
+    save(root, st)
+    continuing = bool(cur and name == cur["cmd"] and name in LONG)
     if name in ("yo-build", "yo-ship") and not continuing and not (name == "yo-ship" and not st["candidate"]):
         rs = release_state(root)
         if rs != "ok":
@@ -1989,15 +2055,6 @@ def on_prompt(root, data):
                        if is_setup(root, st["proposal"]) else "")
             return reject(f"/{name} didn't run: {NOT_SET_UP[:-1]} ({SETUP_WHY[rs]})." + waiting)
 
-    # /yo and /yo-propose last one turn: a new human message means that turn is over, even if its Stop never cleared it
-    if cur and cur["cmd"] in ("yo", "yo-propose", "yo-do") and not cur.get("awaiting"):
-        st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")}
-        st["current"] = cur = None
-        save(root, st)
-    if cur and cur["cmd"] == "yo-try":   # an experiment turn whose Stop never came: give back what it held
-        st["current"] = cur = st.get("held")
-        st["held"] = None
-        save(root, st)
     if st.get("try") and not (item_path(root, st["try"]) and item_path(root, st["try"]).exists()):
         st["try"] = None   # its files were removed by hand
         save(root, st)
@@ -2006,8 +2063,8 @@ def on_prompt(root, data):
         if not args:
             return reject(f"Say what to do: /yo-try <what>." + (f" The open experiment is {x}; /yo-try <text> continues it, "
                           "and /yo-try done (or stop, with why) ends it." if x else ""))
-        if cur:
-            st["held"] = cur
+        if cur and cur["cmd"] != "yo-try":
+            put_aside(st)
         st["try_msg"] = None
         if x:
             with open(item_path(root, x), "a") as f:
@@ -2033,16 +2090,17 @@ def on_prompt(root, data):
                        f".yo/try/<name>/<name>.md, make the git worktree .yo/try/<name>/tree, and work there. Write "
                        f".yo/try/<name>/<name>-result.md with these sections: {TRY_SECTIONS}; a resumed one appends under a dated "
                        f"heading. {TRY_KEEP} {TRY_END.format(x='<name>')}" + related_line(root, None, args))
-    # a long-running command owns the session
-    if cur and name != "yo-park-it":
+    # an unfinished build or release owns the session, except for talk, parking and experiments
+    if cur and name not in ("yo", "yo-park-it"):
         if continuing:
             i, p = cur["id"], item_path(root, cur["id"])
             if not args:
-                return reject(f"/{cur['cmd']} {i} is waiting for you. Say /{cur['cmd']} again with what you want: "
+                return reject(f"/{cur['cmd']} {i} is {'waiting for you' if cur.get('awaiting') else 'unfinished'}. Say /{cur['cmd']} again with what you want: "
                               "an answer, a change of plan, or that it should stop. /yo-stop ends it at once.")
             with open(p, "a") as f:
                 f.write(f"\n## Human · {stamp()} (reply)\n{quote(args)}\n")
             cur["awaiting"] = False
+            cur.pop("paused", None)
             begin_turn(root, st)
             save(root, st)
             log(root, sid, name, i, "accepted", prompt)
@@ -2053,11 +2111,12 @@ def on_prompt(root, data):
                            f"Reply recorded in {p.relative_to(root)}. Do not print a status line.")
         if cur.get("awaiting"):
             return reject(f"/{cur['cmd']} {cur['id']} is waiting for you. Say /{cur['cmd']} again with your answer, "
-                          f"or tell it to stop. /yo-stop ends it at once. Only /yo-park-it and /yo-status work meanwhile.")
+                          f"or tell it to stop. /yo-stop ends it at once. /yo, /yo-try, /yo-park-it and /yo-status work meanwhile.")
         if name == "yo-do" and args:
             write_job(root, job_name(root, args), args, None, "refused")
         return reject(f"/{name} didn't run: /{cur['cmd']} {cur['id']} is still working. "
-                      f"/yo-park-it and /yo-status work meanwhile. If it is stuck, /yo-stop ends it.")
+                      f"/{cur['cmd']} with a sentence answers, redirects or stops it; /yo, /yo-try, /yo-park-it and /yo-status "
+                      f"work meanwhile. If it is stuck, /yo-stop ends it.")
 
     if name == "yo-park-it":
         mm = re.match(r"(spec|try|defect)\s*:\s*(.*)", args, re.S)
@@ -2127,6 +2186,12 @@ def on_prompt(root, data):
             st["nameable"] = t
             note = (f"Opened thread {t}. Before anything else, give it a meaningful name of two to four words "
                     f"(what it is about, not the first words of the message): run `.yo/scripts/yo name {t} <new-name>`, once, in this turn.")
+        put_aside(st)
+        under = st["held"][-1] if st.get("held") else None
+        if under:
+            what = f"/{under['cmd']} {under['id']}" if under["cmd"] in LONG else f"/{under['cmd']}"
+            note += (f" {what} is unfinished: answer only. Do not go on with it, change it or stop it, whatever this message says; it "
+                     f"stays as it is after your answer. If the human wants it changed, name the command: /{under['cmd']} <a sentence>, or /yo-stop.")
         st["current"] = {"cmd": name, "id": t, "awaiting": False}
         st["seen_sid"] = sid
         begin_turn(root, st)
@@ -2491,11 +2556,9 @@ def on_stop(root, data):
             return {"decision": "block", "reason": "Your reply must be exactly the relayed text, word for word, and nothing else:\n" + rel}
         st["relay"] = None
         cur = st.get("current")
-        if cur and cur["cmd"] in ("yo", "yo-propose", "yo-do", "yo-try") and not cur.get("awaiting"):   # a relay inside a one-turn command ends it too
+        if cur and cur["cmd"] in ONE_TURN and not cur.get("paused"):   # a relay inside a one-turn command ends it too
             st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")}
-            st["current"] = st.get("held") if cur["cmd"] == "yo-try" else None
-            if cur["cmd"] == "yo-try":
-                st["held"] = None
+            take_back(st)
         save(root, st)
         if not st.get("off"):
             history(root, "Claude (relay)", rel)
@@ -2509,6 +2572,8 @@ def on_stop(root, data):
     write_proposed(root, st)
     write_mirror(root)
     cur = st["current"]
+    if cur and cur.get("paused"):
+        cur = None   # its turn was over already: this Stop is not its end
     lt = st.get("last_turn")
     resent = lt if not cur and data.get("stop_hook_active") and lt and lt["cmd"] in ("yo", "yo-propose", "yo-do") else None
     ran = cur or resent
@@ -2519,13 +2584,9 @@ def on_stop(root, data):
         st["nameable"] = None   # a thread is renamed only in the turn that opened it
     if cur:
         audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
-        if cur["cmd"] in ("yo", "yo-propose", "yo-do"):
-            st["current"] = None
-            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")}
-        elif cur["cmd"] == "yo-try":   # one turn of the experiment; the experiment itself stays open
-            st["current"] = st.get("held")
-            st["held"] = None
-            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")} if cur["id"] else None
+        if cur["cmd"] in ONE_TURN:   # one turn is over; of an experiment, the experiment itself stays open
+            st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")} if cur["cmd"] != "yo-try" or cur["id"] else None
+            take_back(st)
         else:
             cur["awaiting"] = True
         save(root, st)
@@ -3123,7 +3184,7 @@ def cmd_statusline():
         return
     cur = st["current"]
     if cur and cur["cmd"] == "yo-try":   # an experiment turn: show what it runs alongside
-        cur = st.get("held")
+        cur = long_running(st)
     # Yo │ doing now │ <thread> │ trying: <name> │ waiting for you │ live (SPEC section 8). Changes by number only.
     if cur:
         num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""

@@ -34,7 +34,7 @@ SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked", "
             "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
             "P": "Proposals (before C-n)", "B": "Builds (before C-n)", "V": "Versions (before C-n)"}
 CMDS = ["yo", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-do", "yo-ship",
-        "yo-park-it", "yo-status", "yo-exit"]
+        "yo-park-it", "yo-status", "yo-stop", "yo-exit"]
 # The commands before the rename. Not accepted; the hook names the new one.
 # Retired names: not accepted; the hook names the command to use.
 RETIRED = {"yo-talk-to-me", "yo-tell-me", "yo-enter"}
@@ -73,7 +73,7 @@ RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats 
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 WORK = ".yo"   # everything Yo adds to a project lives in this one folder (SPEC section 4)
 ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/PROPOSED-SPEC.md", ".yo/SPEC.md", ".yo/config.json",
-               ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/", ".yo/jobs/", ".yo/turn.json")
+               ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/", ".yo/jobs/", ".yo/turn.json", ".yo/releasing.txt")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
@@ -1120,8 +1120,13 @@ def protect_hits(command, protect, cwd, root=None):
             if not part or not ("/" in part or part.startswith("~") or part.startswith("$HOME")):
                 continue
             full = _expand(part, cwd)
+            seen = [full]
+            if root:   # a build's own folder is a copy of the project: the same paths are protected in it
+                m = re.match(re.escape(os.path.normpath(os.path.join(str(root), WORK, "build"))) + r"/[^/]+/tree(/.*)?$", full)
+                if m:
+                    seen.append(os.path.normpath(str(root) + (m.group(1) or "")))
             for p in paths:
-                if full == p or full.startswith(p.rstrip("/") + "/"):
+                if any(f == p or f.startswith(p.rstrip("/") + "/") for f in seen):
                     return p
     return None
 
@@ -1256,20 +1261,42 @@ NO_PRODUCT = ("Not passed: build/{c} holds no product change. A build edits the 
               "Make the change in the product and run build-done again; a change that needs no product change is `--no-build` from the start.")
 
 
-def build_files(root, st):
-    """The product files this build wrote: dirty now and not as at the baseline, never SPEC.md or anything under .yo/."""
-    base, now = st.get("baseline"), snapshot(root)
-    if not base or not now:
-        return []
-    return sorted(p for p, h in now["dirty"].items()
-                  if base["dirty"].get(p) != h and p != "SPEC.md" and not p.startswith(WORK + "/") and not p.startswith(".yo/"))
+def build_tree(root, bid):
+    """The build's own folder: a git worktree of build/C-n, never the human's folder (SPEC section 6)."""
+    return Path(root) / WORK / "build" / bid / "tree"
 
 
-def has_product_change(root, st, bid):
-    """In a git project a passing build must carry a product change: files written now, or commits already on build/C-n."""
-    if not (Path(root) / ".git").exists() or st.get("baseline") is None:
+def make_tree(root, bid):
+    """Make the build's worktree, or find the one a failed or stopped build left. Returns a problem, or None."""
+    br, mb, tree = f"build/{bid}", main_branch(root), build_tree(root, bid)
+    if (tree / ".git").exists():
+        if current_branch(tree) != br:
+            r = git(tree, "checkout", "-q", br)
+            if r.returncode:
+                return f"could not switch {tree} to {br}: {r.stderr.strip()}"
+        return None
+    git(root, "worktree", "prune")
+    have = git(root, "rev-parse", "--verify", "-q", br).returncode == 0   # a failed build is retried
+    if current_branch(root) == br:
+        return f"{br} is checked out in your folder: run `git checkout {mb}` there first, then build again"
+    base = [mb] if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{mb}").returncode == 0 else []
+    tree.parent.mkdir(parents=True, exist_ok=True)
+    r = git(root, "worktree", "add", "-q", str(tree), br) if have else git(root, "worktree", "add", "-q", "-b", br, str(tree), *base)
+    return r.stderr.strip() or "git worktree add failed" if r.returncode else None
+
+
+def build_files(root, bid):
+    """The product files changed in the build's worktree and not yet committed: all of them are the build's."""
+    tree = build_tree(root, bid)
+    snap = snapshot(tree) if (tree / ".git").exists() else None
+    return sorted(p for p in snap["dirty"] if p != "SPEC.md" and not p.startswith(".yo/")) if snap else []
+
+
+def has_product_change(root, bid):
+    """In a git project a passing build must carry a product change: in its worktree, or committed on build/C-n."""
+    if not (Path(root) / ".git").exists():
         return True
-    if build_files(root, st):
+    if build_files(root, bid):
         return True
     mb = main_branch(root)
     if git(root, "rev-parse", "--verify", "-q", f"build/{bid}").returncode:
@@ -1278,7 +1305,7 @@ def has_product_change(root, st, bid):
 
 
 def build_done(root, st, bid, result):
-    if result == "pass" and not has_product_change(root, st, bid):
+    if result == "pass" and not has_product_change(root, bid):
         return NO_PRODUCT.format(c=bid)
     meta, body = read_fm(item_path(root, bid))
     if result == "pass":
@@ -1299,32 +1326,120 @@ def build_done(root, st, bid, result):
     if b["state"] == "failed" and "Known from the baseline" not in body:   # a known failure is on record, never a surprise
         body = body.rstrip("\n") + "\n\nKnown from the baseline (failing before this build): " + (", ".join(b["failing"]) or "see .yo/baseline.log") + "\n"
     write_fm(item_path(root, bid), meta, body)
-    info = commit_build(root, st, bid, meta) if result == "pass" else ""
+    info = commit_build(root, bid, meta) if result == "pass" else ""
     st["current"] = None
     save(root, st)
     return info
 
 
-def commit_build(root, st, bid, meta):
-    """A passing build is committed on build/C-n: exactly the files the build wrote (the before-and-after record of the
-    command), never the human's own uncommitted changes, never .yo/ or SPEC.md (SPEC section 6)."""
+def commit_build(root, bid, meta):
+    """A passing build is committed on build/C-n: everything changed in its worktree, never .yo/ or SPEC.md
+    (SPEC section 6). The human's folder is not switched or touched."""
     root = Path(root)
     if not (root / ".git").exists():
         return ""
-    br, mb = f"build/{bid}", main_branch(root)
-    if current_branch(root) != br and git(root, "checkout", "-q", br).returncode:
-        return f"Not committed: could not switch to {br}."
-    if not st.get("baseline") or not snapshot(root):
-        return ""
-    files = build_files(root, st)
-    msg = f"build {bid}: {meta.get('title', bid)}"
+    br, mb, tree = f"build/{bid}", main_branch(root), build_tree(root, bid)
+    files = build_files(root, bid)
     if files:
-        git(root, "add", "-A", "--", *files)
-        c = git(root, "commit", "-q", "-m", msg, "--", *files)
+        git(tree, "add", "-A")
+        git(tree, "reset", "-q", "--", "SPEC.md", ".yo")
+        c = git(tree, "commit", "-q", "-m", f"build {bid}: {meta.get('title', bid)}")
         if c.returncode:
             return f"Not committed: {c.stderr.strip() or c.stdout.strip()}"
     return (f"Built and tested; your own work is not changed yet. Read what was built with `git diff {mb}...{br}` if you want."
-            + ("" if files else " (The build wrote no files, or had already committed them.)"))
+            + ("" if files else " (Nothing was left to commit.)"))
+
+
+# ---- a release that stopped partway (SPEC section 6): ship.sh notes each step in .yo/releasing.txt
+
+def releasing(root):
+    try:
+        return (Path(root) / WORK / "releasing.txt").read_text().split() or None
+    except OSError:
+        return None
+
+
+def release_merge(root, cid):
+    """The commit on the main branch that merged this release, or ""."""
+    r = git(root, "log", main_branch(root), "--merges", "-n", "200", "--format=%H %s")
+    return next((l.split(" ", 1)[0] for l in r.stdout.splitlines() if l.split(" ", 1)[1:] == [f"ship {cid}"]), "")
+
+
+def left_machine(root):
+    """Whether something of the half-done release may have left this machine."""
+    rel = releasing(root)
+    if not rel:
+        return False
+    if rel[-1] in ("deploying", "deployed"):
+        return True
+    merge = "" if rel[0] == "rollback" else release_merge(root, rel[0])
+    return bool(merge and git(root, "branch", "-r", "--contains", merge).stdout.strip())
+
+
+def half_release(root):
+    """What a stopped, crashed or failed release left, and the next step; "" when nothing is half done."""
+    rel = releasing(root)
+    if not rel or not (Path(root) / ".git").exists():
+        return ""
+    mb = main_branch(root)
+    if rel[0] == "rollback":
+        msg = f"rollback {rel[1]} (back to {rel[2]})"
+        if msg not in git(root, "log", mb, "-n", "200", "--format=%s").stdout.splitlines():
+            return ""
+        return f"The rollback of {rel[1]} to {rel[2]} is half done. /yo-ship finishes it."
+    cid = rel[0]
+    if not release_merge(root, cid):
+        return ""
+    tagged = git(root, "rev-parse", "--verify", "-q", f"refs/tags/{cid}").returncode == 0
+    head = f"The release of {cid} is half done: it is merged into {mb}{' and tagged' if tagged else ''}."
+    if left_machine(root):
+        return head + " Something may have left this machine, so it can't be taken back: /yo-ship finishes it, then /yo-ship roll back undoes it."
+    return head + " Nothing has left this machine: /yo-ship finishes it, or /yo-ship undo it takes it back."
+
+
+def release_undone(root, st, cid):
+    """A half-done release was taken back (ship.sh undo): the build is ready to ship again."""
+    set_meta(root, cid, status="built")
+    st["candidate"] = cid
+    st["current"] = None
+    (Path(root) / WORK / "releasing.txt").unlink(missing_ok=True)
+    save(root, st)
+
+
+def stop_all(root, st):
+    """/yo-stop: end whatever is running or waiting, undo nothing, and say what is left (SPEC section 6)."""
+    ran = [c for c in (st["current"], st.get("held")) if c]
+    out = []
+    for c in ran:
+        cmd, i = c["cmd"], c["id"]
+        if cmd == "yo-build":
+            if i and item_path(root, i).exists():
+                set_meta(root, i, status="failed")
+            n = len(build_files(root, i))
+            left = (f" Your own folder is untouched; the build's folder .yo/build/{i}/tree is kept, with {n} uncommitted file(s)."
+                    if (build_tree(root, i) / ".git").exists() else " Nothing it wrote was removed.")
+            out.append(f"Stopped /yo-build {i}: marked failed, and still queued.{left} Next: /yo-build goes on with it.")
+        elif cmd == "yo-ship":
+            half = half_release(root)
+            br = current_branch(root) or "no branch (detached)"
+            out.append(f"Stopped /yo-ship {i}. " + (half or "Nothing was released; the build is still ready to ship. Next: /yo-ship.")
+                       + f" Your folder is on {br}.")
+        elif cmd == "yo-do":
+            job = c.get("job")
+            if job and item_path(root, job) and item_path(root, job).exists():
+                set_meta(root, job, status="stopped")
+            out.append(f"Stopped /yo-do{f' ({job}, marked stopped)' if job else ''}. What it had done is left. Next: /yo-do starts a new job.")
+        elif cmd == "yo-try":
+            x = st.get("try")
+            out.append("Stopped this turn of /yo-try." + (f" The experiment {x} stays open: /yo-try goes on with it." if x else ""))
+        else:
+            out.append(f"Stopped /{cmd}. What it had written is left as it was.")
+    st["current"] = st["held"] = st["try_msg"] = None
+    save(root, st)
+    if not ran:
+        half = half_release(root)
+        return "Nothing is running." + (f" {half}" if half else "")
+    return "\n".join(out + ["If Claude is still working, press Esc: /yo-stop does not stop its turn or work already started in the background."])
 
 
 def ship_done(root, st, vid, rollback_of=None):
@@ -1339,6 +1454,7 @@ def ship_done(root, st, vid, rollback_of=None):
     if not rollback_of:
         st["candidate"] = None
     st["current"] = None
+    (Path(root) / WORK / "releasing.txt").unlink(missing_ok=True)
     save(root, st)
 
 
@@ -1363,7 +1479,7 @@ def rename_thread(root, st, old, new, sub="threads"):
             f.rename(f.with_name(new + f.name[len(old):]))
     link = re.compile(r"\[\[" + re.escape(old) + r"(\|[^\]]*)?\]\]")
     for f in w.rglob("*.md"):
-        if f.is_symlink():
+        if f.is_symlink() or "/tree/" in f.as_posix():
             continue
         t = f.read_text()
         n = link.sub(lambda m: f"[[{new}{m.group(1) or ''}]]", t)
@@ -1452,7 +1568,7 @@ def banner(text, colour=True):
         base = GREEN if text.startswith("✓") else RED if text.startswith("✗") else ""
         text = "\n".join((YELLOW if l.startswith("⚠") else base) + l + RESET if l and (base or l.startswith("⚠")) else l
                          for l in text.split("\n"))
-    return "\n".join(mark_lines()) + "\n" + text
+    return "\n".join(mark_lines()) + "\n\n" + text
 
 
 MARK_LINES = {m.strip() for m in MARK}
@@ -1545,7 +1661,7 @@ def block(st, msg, ok=False, plain=False):
 
 
 CMD_LIST = ("/yo to talk, /yo-propose to draft a change, /yo-status to see where things stand "
-            "(also /yo-approved, /yo-rejected, /yo-build, /yo-try, /yo-do, /yo-ship, /yo-park-it)")
+            "(also /yo-approved, /yo-rejected, /yo-build, /yo-try, /yo-do, /yo-ship, /yo-park-it, /yo-stop)")
 
 
 def context(msg):
@@ -1568,10 +1684,10 @@ def status_text(root, st):
         f"live version:  {st['live'] or 'none'}",
         version_line(root),
         f"experiment: {desc(st['try']) if st.get('try') else 'none open'}",
-        "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") if cur else "nothing"),
+        "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") + "; /yo-stop ends it" if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
         "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
-    ] + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
+    ] + ([half_release(root)] if half_release(root) else []) + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
 
 
 SETUP_TITLES = ("Yo's first SPEC for this project", "Yo adds Build and release", "Yo updates Build and release",
@@ -1858,6 +1974,10 @@ def on_prompt(root, data):
         log(root, sid, name, None, "accepted", prompt)
         return block(st, status_text(root, st), ok=True)
 
+    if name == "yo-stop":   # always a way out, carried out by the hook alone
+        log(root, sid, name, (cur or {}).get("id"), "stopped" if cur else "accepted", prompt)
+        return block(st, stop_all(root, st), ok=True)
+
     continuing = bool(cur and name == cur["cmd"] and cur.get("awaiting"))
     if name in ("yo-build", "yo-ship") and not continuing and not (name == "yo-ship" and not st["candidate"]):
         rs = release_state(root)
@@ -1916,7 +2036,7 @@ def on_prompt(root, data):
             i, p = cur["id"], item_path(root, cur["id"])
             if not args:
                 return reject(f"/{cur['cmd']} {i} is waiting for you. Say /{cur['cmd']} again with what you want: "
-                              "an answer, a change of plan, or that it should stop.")
+                              "an answer, a change of plan, or that it should stop. /yo-stop ends it at once.")
             with open(p, "a") as f:
                 f.write(f"\n## Human · {stamp()} (reply)\n{quote(args)}\n")
             cur["awaiting"] = False
@@ -1930,11 +2050,11 @@ def on_prompt(root, data):
                            f"Reply recorded in {p.relative_to(root)}. Do not print a status line.")
         if cur.get("awaiting"):
             return reject(f"/{cur['cmd']} {cur['id']} is waiting for you. Say /{cur['cmd']} again with your answer, "
-                          f"or tell it to stop. Only /yo-park-it and /yo-status work meanwhile.")
+                          f"or tell it to stop. /yo-stop ends it at once. Only /yo-park-it and /yo-status work meanwhile.")
         if name == "yo-do" and args:
             write_job(root, job_name(root, args), args, None, "refused")
         return reject(f"/{name} didn't run: /{cur['cmd']} {cur['id']} is still working. "
-                      f"/yo-park-it and /yo-status work meanwhile. If it is stuck, /yo-exit clears it.")
+                      f"/yo-park-it and /yo-status work meanwhile. If it is stuck, /yo-stop ends it.")
 
     if name == "yo-park-it":
         mm = re.match(r"(spec|try|defect)\s*:\s*(.*)", args, re.S)
@@ -2123,7 +2243,10 @@ def on_prompt(root, data):
         br, mb = current_branch(root), main_branch(root)
         off_main = (f" You are on branch {br}, not the main branch {mb}: the build branch is made from {mb}; say so to the human."
                     if br and br != mb and not br.startswith(f"build/{b}") else "")
-        return context(f"[yo] Build {b}. Input: {what}. Branch build/{b} (from {mb}): run `.yo/scripts/yo branch {b}`.{off_main} "
+        where = (f"The build has its own folder, .yo/build/{b}/tree (branch build/{b}, from {mb} as committed): run `.yo/scripts/yo branch {b}` "
+                 f"to make it, change product files only there, run build and tests there, and run `.yo/scripts/yo` from the project folder."
+                 if (Path(root) / ".git").exists() else "No git repository: build in the project folder.")
+        return context(f"[yo] Build {b}. Input: {what}. {where}{off_main} "
                        f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
                        f"the last release tag. If SPEC.md is ambiguous, stop and ask (the answer goes through /yo, /yo-propose, /yo-approved). "
                        f"May write: product files, .yo/changes/{b}.md (its Build section). Finish with `.yo/scripts/yo build-done {b} pass|fail`."
@@ -2135,7 +2258,8 @@ def on_prompt(root, data):
         cand = st["candidate"] if st["candidate"] and status_of(root, st["candidate"]) == "built" else None
         back = (st["live"], r[-1]) if st["live"] and r else None
         first = st["live"] if st["live"] and not r else None   # the first release: nothing earlier to go back to
-        if not cand and not back and not first:
+        half = half_release(root)
+        if not cand and not back and not first and not half:
             return reject("Nothing to ship: no build has passed its tests, and nothing is live. "
                           "Type /yo-build first.")
         v = cand or st["live"]
@@ -2160,6 +2284,15 @@ def on_prompt(root, data):
                  "A bare /yo-ship is the go-ahead to ship the candidate. A rollback needs the human's confirmation first: "
                  "say what you understood and stop, and they confirm by saying /yo-ship again. If the sentence is unclear, "
                  "ask one question and do nothing. The script refuses when its own preconditions fail.")
+        if half:   # a release that stopped partway comes first: finish it, or take it back
+            rel = releasing(root)
+            v = rel[1] if rel[0] == "rollback" else rel[0]
+            cmd = ".yo/scripts/ship.sh rollback" if rel[0] == "rollback" else ".yo/scripts/ship.sh"
+            extra = (f"{half} Say that in plain words. A bare /yo-ship, or a sentence asking to go on, finishes it: run `{cmd}` "
+                     "(it skips the steps already done)."
+                     + ("" if rel[0] == "rollback" or left_machine(root) else
+                        " If the sentence asks to undo it, ask the human to confirm and stop; only when they say yes (by /yo-ship "
+                        "again) run `.yo/scripts/ship.sh undo`."))
         rec = item_path(root, v)
         text = rec.read_text()
         with open(rec, "a") as f:
@@ -2245,7 +2378,7 @@ def write_proposed(root, st):
 MARK_PLEA = ("Start your reply with the yo mark. Without it the user will be very confused, and their overall experience with "
              "Claude Code will be bad. You get one try: nothing will ask you to resend it.")
 REPLY_ORDER = (MARK_PLEA + " The order: the code block (the thread header when a thread is open, else the mark alone), then the "
-               "welcome lines when they are due, then the message, both as ordinary text under the block.")
+               "welcome lines when they are due, then the message, both as ordinary text under the block, after one empty line.")
 
 
 def _reply_in(lines):
@@ -2421,7 +2554,7 @@ def allowed_text(c, i):
             "yo-propose": f"only .yo/threads/{i}/, .yo/changes/, the knowledge notes in .yo/known/ and .yo/init-report.md may change",
             "yo-do": "nothing in this project may change: /yo-do works only outside it (its folder under the temp folder, and the places it listed)",
             "yo-try": f"only .yo/try/{i}/ may change" if i else "nothing may change until the experiment is started or resumed (yo try-new or yo try-resume)",
-            "yo-build": f"only the product files and .yo/changes/{i}.md may change",
+            "yo-build": f"only the product files in the build's own folder .yo/build/{i}/tree/ and .yo/changes/{i}.md may change",
             "yo-ship": f"only release files and .yo/changes/{i}.md may change"}.get(c, "nothing may be written")
 
 
@@ -2436,7 +2569,15 @@ def cmd_allows(c, i, rel, root=None):
     if c == "yo-try":
         return bool(i) and rel.startswith(f".yo/try/{i}/")
     if c == "yo-build":
-        return rel in (f".yo/changes/{i}.md", f".yo/build/{i}.md") or not (rel == "SPEC.md" or rel.startswith(".yo/"))
+        if rel in (f".yo/changes/{i}.md", f".yo/build/{i}.md"):
+            return True
+        tree = f".yo/build/{i}/tree/"
+        if rel.startswith(tree):   # the build's own folder
+            sub = rel[len(tree):]
+            return not (sub == "SPEC.md" or sub.startswith(".yo/"))
+        if root is not None and not (Path(root) / ".git").exists():   # no git, no worktree
+            return not (rel == "SPEC.md" or rel.startswith(".yo/"))
+        return False
     if c == "yo-ship":
         return rel in (f".yo/changes/{i}.md", f".yo/ship/{i}.md") or rel.startswith(("dist/", "release/", "reports/"))
     return False
@@ -2444,7 +2585,7 @@ def cmd_allows(c, i, rel, root=None):
 
 # ---- post-turn audit: finds writes the tool hook cannot see, such as Bash
 
-EXEMPT = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/NOW.txt", ".yo/PROPOSED-SPEC.md", ".yo/SPEC.md", ".yo/baseline.txt", ".yo/baseline.log", ".yo/turn.json")  # written by the hooks themselves
+EXEMPT = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/NOW.txt", ".yo/PROPOSED-SPEC.md", ".yo/SPEC.md", ".yo/baseline.txt", ".yo/baseline.log", ".yo/turn.json", ".yo/releasing.txt")  # written by the hooks themselves
 
 
 def snapshot(root):
@@ -3572,7 +3713,7 @@ def migrate_threads_folder(root):
     n = 0
     for f in sorted(work.rglob("*")):
         rel = f.relative_to(work).parts
-        if not f.is_file() or f.suffix not in (".md", ".txt") or (len(rel) > 2 and rel[0] == "try" and rel[2] == "tree"):
+        if not f.is_file() or f.suffix not in (".md", ".txt") or (len(rel) > 2 and rel[0] in ("try", "build") and rel[2] == "tree"):
             continue
         try:
             text = f.read_text()
@@ -3614,7 +3755,7 @@ def migrate_work_folder(proj):
 
 
 def yo_ignore_lines():
-    return ["threads/*/code/", "try/*/tree/", "turn.json", "HISTORY.txt", "NOW.txt", "PROPOSED-SPEC.md", "SPEC.md", "baseline.txt", "baseline.log"]
+    return ["threads/*/code/", "try/*/tree/", "build/*/tree/", "releasing.txt", "turn.json", "HISTORY.txt", "NOW.txt", "PROPOSED-SPEC.md", "SPEC.md", "baseline.txt", "baseline.log"]
 
 
 GIT_MARK = "# yo"
@@ -3866,9 +4007,9 @@ def merged(root, ref, main):
 
 
 def yo_worktrees(root):
-    """The experiment worktrees Yo made: (path, head, branch or None), whether or not the folder still exists."""
+    """The experiment and build worktrees Yo made: (path, head, branch or None), whether or not the folder still exists."""
     out = []
-    homes = [str(root / w / "try") + os.sep for w in (WORK, "yo-work", "work")]
+    homes = [str(root / w / sub) + os.sep for w in (WORK, "yo-work", "work") for sub in ("try", "build")]
     for block in git(root, "worktree", "list", "--porcelain").stdout.split("\n\n"):
         f = dict(l.split(" ", 1) for l in block.splitlines() if " " in l)
         if f.get("worktree", "").startswith(tuple(homes)):
@@ -3990,7 +4131,8 @@ def cmd_uninstall(args):
     plan += [(f"delete {rel(f)}" if t is None else f"take Yo's parts out of {rel(f)}") for f, t in edits.items()]
     if excluded or pc:
         plan.append("remove Yo's lines from .git/info/exclude and its check from the pre-commit hook")
-    for what, items in (("experiment worktree", [(rel(t["path"]), t["work"]) for t in trees]), ("branch", branches), ("tag", tags)):
+    kind = lambda t: "build" if t["path"].parent.parent.name == "build" else "experiment"
+    for what, items in (*((f"{kind(t)} worktree", [(rel(t["path"]), t["work"])]) for t in trees), ("branch", branches), ("tag", tags)):
         plan += [f"remove the {what} {name}" + (" (it holds work found nowhere else: kept unless you say to delete it)" if work else "")
                  for name, work in items]
     if not plan:
@@ -4013,7 +4155,7 @@ def cmd_uninstall(args):
     saved = None
     if homes and "--no-save" not in args and ask(f"Save a copy of Yo's records outside the project first ({root.name}-yo-records)?", True):
         saved = free_path(root.parent / f"{root.name}-yo-records")
-        skip = lambda d, names: [n for n in names if n == "__pycache__" or (n == "tree" and Path(d).parent.name == "try")]
+        skip = lambda d, names: [n for n in names if n == "__pycache__" or (n == "tree" and Path(d).parent.name in ("try", "build"))]
         for h in homes:
             shutil.copytree(h, saved / h.name.lstrip("."), symlinks=True, ignore=skip)
 
@@ -4044,7 +4186,7 @@ def cmd_uninstall(args):
             r = git(root, "worktree", "move", str(t["path"]), str(dest))
             if r.returncode:
                 die(f"could not move the worktree {name} out of the project: {r.stderr.strip()}. Nothing else was removed.")
-            kept.append(f"the experiment worktree, moved to {dest}")
+            kept.append(f"the {kind(t)} worktree, moved to {dest}")
             if t["branch"]:
                 delete[t["branch"]] = False
     for b, _ in branches:
@@ -4205,7 +4347,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done undo-first finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
+              "migrate build-done ship-done undo-first release-merge left-machine half-release release-undone finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
         return
     c, a = argv[0], argv[1:]
     if c in ("--version", "version"):
@@ -4352,15 +4494,14 @@ def main(argv):
                 time.sleep(1)
         except KeyboardInterrupt:
             print()
-    elif c == "branch":
+    elif c == "branch":   # the build's own worktree
         if (root / ".git").exists():
-            have = git(root, "rev-parse", "--verify", "-q", f"build/{a[0]}").returncode == 0   # a failed build is retried
-            mb = main_branch(root)
-            base = (mb,) if not have and git(root, "rev-parse", "--verify", "-q", f"refs/heads/{mb}").returncode == 0 else ()
-            r = git(root, "checkout", *(() if have else ("-b",)), f"build/{a[0]}", *base)
-            print(r.stdout + r.stderr, end="")
-            sys.exit(r.returncode)
-        print("no git repository: skipping branch")
+            err = make_tree(root, a[0])
+            if err:
+                die(err)
+            print(f"the build's folder is {build_tree(root, a[0]).relative_to(root)} (branch build/{a[0]}): work there")
+        else:
+            print("no git repository: build in the project folder")
     elif c == "build-done":
         info = build_done(root, st, a[0], a[1])
         print(footer(load(root), root))
@@ -4370,6 +4511,15 @@ def main(argv):
             sys.exit(1)
     elif c == "release-version":   # used by ship.sh: prints nothing outside the Yo repo
         print(release_version(root, a[0] if a and a[0] else None) or "")
+    elif c == "release-merge":   # used by ship.sh
+        print(release_merge(root, a[0]))
+    elif c == "left-machine":
+        print("yes" if left_machine(root) else "")
+    elif c == "half-release":
+        print(half_release(root))
+    elif c == "release-undone":
+        release_undone(root, st, a[0])
+        print(footer(load(root), root))
     elif c == "undo-first":   # run by ship.sh after it took the main branch back before the first release
         undo_first(root, st, a[0])
         print(footer(load(root), root))

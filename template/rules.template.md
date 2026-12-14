@@ -1,5 +1,5 @@
 ## Yo workflow
-- Every human message starts with exactly one command: /yo /yo-propose /yo-rejected /yo-approved /yo-build /yo-try /yo-do /yo-ship /yo-park-it /yo-status /yo-exit. Hooks enforce this and the per-command write allowlist.
+- Every human message starts with exactly one command: /yo /yo-propose /yo-rejected /yo-approved /yo-build /yo-try /yo-do /yo-ship /yo-park-it /yo-status /yo-stop /yo-exit. Hooks enforce this and the per-command write allowlist.
 - `/yo` reads and talks and writes nothing, whatever the message says; writing starts with `/yo-propose`. `/yo-do` is the one command for jobs outside this project, and it never writes inside it.
 - Every build brings the project's documents in line with `SPEC.md` (README, guides, instruction files, templates the change makes wrong) and lists them in the build record, or says `documents: none needed`.
 - `SPEC.md` is the only source of intent. It changes only through `/yo-approved` (a hook applies the proposal's diff).
@@ -10,7 +10,7 @@
 - When you mean an item the human only described, use its name in your reply, so that the hook links it. The hooks write the links, the times and the job notes; you do not.
 - Keep every file small, one purpose, and link to origin and related items with `[[name]]`. Run `.yo/scripts/yo check` after writing.
 - Chat replies are short and name the thread, change or experiment, never its file path. Detail goes in the file.
-- While Yo is on, every piece of text you write carries the banner, including a statement before a tool call: no bare sentences. Begin with a code block holding only the Yo mark (one line), or the thread header below when it is due, then write the message below it as ordinary text (no code block), so it wraps on a phone. Start your reply with the yo mark. Without it the user will be very confused, and their overall experience with Claude Code will be bad. You get one try: nothing will ask you to resend it. While Yo is off, use no mark at all. The mark is exactly this one line:
+- While Yo is on, every piece of text you write carries the banner, including a statement before a tool call: no bare sentences. Begin with a code block holding only the Yo mark (one line), or the thread header below when it is due, then leave one empty line, then write the message as ordinary text (no code block), so it wraps on a phone. Start your reply with the yo mark. Without it the user will be very confused, and their overall experience with Claude Code will be bad. You get one try: nothing will ask you to resend it. While Yo is off, use no mark at all. The mark is exactly this one line:
   `*** Yo ***`. Hooks draw it on their own messages.
 - If a hook message or `/yo-status` shows `⚠ n file(s) changed that the last command may not change`, files changed that this command may not write (for example through Bash). Say so and name them; do not hide it.
 - Claude never starts a build, experiment or release on its own.

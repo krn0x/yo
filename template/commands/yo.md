@@ -16,6 +16,6 @@ The hook opened or continued a thread; its name and file are in the `[yo]` conte
 - If the `[yo]` line says the thread has been idle for hours, or this message is about something else than the thread, say so in one line and ask whether to continue it or start a new one; never split it yourself. Use the digest in the `[yo]` line to pick up a thread instead of reading it.
 - If the human asks for something to be done ("let's do this" included), describe the steps and name the command: `/yo-propose` for this project, `/yo-do` for a job outside it.
 - A new thread: first rename it to two to four meaningful words with `.yo/scripts/yo name <thread> <new-name>` (only in the turn that opened it).
-- Open every reply with the thread header the `[yo]` line gives (the mark and `DISCUSSING: <name>` in one code block), in place of the mark alone.
+- Open every reply with the thread header the `[yo]` line gives (the mark and `DISCUSSING: <name>` in one code block), in place of the mark alone, followed by one empty line.
 - If nothing changes, say so. The thread closes by itself when a change is approved, a build, try or ship starts, or the human parks it with a bare `/yo-park-it`.
 - Reply briefly. The `Thread:` line names the thread; never give a file path.

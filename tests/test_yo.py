@@ -93,9 +93,13 @@ class Flow(unittest.TestCase):
         r = subprocess.run([sys.executable, str(self.cl), *a], cwd=self.d, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return r.stdout
+    def tree(self, c):
+        """The build's own folder, made by `yo branch` as a real build does."""
+        self.run_cl("branch", c)
+        return self.d / ".yo" / "build" / c / "tree"
     def pass_build(self, c):
         """What a real build does before build-done: it writes a product file (build-done pass refuses a build without one)."""
-        (self.d / f"product-{c}.txt").write_text(f"built {c}\n"); return self.run_cl("build-done", c, "pass")
+        (self.tree(c) / f"product-{c}.txt").write_text(f"built {c}\n"); return self.run_cl("build-done", c, "pass")
     def newp(self, title, notes=""):
         """What Claude does under /yo-propose: the hook opens the command, then `new P` is allowed."""
         if self.state()["current"]:
@@ -207,8 +211,9 @@ class Flow(unittest.TestCase):
         self.assertEqual(o["decision"], "block"); self.assertNotIn("_text", o)
         lines = o["raw"].splitlines()
         for i in range(3): self.assertEqual(lines[i], MARK[i].rstrip())
-        self.assertTrue(lines[3].startswith("\x1b[31m\u2717 ") and lines[3].endswith("\x1b[0m"), lines[3])   # all red
-        self.assertTrue(all(l.startswith("\x1b[31m") for l in lines[3:] if l), lines)
+        self.assertEqual(lines[3], "")                            # one empty line after the mark
+        self.assertTrue(lines[4].startswith("\x1b[31m\u2717 ") and lines[4].endswith("\x1b[0m"), lines[4])   # all red
+        self.assertTrue(all(l.startswith("\x1b[31m") for l in lines[4:] if l), lines)
         self.assertNotIn("\u2502", o["raw"])
         self.relay_on(); o = self.prompt("hello")                # phone mode: relayed, Claude draws the banner
         self.assertTrue(o["relayed"]); self.assertTrue(o["raw"].startswith("\u2717 "))
@@ -342,16 +347,17 @@ class Flow(unittest.TestCase):
         o = self.prompt("/yo-build"); self.assertIn("build/C-002", o["hookSpecificOutput"]["additionalContext"])
         self.assertTrue(self.blocked(self.prompt("/yo hi")))
         self.assertIn("Parked ", self.prompt("/yo-park-it defect: x")["reason"]); self.hook("stop")
-        self.assertFalse(self.deny("src/theme.py")); self.assertTrue(self.deny("SPEC.md"))
+        self.assertFalse(self.deny(".yo/build/C-002/tree/src/theme.py")); self.assertTrue(self.deny("SPEC.md"))
+        self.assertTrue(self.deny("src/theme.py"))                        # never the human's own folder
+        self.assertTrue(self.deny(".yo/build/C-002/tree/SPEC.md"))
         self.assertTrue(self.deny(".yo/changes/C-001.md")); self.assertFalse(self.deny(".yo/changes/C-002.md"))
-        self.run_cl("branch", "C-002")
-        (self.d / "src").mkdir(); (self.d / "src/theme.py").write_text("DARK=1\n")
-        subprocess.run(["git", "add", "-A"], cwd=self.d); subprocess.run(["git", "commit", "-qm", "build"], cwd=self.d)
+        tree = self.tree("C-002")
+        (tree / "src").mkdir(); (tree / "src/theme.py").write_text("DARK=1\n")
         self.hook("stop"); self.assertTrue(self.state()["current"]["awaiting"])
         self.assertTrue(self.blocked(self.prompt("/yo-ship")))
         self.assertFalse(self.blocked(self.prompt("/yo-build yes use dark")))
         self.run_cl("build-done", "C-002", "fail"); self.assertEqual(self.state()["to_build"], ["C-002"])   # stays queued
-        self.prompt("/yo-build"); self.run_cl("branch", "C-002")   # retried under the same number, same branch
+        self.prompt("/yo-build"); self.assertTrue((self.tree("C-002") / "src/theme.py").exists())   # retried in the same folder
         self.run_cl("build-done", "C-002", "pass")
         self.assertEqual(self.state()["candidate"], "C-002"); self.assertEqual(self.state()["to_build"], [])
         # ship: no number to type; the change number is the version
@@ -767,8 +773,8 @@ class Flow(unittest.TestCase):
         sh("git", "add", "SPEC.md"); sh("git", "commit", "-qm", "sneaky")
         self.hook("stop")
         self.assertEqual(self.state()["audit"]["files"], ["SPEC.md"])
-        self.prompt("/yo-build fix: a defect"); self.run_cl("branch", "C-001")
-        (self.d / "src").mkdir(); (self.d / "src/ok.py").write_text("ok\n"); sh("git", "add", "-A"); sh("git", "commit", "-qm", "build")
+        self.prompt("/yo-build fix: a defect")
+        (self.tree("C-001") / "ok.py").write_text("ok\n")
         self.hook("stop")
         self.assertIsNone(self.state()["audit"])   # product files and commits are fine in a build
         (self.d / "SPEC.md").write_text("build edits the spec\n"); self.hook("stop")
@@ -786,10 +792,9 @@ class Flow(unittest.TestCase):
         def release(n, fname):
             c = f"C-00{n}"
             self.prompt(f"/yo-build fix: change {n}"); self.run_cl("branch", c)
-            (self.d / fname).write_text(f"{n}\n"); git("add", "-A"); git("commit", "-qm", f"build {n}")
-            self.run_cl("build-done", c, "pass"); git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "record")
+            (self.tree(c) / fname).write_text(f"{n}\n")
+            self.run_cl("build-done", c, "pass")
             self.assertIn("Release " + c, self.prompt("/yo-ship")["hookSpecificOutput"]["additionalContext"])
-            git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "open")
             subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, check=True, capture_output=True)
             self.assertEqual(git("status", "--porcelain"), "")                       # the tree is clean
             self.assertEqual(git("log", "-1", "--format=%s"), f"ship {c}")            # the script commits no Yo state
@@ -814,10 +819,78 @@ class Flow(unittest.TestCase):
         (self.d / "late.txt").write_text("uncommitted product file\n")
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("uncommitted product files", r.stdout)
         (self.d / "late.txt").unlink(); git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "records only")
+        git("worktree", "remove", "--force", ".yo/build/C-001/tree")
         git("checkout", "-q", "--detach"); git("branch", "-f", "build/C-001", git("rev-parse", "HEAD"))
         git("checkout", "-q", "-B", "main")   # the branch holds no commits beyond main
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("no product commits", r.stdout)
         self.assertEqual(self.state()["live"], None)
+
+    def test_a_build_replied_to_partway_commits_every_file(self):   # C-097
+        self.prompt("/yo-build fix: a defect"); tree = self.tree("C-001")
+        (tree / "early.txt").write_text("written before the reply\n")
+        self.hook("stop"); self.prompt("/yo-build go on")
+        (tree / "late.txt").write_text("written after it\n")
+        self.run_cl("build-done", "C-001", "pass")
+        self.assertEqual(sorted(self._git("show", "--name-only", "--format=", "build/C-001").split()), ["early.txt", "late.txt"])
+
+    def test_a_build_neither_sees_nor_touches_the_humans_folder(self):   # C-097
+        (self.d / "mine.txt").write_text("uncommitted\n")
+        self.prompt("/yo-build fix: a defect"); tree = self.tree("C-001")
+        self.assertFalse((tree / "mine.txt").exists())
+        self.assertEqual(self._git("branch", "--show-current"), "main")
+        self.assertTrue(self.deny("bin/yo")); self.assertFalse(self.deny(".yo/build/C-001/tree/bin/yo"))
+
+    def test_protect_holds_in_the_builds_folder(self):   # C-097
+        c = self.d / ".yo/config.json"; j = json.loads(c.read_text()); j["protect"] = ["scripts/nightly.sh"]; c.write_text(json.dumps(j))
+        self.prompt("/yo-build fix: a defect"); self.tree("C-001")
+        self.assertTrue(self.deny(".yo/build/C-001/tree/scripts/nightly.sh"))
+        o = self.hook("pretool", tool_name="Bash", cwd=str(self.d / ".yo/build/C-001/tree"), tool_input={"command": "sh scripts/nightly.sh"})
+        self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_yo_stop_ends_a_running_or_waiting_command(self):   # C-097
+        self.assertIn("Nothing is running", self.prompt("/yo-stop")["reason"])
+        for waiting in (False, True):
+            self.prompt("/yo-build fix: a defect" if not waiting else "/yo-build")
+            (self.tree("C-001") / "half.txt").write_text("x\n")
+            if waiting:
+                self.hook("stop")
+            o = self.prompt("/yo-stop")
+            self.assertIn("marked failed, and still queued", o["reason"]); self.assertIn("1 uncommitted file", o["reason"])
+            self.assertIsNone(self.state()["current"]); self.assertEqual(self.state()["to_build"], ["C-001"])
+            self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "failed")
+        self.assertTrue((self.tree("C-001") / "half.txt").exists())   # nothing is undone
+        self.prompt("/yo-do fetch a thing"); self.assertIn("marked stopped", self.prompt("/yo-stop")["reason"])
+
+    def half_done_release(self):
+        """A release whose deploy step fails: merged and tagged, not finished."""
+        (self.d / "SPEC.md").write_text(SPEC0.replace("- Release: tag.", "- Release: tag.\n- Deploy (outward): `test -f ok-to-deploy`"))
+        self._git("commit", "-qam", "deploy step"); self.run_cl("release-scripts")
+        self.prompt("/yo-build fix: a defect"); self.pass_build("C-001"); self.prompt("/yo-ship")
+        r = subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("half done", r.stderr)
+        return r
+
+    def test_a_half_done_release_is_finished_by_running_it_again(self):   # C-097
+        self.half_done_release()
+        self.hook("stop")
+        self.assertIn("half done", self.prompt("/yo-stop")["reason"])
+        self.assertIn("half done", self.prompt("/yo-status")["reason"])
+        self.assertIn("finishes it", self.prompt("/yo-ship")["hookSpecificOutput"]["additionalContext"])
+        (self.d / ".git/info/exclude").open("a").write("ok-to-deploy\n"); (self.d / "ok-to-deploy").write_text("")
+        r = subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["live"], "C-001"); self.assertFalse((self.d / ".yo/releasing.txt").exists())
+        self.assertEqual(self._git("log", "--format=%s", "main").splitlines().count("ship C-001"), 1)
+        self.assertEqual(self._git("branch", "--list", "build/C-001"), "")
+
+    def test_a_half_done_release_can_be_undone_only_while_nothing_has_left(self):   # C-097
+        self.half_done_release()
+        undo = lambda: subprocess.run(["bash", ".yo/scripts/ship.sh", "undo"], cwd=self.d, capture_output=True, text=True)
+        r = undo(); self.assertNotEqual(r.returncode, 0); self.assertIn("left this machine", r.stdout)   # the deploy had started
+        (self.d / ".yo/releasing.txt").write_text("C-001 tagged\n")   # stopped before the deploy
+        r = undo(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._git("tag"), ""); self.assertNotIn("ship C-001", self._git("log", "--format=%s", "main"))
+        self.assertEqual(self.state()["candidate"], "C-001"); self.assertTrue(self._git("branch", "--list", "build/C-001"))
 
     def test_build_done_pass_refuses_a_build_without_a_product_change(self):   # C-083
         self.prompt("/yo-build fix: nothing written"); self.run_cl("branch", "C-001")
@@ -846,14 +919,14 @@ class Flow(unittest.TestCase):
 
     def test_passing_build_commits_only_what_it_wrote_on_its_branch(self):
         (self.d / "mine.txt").write_text("the human's own\n")
-        self.prompt("/yo-build fix: a defect"); self.run_cl("branch", "C-001")
-        (self.d / "feature.txt").write_text("built\n")
+        self.prompt("/yo-build fix: a defect"); tree = self.tree("C-001")
+        (tree / "feature.txt").write_text("built\n")
         out = self.run_cl("build-done", "C-001", "pass")
         self.assertIn("your own work is not changed yet", out); self.assertIn("git diff main...build/C-001", out)
-        self.assertEqual(self._git("log", "-1", "--format=%s"), "build C-001: a defect")
-        self.assertEqual(self._git("show", "--name-only", "--format=", "HEAD").split(), ["feature.txt"])
+        self.assertEqual(self._git("log", "-1", "--format=%s", "build/C-001"), "build C-001: a defect")
+        self.assertEqual(self._git("show", "--name-only", "--format=", "build/C-001").split(), ["feature.txt"])
         self.assertIn("mine.txt", self._git("status", "--porcelain"))   # still the human's, uncommitted
-        self.assertEqual(self._git("rev-parse", "main"), self._git("rev-parse", "main"))
+        self.assertEqual(self._git("branch", "--show-current"), "main")   # the human's folder is not switched
         self.assertNotIn("feature.txt", self._git("ls-tree", "-r", "--name-only", "main"))
 
     def test_failed_build_commits_nothing(self):
@@ -865,7 +938,7 @@ class Flow(unittest.TestCase):
     def test_ship_deletes_the_merged_build_branch_and_first_release_can_be_undone(self):
         self.run_cl("release-scripts")
         self.prompt("/yo-build fix: first"); self.run_cl("branch", "C-001")
-        (self.d / "one.txt").write_text("1\n"); self.run_cl("build-done", "C-001", "pass")
+        (self.tree("C-001") / "one.txt").write_text("1\n"); self.run_cl("build-done", "C-001", "pass")
         before = self._git("rev-parse", "main")
         self.prompt("/yo-ship")
         r = subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1033,8 +1106,8 @@ class Flow(unittest.TestCase):
         self.assertIn("use postgres, not sqlite", (self.d / ".yo/changes/C-001.md").read_text())
         self.assertFalse(self.state()["current"]["awaiting"])
         self.assertIn("confirm", o["hookSpecificOutput"]["additionalContext"])
-        self.assertTrue(self.blocked(self.prompt("/yo-build again")))   # still working: the hint is /yo-exit, not abort
-        self.assertIn("/yo-exit", self.prompt("/yo-build again")["reason"])
+        self.assertTrue(self.blocked(self.prompt("/yo-build again")))   # still working: the hint is /yo-stop, not abort
+        self.assertIn("/yo-stop", self.prompt("/yo-build again")["reason"])
         self.hook("stop"); self.run_cl("stop", "C-001")
         self.assertIsNone(self.state()["current"]); self.assertEqual(self.state()["to_build"], ["C-001"])
         r = subprocess.run([sys.executable, str(self.cl), "stop", "C-001"], cwd=self.d, capture_output=True, text=True)
@@ -1235,7 +1308,8 @@ class Flow(unittest.TestCase):
         cmds = self.d / ".claude/commands"; self.run_cl("release-scripts")
         g("add", "-f", str(cmds)); g("commit", "-qm", "tracked by an old install")
         self.prompt("/yo-build fix: untrack"); self.run_cl("branch", "C-001")
-        g("rm", "-r", "--cached", "-q", str(cmds)); (self.d / "p.txt").write_text("p"); g("add", "p.txt"); g("commit", "-qm", "untrack")
+        t = self.tree("C-001"); tg = lambda *a: subprocess.run(["git", *a], cwd=t, check=True, capture_output=True)
+        tg("rm", "-r", "--cached", "-q", str(cmds.relative_to(self.d))); (t / "p.txt").write_text("p"); tg("add", "p.txt"); tg("commit", "-qm", "untrack")
         self.run_cl("build-done", "C-001", "pass"); self.prompt("/yo-ship")
         subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, check=True, capture_output=True)
         self.assertTrue((cmds / "yo-ship.md").exists()); self.assertEqual(g("status", "--porcelain"), "")
@@ -1589,7 +1663,7 @@ class Gate(Flow):
         g = lambda *a: subprocess.run(["git", *a], cwd=self.d, capture_output=True, text=True)
         (self.d / ".yo/scripts/test.sh").unlink(missing_ok=True)
         self.prompt("/yo-build fix: x"); self.run_cl("branch", "C-001")
-        (self.d / "f.txt").write_text("1"); g("add", "f.txt"); g("commit", "-qm", "f")
+        (self.tree("C-001") / "f.txt").write_text("1")
         self.run_cl("build-done", "C-001", "pass")
         r = subprocess.run(["bash", str(self.d / ".yo/scripts/ship.sh")], cwd=self.d, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0); self.assertIn("no test step", r.stdout)

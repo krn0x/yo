@@ -46,7 +46,7 @@ It never picks a side or restructures your spec. You answer a few short question
 
 /yo-propose     Claude drafts the change to SPEC.md, and you read it whole
 /yo-approved    you approve it: only now does SPEC.md change
-/yo-build       Claude builds it on its own branch and runs your tests
+/yo-build       Claude builds it in its own folder and runs your tests
 /yo-ship        merged and tagged: it is part of your work
 ```
 
@@ -81,12 +81,13 @@ Inside Claude Code, every message starts with one of these:
 | `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. |
 | `/yo-approved` | Applies it to `SPEC.md`. Only you can do this. |
 | `/yo-rejected [reason]` | Turns it down, and remembers why. |
-| `/yo-build` | Builds the approved change on its own branch and tests it; read it with `git diff main...build/C-n`. `/yo-build fix: <defect>` fixes something that breaks the spec. |
-| `/yo-ship` | Tests, merges, tags and tidies the build branch. `/yo-ship roll it back` returns to the previous version; after a first release, Yo offers to undo it. |
+| `/yo-build` | Builds the approved change in its own folder, leaving yours untouched, and tests it; read it with `git diff main...build/C-n`. `/yo-build fix: <defect>` fixes something that breaks the spec. |
+| `/yo-ship` | Tests, merges, tags and tidies the build branch. A release that stops partway can be finished or taken back. `/yo-ship roll it back` returns to the previous version; after a first release, Yo offers to undo it. |
 | `/yo-try <text>` | Runs an experiment in its own worktree, kept until you end it. |
 | `/yo-do <what>` | A one-off job outside the project; Claude lists the actions first. |
 | `/yo-park-it <text>` | Saves an idea for later; with no text, parks the conversation. |
 | `/yo-status` | Where things stand. |
+| `/yo-stop` | Ends whatever command is running or waiting, so you are never stuck. It undoes nothing. |
 | `/yo-exit` | Turns Yo off; `/yo` turns it back on. |
 
 In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo --version`, `yo show-proposal`, `yo gaps`, `yo history` and `yo uninstall`.

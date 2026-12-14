@@ -1947,6 +1947,9 @@ def on_prompt(root, data):
                 set_meta(root, cur["id"], status=final)
             st["current"] = None
             cleared = f" /{cur['cmd']} {cur['id']} was still running; I cleared it" + (f" and marked it {final}." if final else ".")
+        half = half_release(root)   # never left without a next step (SPEC section 6), and /yo-ship needs Yo on
+        if half:
+            cleared += f" {half} Type /yo first to turn Yo back on."
         st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
         save(root, st)
         log(root, sid, esc, None, "off", prompt)
@@ -3935,9 +3938,10 @@ def cmd_init(args):
         n = sum(link_file(proj, f, names, files) for f in list(note_files(proj)))
         if past or n:
             relinked = f"linked {n} old record(s) and made {past} note(s) for past /yo-do jobs"
-    st1 = load(proj)
-    st1["relinked"] = True
-    save(proj, st1)
+    if update:   # a plain run links nothing, so it leaves old records for the first update
+        st1 = load(proj)
+        st1["relinked"] = True
+        save(proj, st1)
     turn_path(proj).unlink(missing_ok=True)
     tidy(proj)   # remembers the records as they are
     save(proj, load(proj))  # writes back command names mapped by load() (state saved before the rename)

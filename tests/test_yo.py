@@ -892,6 +892,13 @@ class Flow(unittest.TestCase):
         self.assertEqual(self._git("tag"), ""); self.assertNotIn("ship C-001", self._git("log", "--format=%s", "main"))
         self.assertEqual(self.state()["candidate"], "C-001"); self.assertTrue(self._git("branch", "--list", "build/C-001"))
 
+    def test_exit_during_a_half_done_release_names_the_next_step(self):   # C-098
+        self.half_done_release()
+        self.hook("stop")
+        o = self.prompt("/yo-exit")["reason"]
+        for want in ("half done", "/yo-ship finishes it", "Type /yo first"):
+            self.assertIn(want, o)
+
     def test_build_done_pass_refuses_a_build_without_a_product_change(self):   # C-083
         self.prompt("/yo-build fix: nothing written"); self.run_cl("branch", "C-001")
         r = subprocess.run([sys.executable, str(self.cl), "build-done", "C-001", "pass"], cwd=self.d, capture_output=True, text=True)
@@ -2421,6 +2428,17 @@ class RecallC092(Flow):
         self.assertIn("## Build\nFixed [[export-button-crashes]].", c)          # linked; the old heading is not rewritten
         job = (self.d / ".yo/jobs/yo-do-tidy-the-shed.md").read_text()
         self.assertIn("were not recorded", job); self.assertIn("2026-01-02 03:04", job)
+
+    def test_a_plain_init_leaves_old_records_for_the_update_to_link(self):   # C-098
+        self.prompt("/yo-park-it defect: export button crashes"); self.hook("stop")
+        rec = self.d / ".yo/changes/C-007.md"
+        rec.write_text("---\nid: C-007\ntype: change\nstatus: live\ndate: 2026-01-01\n---\n"
+                       "## Build\nFixed `export-button-crashes`.\n")
+        sj = self.d / ".yo/state.json"; j = self.state(); j["relinked"] = False; sj.write_text(json.dumps(j))
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d)], check=True, capture_output=True)
+        self.assertIn("`export-button-crashes`", rec.read_text())
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], check=True, capture_output=True)
+        self.assertIn("[[export-button-crashes]]", rec.read_text())
 
 
 for _n in [n for n in vars(Flow) if n.startswith("test_")]:

@@ -54,6 +54,7 @@ src/ tests/ ...                      # the project's own product; only /yo-build
   changes/C-012.md                   # one change: intent, diff against SPEC.md, status, build record, ship record
   threads/pricing/        # pricing.md (thread), code/ (the spec copy /yo-propose edits, pricing-SPEC.txt)
   qna/QNA-003.md                     # history only: a question and its answer from the retired /yo-tell-me
+  build/C-012/tree/       # the build's own git worktree (section 6, /yo-build)
   try/cache/              # cache.md (brief), -result.md, tree/ (git worktree)
   park/dark-mode.md       # one small file per parked item
   jobs/                   # one note per /yo-do job: what was asked, done and where (hook-managed)
@@ -108,7 +109,7 @@ Every command is addressed to Claude. Built-in commands (`/clear`, `/help`, `/mo
 
 Rules per command:
 
-- **`/yo`.** While Yo is off, `/yo` is the one command that turns it back on (see `/yo-exit` below); there is no separate `/yo-enter`. A message continues the open thread; at most one thread is open. **A different topic.** When the open thread has had no message for more than 8 hours, or Claude judges that the message is about something else than the thread, Claude says so in one line and asks whether to continue this thread or start a new one; the human answers in words, and `/yo-park-it` parks the old thread so the next `/yo` opens a new one. Nothing splits a thread by itself, because a wrong guess would cut apart a conversation the human wanted whole. A thread closes by itself, so the human never has to: approving a proposal closes the thread it came from, with the outcome `spec changed [[C-n]]`; starting `/yo-build`, `/yo-ship` or a new experiment closes any open thread with the outcome `no change, moved on`; and a bare `/yo-park-it` closes it with the outcome `parked`, so the next `/yo` starts a new thread. The next `/yo` then opens a new thread. `/yo` is discussion only, and read-only: Claude reads anything it needs and writes nothing, however the message is worded ("let's do this" included). The one exception is the setup scan of the first `/yo` (section 6, Setup conversation), which may write files under `.yo/known/` and nowhere else. No file edits, not even in the thread folder; no prototype (that is `/yo-try`); no command that changes anything, here or elsewhere. Writing starts with `/yo-propose`. The thread's record is the hook's job, and the one thing Claude runs that changes a file is Yo's own `.yo/scripts/yo name` for the rename below. When the human asks for something to be done, Claude describes the steps and names the command that does them: `/yo-propose` for this project, `/yo-do` for anything outside it. There is no command to close a thread, and no long name for `/yo`. Chat shows only a pointer and a one-line summary.
+- **`/yo`.** While Yo is off, `/yo` is the one command that turns it back on (see `/yo-exit` below); there is no separate `/yo-enter`. A message continues the open thread; at most one thread is open. **A different topic.** When the open thread has had no message for more than 8 hours, or Claude judges that the message is about something else than the thread, Claude says so in one line and asks whether to continue this thread or start a new one; the human answers in words, and `/yo-park-it` parks the old thread so the next `/yo` opens a new one. Nothing splits a thread by itself, because a wrong guess would cut apart a conversation the human wanted whole. A thread closes by itself, so the human never has to: approving a proposal closes the thread it came from, with the outcome `spec changed [[C-n]]`; starting `/yo-build`, `/yo-ship` or a new experiment closes any open thread with the outcome `no change, moved on`; and a bare `/yo-park-it` closes it with the outcome `parked`, so the next `/yo` starts a new thread. The next `/yo` then opens a new thread. `/yo` is discussion only, and read-only: Claude reads anything it needs and writes nothing, however the message is worded ("let's do this" included). The one exception is the setup scan of the first `/yo` (section 6, Setup conversation), which may write files under `.yo/known/` and nowhere else. No file edits, not even in the thread folder; no prototype (that is `/yo-try`); no command that changes anything, here or elsewhere. Writing starts with `/yo-propose`. The thread's record is the hook's job, and the one thing Claude runs that changes a file is Yo's own `.yo/scripts/yo name` for the rename below. When the human asks for something to be done, Claude describes the steps and names the command that does them: `/yo-propose` for this project, `/yo-do` for anything outside it. There is no command to close a thread, and no long name for `/yo`. Chat shows only a pointer and a one-line summary. **One job in every state.** `/yo` only talks. It never approves, builds, releases, stops or steers, and it is answered during any command, which it neither ends nor drops (section 7). Asked to change what is running, Claude names the command that does it (`/yo-ship skip the tests`).
 - **`/yo-propose`.** Claude drafts a proposal from the open thread, using any notes given with the command. The proposal is a change, `C-n`. At most one proposal is live. **A live proposal is revised in place.** While a proposal is live and not approved, a later `/yo-propose` in the same thread revises it: Claude edits the thread's spec copy and runs `.yo/scripts/yo revise <C> <copy>`, which regenerates the diff against the current `SPEC.md`, refreshes the intent line and the Approvals line, and records `revision n` with its time in the change file; the change keeps its number, and Claude's reply says "revised C-n". A new number is used in three cases only: after a rejection (a decision with a reason on record), after approval (an approved change is never edited), and when the discussion has moved to a different idea, which Claude says in one line (asking one question when unclear); the new proposal then withdraws the previous one (its change is `withdrawn`). A proposal may contain any number of changes; nothing checks how many. A proposal is a file containing the intent in one line and a unified diff against `SPEC.md`. The human approves the spec, not a diff or a summary: every proposal reply names `yo show-proposal` first, which prints the whole proposed `SPEC.md`, and only then gives a one-line summary. When the proposed spec is large (more than about 20 KB), `yo show-proposal` prints what changed first, section by section, and then the whole spec.
 - **`/yo-rejected`.** The hook marks the live proposal `rejected`, stores the reason verbatim in the proposal file, and empties the proposal slot. The thread stays open, so the proposal can be revised and proposed again. It applies to proposals only: a build candidate is replaced by the next build. A bare `/yo-rejected` is accepted only if a proposal is live.
 - **Questions.** There is no command for a single question: ask it with `/yo`. A thread that ends with no spec change closes by itself when the next build, try or ship starts. Question-and-answer files from the retired `/yo-tell-me` stay as history in `.yo/qna/`, one file each, named `QNA-n`, the answer under `## Answer`; nothing new is written there.
@@ -125,7 +126,7 @@ Rules per command:
 - **`/yo-do`.** Ad-hoc jobs outside this project, which no spec change describes: install Yo somewhere, set up another folder, download or convert something, run a one-off command. Changing this project goes through `/yo-propose`, `/yo-approved` and `/yo-build`; prototyping goes through `/yo-try`. Claude first writes the exact actions as a short list, each with the place it writes (a folder, a remote), then does those and nothing more, in the same turn: typing `/yo-do` is the yes, so there is no second confirmation. Anything that turns up beyond the list is reported, not done; it needs another `/yo-do`. Scratch work goes to its own folder under the system temp folder (`/tmp/yo-do-<name>/`); any other place must be in the list. It never writes to the current project, its `.git` included (so pushing this project is not a `/yo-do` job: publishing is a release, an outward step in the Build, test and ship section that `/yo-ship` runs), and never to a protected path. A `/yo-do` with no text is refused: there is nothing to do. The hook logs it to `log.tsv` and records Claude's list and result in the open thread, if one is open; the thread stays open.
 - **`/yo-ship`.** Takes no change number: it ships the one candidate. (In the Yo repo it may be given a version number, `/yo-ship 1.0`; section 15.) A stale build cannot go out, because a newer build replaces the candidate, and Claude states which change ships (and its spec delta) before running the script. Any sentence after `/yo-ship` is read by Claude, which does what it says: ship the candidate, go on with a waiting release, change course, or roll back to the previous version (`rollback` is just a sentence, not a keyword). Claude says in one line what it understood, and before an outward step it cannot undo (a release or a rollback) it asks the human to confirm. If a sentence is unclear it asks one question and does nothing. **The first release.** A rollback of a release that has no earlier Yo version is not a bare refusal: Yo says in plain words that this is the first release, so there is no earlier version to go back to, and offers the undo: take the main branch back to the commit before the release merge (named, with its message) and remove the release tag. Because that rewrites the branch, Yo asks the human to confirm, and does it only on a yes; it never touches any other tag. All state changes go through scripts that check their own preconditions: `ship.sh` still refuses when nothing is live or no candidate exists. Ship follows the release lines of that section and states each outward step (publish, deploy, tag) before running it. All steps are scripts documented in `.yo/RUNBOOK.md`, so a human can ship without Claude. The ship script commits its own state changes (`work: C-n live`) after tagging, so the tree is clean when it ends; the tag stays on the merge commit. **Tidy.** After a successful ship, `ship.sh` deletes the merged `build/C-n` branch (the branch name only: the commits stay in the main branch's history, the tag marks the release, and `.yo/changes/C-n.md` stays); git refuses to delete an unmerged branch, so unmerged work is never lost. A failed or refused ship deletes nothing, a build that failed or was stopped keeps its branch, and experiment branches and worktrees are never deleted. Claude's reply after a ship says in plain words that the change is now part of the human's work.
 - **`/yo-park-it`.** Notes something for later (with text, without disturbing the open thread or a running command), mechanically and verbatim. Kinds are `spec` (an idea for a spec change), `try` (an experiment idea), `defect` (product does not match spec); with no kind the item is `spec`. A bare `/yo-park-it` while a thread is open parks the whole thread: a parked item titled with the thread's name and linked to it (`from: [[thread]]`), and the thread closes with the outcome `parked`. The thread file is kept as it is; promoting the parked item (`/yo <its name>`) opens a new thread linked to it, and related items list both. A bare `/yo-park-it` with no thread open is refused: there is nothing to park. The reply names what was parked and as which kind. The parking lot is never read unless the human asks. A parked item can be promoted by giving its title or name: `/yo-try dark mode`, `/yo dark mode`, `/yo-build fix: dark mode`.
-- **Running commands.** While `/yo-build` or `/yo-ship` runs, only `/yo-stop`, `/yo-park-it`, `/yo-status` and `/yo-try` (an experiment runs alongside, see `/yo-try`) are accepted. **Always a way out.** `/yo-stop` is accepted in every state while Yo is on, and the hook carries it out alone, so it works when Claude is stuck, confused or gone. It ends whatever command is running or waiting, at once, with no question; Yo stays on and every command is open again. A stopped build is marked `failed` and stays queued; a stopped job is marked `stopped`; an open experiment stays open. It undoes nothing: the reply says what was stopped, what was left as it was and what to type next. It does not stop Claude's turn, which is done with Esc in Claude Code, or work already started in the background. With nothing running, it says so. Every refusal and `/yo-status` answer that says a command is running or waiting names `/yo-stop`. **A half-done release** (stopped, crashed or failed partway) is never left without a next step, and the reply names it. `/yo-ship` again finishes it: the ship script is safe to run again and skips the steps already done. While nothing has left the machine, a sentence asking to undo it (`/yo-ship undo it`) takes the merge and the tag back, after asking the human to confirm, and leaves the build ready to ship. Once something has left the machine Yo cannot take it back: the release is finished, then rolled back if wanted. When Claude's turn ends without the command finished, the command is waiting for the human; the human continues it by typing the same command again with a sentence (`/yo-ship go ahead but skip the tests`), which the hook stores verbatim in the change or experiment file and Claude reads. Stopping is a sentence too ("stop", "never mind"): Claude runs a script that marks a build `failed` and clears the command (an experiment ends as described under `/yo-try`), and says what it left as it was; it never undoes work already done. A command left as running after a crash, or after Esc, is cleared by `/yo-stop`. There are no `reply:`, `abort` or `rollback` keywords, and Claude's turn itself is stopped with Esc in Claude Code, which Yo cannot do for it. A refusal, `/yo-status` and the status line say what to type ("waiting: say /yo-ship again with your answer, or tell it to stop").
+- **Running commands.** A command is unfinished from the moment it starts until it is done, whether Claude is working, has been interrupted or is waiting for the human; which commands are accepted meanwhile is in the table of section 7. `/yo`, `/yo-try`, `/yo-park-it` and `/yo-status` never replace the unfinished command: after the answer it is still there. Claude Code holds a command typed while Claude is working until that turn ends, unless the human chooses "send now", so Yo answers it when it arrives and promises no answer in the middle of a turn. An answer to a `/yo` is read-only like any other; after it, an unfinished command waits for the human. **Repeating a command** acts on the same work: `/yo` continues the talk; `/yo-propose` adds to the draft, and once the proposal is waiting revises it; `/yo-build` and `/yo-ship` with a sentence answer, redirect or stop that build or release, and bare ones are refused with what to type; `/yo-try` continues the experiment; only `/yo-do` starts a new job, dropping the unfinished one. Continuing a build or release closes no thread. A message refused while a command is unfinished, sent with "send now" too, never leaves it stuck: the same command with a sentence is accepted, and the refusal says so. **Always a way out.** `/yo-stop` is accepted in every state while Yo is on, and the hook carries it out alone, so it works when Claude is stuck, confused or gone. It ends whatever command is running or waiting, at once, with no question; Yo stays on and every command is open again. A stopped build is marked `failed` and stays queued; a stopped job is marked `stopped`; an open experiment stays open. It undoes nothing: the reply says what was stopped, what was left as it was and what to type next. It does not stop Claude's turn, which is done with Esc in Claude Code, or work already started in the background. With nothing running, it says so. Every refusal and `/yo-status` answer that says a command is running or waiting names `/yo-stop`. **A half-done release** (stopped, crashed or failed partway) is never left without a next step, and the reply names it. `/yo-ship` again finishes it: the ship script is safe to run again and skips the steps already done. While nothing has left the machine, a sentence asking to undo it (`/yo-ship undo it`) takes the merge and the tag back, after asking the human to confirm, and leaves the build ready to ship. Once something has left the machine Yo cannot take it back: the release is finished, then rolled back if wanted. When Claude's turn ends without a build or release finished, it is waiting for the human; the human continues it by typing the same command again with a sentence (`/yo-ship go ahead but skip the tests`), which the hook stores verbatim in the change or experiment file and Claude reads. Stopping is a sentence too ("stop", "never mind"): Claude runs a script that marks a build `failed` and clears the command (an experiment ends as described under `/yo-try`), and says what it left as it was; it never undoes work already done. A command left as running after a crash, or after Esc, is cleared by `/yo-stop`. There are no `reply:`, `abort` or `rollback` keywords, and Claude's turn itself is stopped with Esc in Claude Code, which Yo cannot do for it. A refusal, `/yo-status` and the status line say what to type ("waiting: say /yo-ship again with your answer, or tell it to stop").
 - **`/yo-status`.** The hook prints the open thread, the live proposal, the to-build queue, the candidate, the live version, whether Yo is off, and any audit warning. When a proposal is live, it names `yo show-proposal` to read the whole proposed spec, never the change file or its diff. While the project has no Build, test and ship section, it says so in one line: "Yo isn't set up for this project yet: say /yo to start." While the test baseline (section 10) is running or has failures, it says so with the count. The hook decides; Claude only repeats it (section 8, Relayed replies). Always legal, also while a command runs. While the gap register (section 10) has entries, it adds one line, for example `gaps: 0 spec ahead · 0 code ahead · 7 follow-ups open · 2 queued`, with the date of the scan and whether `SPEC.md` has changed since.
 - **Setup conversation.** Setup happens in Claude, in the open, never in `yo init`. `yo init` leaves Yo off, the same state as after `/yo-exit` but with no spec hash recorded, so no hook acts on a message until the human types the first `/yo`, which turns Yo on and starts the scan. While the project has no scan record (`.yo/known/scan.md` with the status `done`) or `SPEC.md` has no Build, test and ship section (or a source it records has changed), the prompt hook's `[yo]` line tells Claude that this is the setup conversation. It is a scan first and a proposal last:
   1. **Plan.** Claude writes itself a scan prompt for this project, shows the human its outline in a few lines (what it will read, in what order, what it will ask about), and goes on; the human can redirect it.
@@ -147,19 +148,92 @@ Rules per command:
 
 ## 7. State machine
 
-The whole flow at a glance. Every arrow is a command the human types; the hook checks each one before Claude sees it.
+This section is the one place that says which command is accepted when; the other sections and the code follow it. Every arrow is a command the human types, or the end of Claude's work; the hook checks each command before Claude sees it, and blocks one that is not accepted with a plain-language reply.
+
+The whole state machine, for the human to review. A change to what is accepted when changes this chart and the table below it in the same proposal.
 
 ```mermaid
-flowchart TB
-    H([Human message]) --> K{Hook:<br/>starts with a<br/>legal command?}
-    K -- no --> X[Blocked with a<br/>plain-language reply]
-    K -- yes --> T["/yo<br/>thread"]
-    T -- /yo-propose --> P["Proposal<br/>C-n"]
-    P -- /yo-approved --> S[("SPEC.md<br/>updated")]
-    P -- /yo-rejected --> T
-    S -- /yo-build --> C["Candidate<br/>C-n, tests pass"]
-    C -- /yo-ship --> L(["Live<br/>C-n = version"])
+stateDiagram-v2
+    state "Build, Claude working" as Building
+    state "Build, waiting for you" as BuildWaiting
+    state "Release, Claude working" as Releasing
+    state "Release, waiting for you" as ReleaseWaiting
+    state "Proposal waiting for yes or no" as Proposed
+    state "Approved, ready to build" as Approved
+    state "Built, ready to release" as Ready
+    state "Where you were (Idle, Talking, Proposal waiting, Approved, Built)" as Back
+
+    [*] --> Off : yo init
+    Off --> Setup : first /yo
+    Setup --> Setup : /yo
+    Setup --> Idle : /yo-propose then /yo-approved
+    Off --> Idle : /yo
+    Idle --> Off : /yo-exit (works in every state)
+
+    Idle --> Talking : /yo
+    Talking --> Talking : /yo
+    Talking --> Idle : /yo-park-it with no text
+    Talking --> Proposing : /yo-propose
+    Proposing --> Proposing : /yo answers, /yo-propose adds
+    Proposing --> Proposed : Claude replies
+    Proposing --> Talking : /yo-stop
+
+    Proposed --> Proposed : /yo discusses
+    Proposed --> Proposing : /yo-propose revises
+    Proposed --> Talking : /yo-rejected
+    Proposed --> Approved : /yo-approved
+    Proposed --> Idle : /yo-approved, nothing to build
+    Proposed --> Building : /yo-build an earlier approval
+    Proposed --> Releasing : /yo-ship
+
+    Approved --> Talking : /yo
+    Approved --> Building : /yo-build
+    Talking --> Building : /yo-build
+    Idle --> Building : /yo-build fix
+
+    Building --> Building : /yo-build with a sentence, /yo-try alongside
+    Building --> BuildWaiting : turn ends unfinished, or after a /yo answer
+    BuildWaiting --> BuildWaiting : /yo answers, /yo-try alongside
+    BuildWaiting --> Building : /yo-build with a sentence
+    Building --> Ready : tests pass
+    Building --> Approved : fails, or you say stop, or /yo-stop
+    BuildWaiting --> Approved : /yo-stop
+    Building --> Idle : spec gap
+
+    Ready --> Talking : /yo
+    Ready --> Building : /yo-build
+    Ready --> Releasing : /yo-ship
+    Talking --> Releasing : /yo-ship
+    Idle --> Releasing : /yo-ship roll back
+
+    Releasing --> Releasing : /yo-ship with a sentence, /yo-try alongside
+    Releasing --> ReleaseWaiting : turn ends unfinished, or after a /yo answer
+    ReleaseWaiting --> ReleaseWaiting : /yo answers, /yo-try alongside
+    ReleaseWaiting --> Releasing : /yo-ship with a sentence
+    Releasing --> Idle : released or rolled back
+    Releasing --> Ready : fails, or you say stop, or /yo-stop
+    ReleaseWaiting --> Ready : /yo-stop
+
+    Back --> Trying : /yo-try
+    Trying --> Trying : /yo answers, /yo-try continues
+    Trying --> Back : Claude replies, or /yo-stop (experiment stays open)
+    Back --> Doing : /yo-do
+    Doing --> Doing : /yo answers, /yo-do starts a new job
+    Doing --> Back : Claude replies, or /yo-stop
 ```
+
+Not drawn, to keep it readable. `/yo-park-it` with text and `/yo-status` are accepted in every state and move nothing. A talk, a proposal, an approval and a tested build can be pending at once, and the chart follows one of them at a time. A release stopped or failed partway is finished or undone with `/yo-ship` (section 6, Running commands).
+
+| State | `/yo` | `/yo-propose` | `/yo-approved`, `/yo-rejected` | `/yo-build` | `/yo-ship` | `/yo-try` | `/yo-do` |
+|---|---|---|---|---|---|---|---|
+| Idle | starts a talk | refused | refused | builds | releases or rolls back | accepted | accepted |
+| Talking | continues | drafts | refused | builds | releases or rolls back | accepted | accepted |
+| Proposal waiting | discusses | revises | accepted | builds an earlier approval | releases or rolls back | accepted | accepted |
+| Build unfinished | answers | refused | refused | with a sentence | refused | runs alongside | refused |
+| Release unfinished | answers | refused | refused | refused | with a sentence | runs alongside | refused |
+| `/yo-propose`, `/yo-try` or `/yo-do` unfinished | answers | as before it | as before it | as before it | as before it | accepted | a new job |
+
+`/yo-park-it`, `/yo-status`, `/yo-stop` and `/yo-exit` are accepted in every state while Yo is on. `/yo-build` needs an approved change or `fix:`, `/yo-ship` a tested build or a release to roll back, `/yo-propose` an open thread, `/yo-approved` and `/yo-rejected` a live proposal. `/yo-stop` ends the unfinished command; `/yo-exit` also clears it. While Yo is off, `/yo` turns it on and nothing is enforced. While Yo is not set up, `/yo` holds the setup conversation.
 
 State is three queues, held in `state.json`:
 
@@ -170,18 +244,6 @@ State is three queues, held in `state.json`:
 /yo-park-it    → a parked item at any time
 /yo-stop       → ends the running or waiting command at any time
 ```
-
-Legal moves depend only on what is pending:
-
-- `/yo-approved` needs a live proposal.
-- `/yo-build` needs an approved delta or a named defect.
-- `/yo-ship` needs a tested candidate.
-- `/yo-propose` needs an open thread.
-- `/yo-rejected` needs a live proposal.
-- `/yo-stop` is always legal while Yo is on and ends the running or waiting command.
-- `/yo-exit` is always legal and clears a command left as running; while Yo is off, `/yo` turns it on.
-- All other commands are always legal while Yo is on. While it is off, nothing is enforced.
-- While Claude is running `/yo-build` or `/yo-ship`, only `/yo-stop`, `/yo-park-it`, `/yo-status` and `/yo-try` are accepted (and `/yo-exit`); when it is waiting for the human, the same command again with a sentence is accepted too.
 
 Every message the human sees from Yo carries the banner: the Yo mark on top, alone in a short code block, then one empty line, and the message below as ordinary text, which wraps to the width of the screen (on a phone the text is not squeezed beside the mark or cut at a fixed column). By default the mark is one line of text, `*** Yo ***`, because drawn strokes look bad on a phone.
 
@@ -339,7 +401,7 @@ Hook failures. The hook catches its own errors. It logs each to `log.tsv` as `ho
 6. Ship scripts, `.yo/RUNBOOK.md` and the setup conversation.
 7. `yo uninstall` and the migration to `.yo/`.
 8. Optionally, package as a plugin for reuse across projects.
-9. Live checks in a scratch project: a fresh `yo init` followed by the setup conversation to an approved setup proposal, `/yo-try`, a rollback said in a sentence after `/yo-ship`, stopping a command with a sentence and with `/yo-stop`, a build replied to partway through whose commit holds every file, a release stopped halfway and then finished, and the status line, each exercised once; the outcomes are recorded in the build record.
+9. Live checks in a scratch project: a fresh `yo init` followed by the setup conversation to an approved setup proposal, `/yo-try`, a rollback said in a sentence after `/yo-ship`, stopping a command with a sentence and with `/yo-stop`, a build replied to partway through whose commit holds every file, a release stopped halfway and then finished, a `/yo` and a `/yo-build` with a sentence sent with "send now" during a build, and the status line, each exercised once; the outcomes are recorded in the build record.
 
 ## 13. Open questions
 
@@ -414,6 +476,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-094]] Show the open thread beside the yo mark as DISCUSSING: <name>, and in the status line, even while Yo is off
 - [[C-096]] Write the Yo mark as a line of text by default, with the drawn logo as a config option
 - [[C-097]] Build in its own worktree so no file is lost, add /yo-stop with a way to finish or undo a half-done release, and leave an empty line after the Yo mark
+- [[C-099]] Finish the agreed state machine: /yo during any command, build and ship accepted while unfinished, repeat rules, one full mermaid chart and table
 
 ## 15. Build, test and ship
 

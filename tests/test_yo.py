@@ -799,6 +799,14 @@ class Flow(unittest.TestCase):
 
     def _git(self, *a): return subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout.strip()
 
+    def test_recorded_replies_keep_their_bars(self):   # C-095
+        self.prompt("/yo a topic")
+        text = "yo \u2502 idle \u2502 live -\n\u2502 a \u2502 b \u2502"
+        self.hook("stop", last_assistant_message=self.MARKED + text)
+        t = self.state()["thread"]
+        for f in (f".yo/threads/{t}/{t}.md", ".yo/HISTORY.txt"):
+            self.assertIn(text, (self.d / f).read_text())
+
     def test_welcome_goes_after_the_thread_header(self):
         ctx = self.prompt("/yo hi")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("right after that header block", ctx)

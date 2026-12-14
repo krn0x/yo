@@ -1434,14 +1434,17 @@ def header_ask(t):
             f"of a `Thread:` line):\n```\n{thread_header(t)}\n```\n")
 
 
+# the old-style bar, beside the mark or 7 columns in under it; any other │ is the reply's own text (C-095)
+OLD_BAR = re.compile(r"^(?:\s*(?:" + "|".join(re.escape(m.strip()) for m in MARK) + r")\s*| {7})│ ?")
+
+
 def body_lines(text):
     """A reply's lines without the mark, fences or an old-style bar: what the human reads."""
     out = []
     for l in (text or "").splitlines():
         if HEADER_LINE.fullmatch(l.strip()):
             continue
-        if "│" in l:
-            l = l.split("│", 1)[1]
+        l = OLD_BAR.sub("", l)
         if l.strip() in MARK_LINES or l.strip().startswith("```"):
             continue
         out.append(l)

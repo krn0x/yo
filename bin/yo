@@ -1404,33 +1404,71 @@ def retired_versions(root):
 
 # ---------------------------------------------------------------- hooks
 
-MARK = ["╷ ╷╭─╮", "╰─┤╰─╯", "╰─╯   "]   # a small lowercase "yo"
+MARK = ["╷ ╷╭─╮", "╰─┤╰─╯", "╰─╯   "]   # the drawn logo, a small lowercase "yo": "logo": true in config.json
+PLAIN_MARK = "*** Yo ***"   # the default: drawn strokes look bad on a phone (C-096)
+LOGO = False   # this project's "logo" setting, read by the hook before it says anything
+
+
+def mark_lines():
+    return [m.rstrip() for m in MARK] if LOGO else [PLAIN_MARK]
+
+
+# The two places in .yo/rules.md that show the mark, as (default, with the logo). The template holds the default.
+RULES_MARK = [
+    ("""Begin with a code block holding only the Yo mark (one line), or""",
+     """Begin with a code block holding only the small `yo` mark (three lines), or"""),
+    ("""The mark is exactly this one line:
+  `*** Yo ***`. Hooks""",
+     """The mark is exactly these three lines:
+  `╷ ╷╭─╮` / `╰─┤╰─╯` / `╰─╯   `. Hooks"""),
+    ("""the reply opens with one code block holding the mark and the thread name on one line, in place of the mark alone:
+  `*** Yo | DISCUSSING: <name> ***`.""",
+     """the reply opens with one code block holding the mark, a line and the thread name, in place of the mark alone:
+  `╷ ╷╭─╮ │` / `╰─┤╰─╯ │ DISCUSSING: <name>` / `╰─╯    │`."""),
+]
+
+
+def sync_rules(root):
+    """.yo/rules.md shows the mark that is set, so the two forms are never mixed (SPEC section 7)."""
+    p = Path(root) / WORK / "rules.md"
+    try:
+        old = new = p.read_text()
+        logo = config(root).get("logo") is True
+        for pair in RULES_MARK:
+            new = new.replace(pair[not logo], pair[logo])
+        if new != old:
+            p.write_text(new)
+    except OSError:
+        pass
 
 
 GREEN, RED, YELLOW, RESET = "\x1b[32m", "\x1b[31m", "\x1b[33m", "\x1b[0m"
 
 
 def banner(text, colour=True):
-    """The yo mark on top, the message below it as ordinary lines (SPEC section 7). A hook-drawn result colours its
+    """The Yo mark on top, the message below it as ordinary lines (SPEC section 7). A hook-drawn result colours its
     done or refused mark when Claude Code renders colour (C-054)."""
     if colour:   # the whole message: green after ✓, red after ✗, a ⚠ line yellow; set again on every line (C-055)
         base = GREEN if text.startswith("✓") else RED if text.startswith("✗") else ""
         text = "\n".join((YELLOW if l.startswith("⚠") else base) + l + RESET if l and (base or l.startswith("⚠")) else l
                          for l in text.split("\n"))
-    return "\n".join(m.rstrip() for m in MARK) + "\n" + text
+    return "\n".join(mark_lines()) + "\n" + text
 
 
 MARK_LINES = {m.strip() for m in MARK}
 # the thread header Claude opens a /yo or /yo-propose reply with: the mark, a line, and the thread's name (C-094)
-HEADER_LINE = re.compile("(?:" + "|".join(re.escape(m.strip()) for m in MARK) + r")\s*│(?:\s*DISCUSSING: .*)?")
+HEADER_LINE = re.compile("(?:" + "|".join(re.escape(m.strip()) for m in MARK) + r")\s*│(?:\s*DISCUSSING: .*)?"
+                         r"|\*\*\* Yo(?: \| DISCUSSING: .*)? \*\*\*")   # both forms: the setting may have changed
 
 
 def thread_header(t):
+    if not LOGO:
+        return f"*** Yo | DISCUSSING: {t} ***"
     return "\n".join([MARK[0] + " │", f"{MARK[1]} │ DISCUSSING: {t}", MARK[2] + " │"])
 
 
 def header_ask(t):
-    return (f"Open your reply with the thread header, one code block holding exactly these three lines (it takes the place "
+    return (f"Open your reply with the thread header, one code block holding exactly {'these three lines' if LOGO else 'this one line'} (it takes the place "
             f"of a `Thread:` line):\n```\n{thread_header(t)}\n```\n")
 
 
@@ -2266,13 +2304,14 @@ def thread_header_ok(text, t):
     return lines == thread_header(t).split("\n")
 
 
-def has_banner(text):
+def has_banner(text, either=False):
     """The reply begins with a code block holding the mark (SPEC section 7)."""
     t = (text or "").lstrip()
     if not t.startswith("```"):
         return False
     end = t.find("```", 3)
-    return end > 0 and MARK[0].strip() in t[:end]
+    marks = [MARK[0].strip(), "*** Yo"] if either else [MARK[0].strip() if LOGO else "*** Yo"]
+    return end > 0 and any(m in t[:end] for m in marks)
 
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -2328,7 +2367,7 @@ def on_stop(root, data):
     if st.get("off"):   # nobody draws the mark while Yo is off: a reply that does is only logged (SPEC section 7)
         if not data.get("stop_hook_active") and (data.get("transcript_path") or data.get("last_assistant_message")):
             text = last_assistant_text(data.get("transcript_path"), data)
-            if text is not None and has_banner(text):
+            if text is not None and has_banner(text, either=True):
                 log(root, data.get("session_id"), "stop", None, "banner-while-off", oneline(text, 60))
         return
     write_proposed(root, st)
@@ -2753,7 +2792,7 @@ def squash(t):
 def relay(out, refused_text=False):
     """Turn a hook answer into a relayed one: the hook has already acted; Claude only repeats the result (SPEC section 8)."""
     text, plain = out["_text"], out["_plain"]
-    how = "as plain text with no banner and no code block" if plain else "with the yo banner (a code block holding only the yo mark, then the text below it as ordinary text)"
+    how = "as plain text with no banner and no code block" if plain else "with the Yo banner (a code block holding only the Yo mark, then the text below it as ordinary text). The mark:\n" + "\n".join(mark_lines()) + "\n"
     ctx = (f"[yo] relay. The hook has already handled this message; there is nothing else to do. Reply with exactly the text "
            f"between the markers, {how}, and nothing else. Use no tools."
            + (" The human's message was refused: do not answer, act on, or comment on its content." if refused_text else "")
@@ -2811,10 +2850,13 @@ def cmd_hook(ev):
     if hasattr(signal, "SIGALRM"):   # a hook never spins on unseen (SPEC section 9)
         signal.signal(signal.SIGALRM, too_long)
         signal.alarm(HOOK_LIMIT)
+    global LOGO
+    LOGO = config(root).get("logo") is True
     try:
         if os.environ.get("YO_TEST_SLOW"):   # tests only: stands in for a hook that hangs
             time.sleep(float(os.environ["YO_TEST_SLOW"]))
         if ev == "prompt":
+            sync_rules(root)
             st0 = load(root)
             if st0.get("relay"):   # a new message starts a new turn: a relay left from an interrupted turn ends here
                 st0["relay"] = None
@@ -2933,12 +2975,12 @@ def cmd_statusline():
         return
     st = load(root)
     if st.get("off"):
-        print(f"yo │ OFF │ {st.get('thread') or '/yo to return'}")   # the thread the next /yo continues (C-094)
+        print(f"Yo │ OFF │ {st.get('thread') or '/yo to return'}")   # the thread the next /yo continues (C-094)
         return
     cur = st["current"]
     if cur and cur["cmd"] == "yo-try":   # an experiment turn: show what it runs alongside
         cur = st.get("held")
-    # yo │ doing now │ <thread> │ trying: <name> │ waiting for you │ live (SPEC section 8). Changes by number only.
+    # Yo │ doing now │ <thread> │ trying: <name> │ waiting for you │ live (SPEC section 8). Changes by number only.
     if cur:
         num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""
         doing = {"yo": "talking", "yo-propose": "proposing", "yo-do": "doing a job", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
@@ -2958,7 +3000,7 @@ def cmd_statusline():
         waiting = "not set up: say /yo"
     else:
         waiting = "nothing waiting"
-    parts = ["yo", doing] + ([st["thread"]] if st.get("thread") else []) + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"live {st['live'] or '-'}"]
+    parts = ["Yo", doing] + ([st["thread"]] if st.get("thread") else []) + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"live {st['live'] or '-'}"]
     n_open = sum(gap_counts(root)[0].values())
     if n_open:
         parts.append(f"{n_open} gap{'' if n_open == 1 else 's'} open")
@@ -3682,6 +3724,7 @@ def cmd_init(args):
     ship.chmod(0o755)
     for name, src in (("RUNBOOK.md", "RUNBOOK.template.md"), ("UNINSTALL.txt", "UNINSTALL.template.txt"), ("rules.md", "rules.template.md")):
         shutil.copy2(tpl / src, proj / WORK / name)   # managed by Yo: an update refreshes them
+    sync_rules(proj)
     for d in NEW_DIRS:
         (proj / WORK / d).mkdir(parents=True, exist_ok=True)
         (proj / WORK / d / ".gitkeep").touch()

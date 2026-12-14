@@ -77,7 +77,7 @@ Inside Claude Code, every message starts with one of these:
 
 | Command | What it does |
 |---|---|
-| `/yo <message>` | Talk it through. Claude reads, but changes nothing. |
+| `/yo <message>` | Talk it through. Claude reads, but changes nothing. It is answered during a build or release too, which stays as it is. |
 | `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. |
 | `/yo-approved` | Applies it to `SPEC.md`. Only you can do this. |
 | `/yo-rejected [reason]` | Turns it down, and remembers why. |

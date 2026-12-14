@@ -342,11 +342,14 @@ class Flow(unittest.TestCase):
         self.assertIn("Dark mode is supported", (self.d / "SPEC.md").read_text())
         self.assertEqual(self.state()["to_build"], ["C-002"]); self.assertIsNone(self.state()["thread"])
         self.assertIn("(C-002)", subprocess.run(["git", "log", "-1", "--format=%s"], cwd=self.d, capture_output=True, text=True).stdout)
-        # build takes no number and builds the same change on its own branch; only /park while running
+        # build takes no number and builds the same change on its own branch; talk and parking while running
         self.assertTrue(self.blocked(self.prompt("/yo-build C-002")))
         o = self.prompt("/yo-build"); self.assertIn("build/C-002", o["hookSpecificOutput"]["additionalContext"])
-        self.assertTrue(self.blocked(self.prompt("/yo hi")))
-        self.assertIn("Parked ", self.prompt("/yo-park-it defect: x")["reason"]); self.hook("stop")
+        self.assertIn("is unfinished: answer only", self.prompt("/yo hi")["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue(self.deny(".yo/build/C-002/tree/src/theme.py"))     # the answer is read-only
+        self.hook("stop")
+        self.assertTrue(self.state()["current"]["awaiting"]); self.assertEqual(self.state()["current"]["cmd"], "yo-build")
+        self.assertIn("Parked ", self.prompt("/yo-park-it defect: x")["reason"])
         self.assertFalse(self.deny(".yo/build/C-002/tree/src/theme.py")); self.assertTrue(self.deny("SPEC.md"))
         self.assertTrue(self.deny("src/theme.py"))                        # never the human's own folder
         self.assertTrue(self.deny(".yo/build/C-002/tree/SPEC.md"))
@@ -861,6 +864,68 @@ class Flow(unittest.TestCase):
         self.assertTrue((self.tree("C-001") / "half.txt").exists())   # nothing is undone
         self.prompt("/yo-do fetch a thing"); self.assertIn("marked stopped", self.prompt("/yo-stop")["reason"])
 
+    def asked(self, o): return o["hookSpecificOutput"]["additionalContext"]
+    def stack(self): return [c["cmd"] for c in [*self.state()["held"], self.state()["current"]] if c]
+
+    def test_talk_is_answered_over_a_build_without_ending_it(self):   # C-099
+        self.prompt("/yo-build fix: a defect")
+        self.assertIn("/yo-build C-001 is unfinished", self.asked(self.prompt("/yo how far are you?")))   # sent with "send now"
+        self.assertEqual(self.stack(), ["yo-build", "yo"])
+        self.assertTrue(self.deny(".yo/build/C-001/tree/a.py"))
+        t = self.state()["thread"]
+        self.hook("stop")
+        self.assertEqual(self.stack(), ["yo-build"]); self.assertTrue(self.state()["current"]["awaiting"])
+        self.prompt("/yo and now?"); self.prompt("/yo still there?")             # a talk whose Stop never came
+        self.assertEqual(self.stack(), ["yo-build", "yo"]); self.hook("stop")
+        self.prompt("/yo-build go on")
+        self.assertEqual(self.stack(), ["yo-build"]); self.assertEqual(self.state()["thread"], t)   # no thread closed
+        self.assertFalse(self.deny(".yo/build/C-001/tree/a.py"))
+        self.pass_build("C-001")
+        self.assertIsNone(self.state()["current"]); self.assertEqual(self.state()["held"], [])
+
+    def test_talk_over_an_experiment_over_a_build_keeps_all(self):   # C-099
+        self.prompt("/yo-build fix: a defect"); self.hook("stop")
+        self.start_try("an idea", "one-idea"); self.prompt("/yo what now?")
+        self.assertEqual(self.stack(), ["yo-build", "yo-try", "yo"]); self.hook("stop")
+        self.assertEqual(self.stack(), ["yo-build", "yo-try"])
+        self.hook("stop")                                                        # a paused command is not ended by a later Stop
+        self.assertEqual(self.stack(), ["yo-build", "yo-try"])
+        self.prompt("/yo-build go on")
+        self.assertEqual(self.stack(), ["yo-build"]); self.assertEqual(self.state()["try"], "one-idea")
+
+    def test_talk_does_not_drop_a_proposal_or_a_job(self):   # C-099
+        self.prompt("/yo a topic"); self.hook("stop")
+        self.prompt("/yo-propose"); self.prompt("/yo a question")                # sent while drafting
+        self.assertEqual(self.stack(), ["yo-propose", "yo"]); self.hook("stop")
+        self.assertEqual(self.stack(), ["yo-propose"]); self.assertIn("running:   /yo-propose", self.prompt("/yo-status")["reason"])
+        self.prompt("/yo-do fetch a thing"); job = self.state()["current"]["job"]
+        self.prompt("/yo how is it going?"); self.hook("stop")
+        self.assertEqual(self.state()["current"]["job"], job)
+        self.prompt("/yo-do fetch another thing")                                # only /yo-do starts a new job
+        self.assertEqual(self.stack(), ["yo-do"]); self.assertNotEqual(self.state()["current"]["job"], job)
+        self.assertEqual(read_status(self.d / f".yo/jobs/{job}.md"), "stopped")
+
+    def test_a_refused_message_says_how_to_go_on(self):   # C-099
+        self.prompt("/yo-build fix: a defect")
+        for text in ("are you stuck?", "/yo-nonsense", "/yo-approved", "/yo-do x", "/yo-ship"):
+            o = self.prompt(text); self.assertTrue(self.blocked(o), text); self.assertIn("/yo-build", o["reason"], text)
+            self.assertIn("/yo-stop", o["reason"], text)
+        self.assertEqual(self.stack(), ["yo-build"])
+        self.assertFalse(self.blocked(self.prompt("/yo-build go on")))
+
+    def test_stop_and_exit_clear_what_is_under_a_talk(self):   # C-099
+        for leave in ("/yo-stop", "/yo-exit"):
+            self.prompt("/yo-build fix: a defect" if leave == "/yo-stop" else "/yo-build"); self.prompt("/yo hm")
+            self.prompt(leave)
+            self.assertEqual(self.stack(), []); self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "failed")
+
+    def test_state_saved_with_one_held_command_still_loads(self):   # C-099
+        self.prompt("/yo-build fix: a defect"); self.hook("stop")
+        st = self.state(); st["held"] = st["current"]; st["current"] = {"cmd": "yo-try", "id": None, "awaiting": False}
+        (self.d / ".yo/state.json").write_text(json.dumps(st))
+        self.hook("stop")
+        self.assertEqual(self.stack(), ["yo-build"])
+
     def half_done_release(self):
         """A release whose deploy step fails: merged and tagged, not finished."""
         (self.d / "SPEC.md").write_text(SPEC0.replace("- Release: tag.", "- Release: tag.\n- Deploy (outward): `test -f ok-to-deploy`"))
@@ -1113,8 +1178,9 @@ class Flow(unittest.TestCase):
         self.assertIn("use postgres, not sqlite", (self.d / ".yo/changes/C-001.md").read_text())
         self.assertFalse(self.state()["current"]["awaiting"])
         self.assertIn("confirm", o["hookSpecificOutput"]["additionalContext"])
-        self.assertTrue(self.blocked(self.prompt("/yo-build again")))   # still working: the hint is /yo-stop, not abort
-        self.assertIn("/yo-stop", self.prompt("/yo-build again")["reason"])
+        self.assertFalse(self.blocked(self.prompt("/yo-build again")))  # accepted while working too (C-099)
+        o = self.prompt("/yo-build"); self.assertTrue(self.blocked(o)); self.assertIn("is unfinished", o["reason"])
+        o = self.prompt("/yo-propose"); self.assertIn("is still working", o["reason"]); self.assertIn("/yo-stop", o["reason"])
         self.hook("stop"); self.run_cl("stop", "C-001")
         self.assertIsNone(self.state()["current"]); self.assertEqual(self.state()["to_build"], ["C-001"])
         r = subprocess.run([sys.executable, str(self.cl), "stop", "C-001"], cwd=self.d, capture_output=True, text=True)

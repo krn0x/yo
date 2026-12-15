@@ -77,7 +77,8 @@ ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md",
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
-                 "try": None, "held": None, "try_msg": None, "relinked": False, "transcript": None, "scan": None, "seen_sid": None}
+                 "try": None, "held": None, "try_msg": None, "relinked": False, "transcript": None, "scan": None, "seen_sid": None,
+                 "tests": None}   # the setup tests while they run: {"mode": "view"|"background", "change", "command", "since", "pid"} (SPEC section 10)
 
 
 HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may run (SPEC section 9)
@@ -1280,7 +1281,7 @@ def do_approve(root, st, pid):
     if nothing:
         info += " Nothing to build: the spec and the code agree, so it is done." if setup_done else " Nothing to build: it is done."
     if setup_done:
-        info += start_baseline(root, pid)
+        info += prepare_tests(root, st, pid)
         ch = gap_changes(root)
         todo = [e for e in gap_entries(root) if gap_status(root, e, ch) == "open"]
         if todo:   # the open items are never lost with the approval: they open a thread, and the human decides (SPEC section 6)
@@ -1472,6 +1473,18 @@ def stop_all(root, st):
             out.append("Stopped this turn of /yo-try." + (f" The experiment {x} stays open: /yo-try goes on with it." if x else ""))
         else:
             out.append(f"Stopped /{cmd}. What it had written is left as it was.")
+    t = tests_alive(root, st)
+    if t:   # the setup tests end wherever they run, in view or in the background (SPEC section 6)
+        if t.get("pid"):
+            try:
+                os.killpg(t["pid"], signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        since = t["since"]
+        clear_tests(root, st, "stopped by /yo-stop")
+        out.append(f"Stopped the setup tests (since {since}). No result was recorded and nothing else was changed; "
+                   "the first build or release still runs your tests.")
+        ran = ran or [{"cmd": "setup-tests"}]
     st["current"] = st["try_msg"] = None
     st["held"] = []
     save(root, st)
@@ -1481,7 +1494,16 @@ def stop_all(root, st):
     return "\n".join(out + ["If Claude is still working, press Esc: /yo-stop does not stop its turn or work already started in the background."])
 
 
+def baseline_fixed(root, vid):
+    """A release passed its tests, so the failures the setup run recorded are fixed: the baseline no longer lists them."""
+    if baseline(root)["state"] == "failed":
+        (Path(root) / WORK / "baseline.txt").write_text(
+            f"# The test baseline: it passed when {vid} was released.\nresult: passed\nran: {time.strftime('%Y-%m-%d %H:%M')} (release of {vid})\n")
+
+
 def ship_done(root, st, vid, rollback_of=None):
+    if not rollback_of:
+        baseline_fixed(root, vid)
     set_meta(root, vid, status="live")
     old = st["live"]
     if old and old != vid:
@@ -1727,7 +1749,7 @@ def status_text(root, st):
         "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") + "; /yo-stop ends it" if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
         "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
-    ] + ([half_release(root)] if half_release(root) else []) + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
+    ] + ([half_release(root)] if half_release(root) else []) + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"tests:     {tests_text(root, st)}; /yo-stop ends them"] if tests_text(root, st) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
 
 
 SETUP_TITLES = ("Yo's first SPEC for this project", "Yo adds Build and release", "Yo updates Build and release",
@@ -1880,8 +1902,9 @@ def baseline_line(root):
     return ""
 
 
-def start_baseline(root, pid=None):
-    """Run test.sh once, in the background, on the main branch as it is, when the setup proposal is approved. Never holds the turn."""
+def prepare_tests(root, st, pid=None):
+    """The setup proposal was approved and its Test line has a command: the tests are due, and Claude runs them next, in view
+    (SPEC section 10). The hook only notes that they are due; `yo run-tests` starts them."""
     root = Path(root)
     plan = release_plan((root / "SPEC.md").read_text(), root)
     ts = root / WORK / "scripts" / "test.sh"
@@ -1890,20 +1913,138 @@ def start_baseline(root, pid=None):
     br, mb = current_branch(root), main_branch(root)
     if (root / ".git").exists() and br and br != mb:
         return f" No test baseline: the checked-out branch is {br}, not the main branch {mb}."
+    st["tests"] = {"mode": "view", "change": pid, "command": plan["test"], "since": time.strftime("%H:%M"), "pid": None}
+    save(root, st)
+    return f" The tests run next, in view: {plan['test']}."
+
+
+def tests_alive(root, st):
+    """The setup tests while they are due or running, or None. A run whose process is gone without a result is cleared."""
+    t = st.get("tests")
+    if not t:
+        return None
+    if t.get("pid"):
+        try:
+            os.kill(t["pid"], 0)
+        except ProcessLookupError:
+            clear_tests(root, st, "ended without a result")
+            return None
+        except PermissionError:
+            pass
+    return t
+
+
+def clear_tests(root, st, why):
+    """The setup tests are over without a result (stopped, or gone): no failure is recorded from them."""
+    f = Path(root) / WORK / "baseline.txt"
+    if f.exists() and baseline(root)["state"] == "running":
+        f.write_text(f"# The test baseline: test.sh run once on the main branch when the setup was approved.\nresult: stopped\nwhy: {why}\n")
+    st["tests"] = None
+    save(root, st)
+
+
+def tests_gate(root, st, name):
+    """A refusal while the setup tests run (SPEC section 7), or ''. In view nothing that changes the project goes on; in the
+    background only approving, building and shipping wait, because they change what the tests read or need their result."""
+    t = tests_alive(root, st)
+    if not t:
+        return ""
+    refused = {"view": ("yo-propose", "yo-approved", "yo-rejected", "yo-build", "yo-ship", "yo-do"),
+               "background": ("yo-approved", "yo-build", "yo-ship")}[t["mode"]]
+    if name not in refused:
+        return ""
+    where = "in view, with Claude running them" if t["mode"] == "view" else "in the background"
+    why = {"yo-approved": "approving would change the SPEC.md the tests read",
+           "yo-build": "a build needs the finished result to tell old failures from new ones",
+           "yo-ship": "shipping needs the finished result to tell old failures from new ones"}.get(name, "it waits until they end")
+    return (f"/{name} didn't run: the setup tests ({t.get('change') or 'setup'}) have run {where} since {t['since']}, and {why}. "
+            f"/yo-status shows them, and /yo-stop ends them.")
+
+
+def tests_text(root, st):
+    """One line for /yo-status while the setup tests are due or running."""
+    t = tests_alive(root, st)
+    if not t:
+        return ""
+    return (f"the setup tests are running in view since {t['since']} ({t['command']})" if t["mode"] == "view"
+            else f"the setup tests are running in the background since {t['since']} ({t['command']})")
+
+
+def cmd_run_tests(root, watch):
+    """`yo run-tests`: Claude runs this in view after the setup approval. It starts test.sh once, shows its output for `watch`
+    seconds, then leaves it running in the background and says so. The result is recorded when test.sh ends."""
+    root = Path(root)
+    st = load(root)
+    t = st.get("tests")
+    if not t:
+        print("No setup tests are due: they start when a setup proposal with a Test command is approved.")
+        return
+    if t.get("pid"):
+        print(f"The setup tests already run (since {t['since']}): /yo-status shows them.")
+        return
+    ts = root / WORK / "scripts" / "test.sh"
+    if not ts.exists():
+        clear_tests(root, st, "there is no test step")
+        print("There is no test step to run.")
+        return
     now = time.strftime("%Y-%m-%d %H:%M")
     before = baseline(root)["state"]
-    (root / WORK / "baseline.txt").write_text(f"# The test baseline: test.sh run once on {mb} when the setup was approved.\n"
-                                              f"result: running\nstarted: {now}\ncommand: {plan['test']}\n"
-                                              + (f"before: {before}\nafter: {pid}\n" if pid else ""))
+    (root / WORK / "baseline.txt").write_text(f"# The test baseline: test.sh run once on {main_branch(root)} when the setup was approved.\n"
+                                              f"result: running\nstarted: {now}\ncommand: {t['command']}\n"
+                                              + (f"before: {before}\nafter: {t['change']}\n" if t.get("change") else ""))
+    lg = root / WORK / "baseline.log"
+    lg.write_text("")
     me = root / WORK / "scripts" / "yo"
-    cmd = (f"{shlex.quote(str(ts))} > {shlex.quote(str(root / WORK / 'baseline.log'))} 2>&1; "
+    cmd = (f"{shlex.quote(str(ts))} > {shlex.quote(str(lg))} 2>&1; "
            f"{shlex.quote(sys.executable)} {shlex.quote(str(me))} baseline-record $? {shlex.quote(now)}")
     try:
-        subprocess.Popen(["sh", "-c", cmd], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        p = subprocess.Popen(["sh", "-c", cmd], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
-        return f" The test baseline could not start: {e}."
-    return f" The test baseline is running in the background ({plan['test']}); /yo-status shows it."
+        clear_tests(root, st, f"could not start: {e}")
+        print(f"The tests could not start: {e}.")
+        return
+    t["pid"], t["since"] = p.pid, time.strftime("%H:%M")
+    save(root, st)
+    print(f"Running {t['command']} (the setup tests, in view):", flush=True)
+    pos, shown, cap = 0, 0, 200
+    end = time.time() + watch
+    while True:
+        data = lg.read_bytes()[pos:]
+        if data:
+            pos += len(data)
+            for line in data.decode(errors="replace").splitlines():
+                if shown < cap:
+                    print(line, flush=True)
+                elif shown == cap:
+                    print("... (the rest is in .yo/baseline.log)", flush=True)
+                shown += 1
+        if p.poll() is not None or time.time() >= end:
+            break
+        time.sleep(1)
+    if p.poll() is None:
+        s2 = load(root)
+        if s2.get("tests"):
+            s2["tests"]["mode"], s2["tests"]["since"] = "background", time.strftime("%H:%M")
+            save(root, s2)
+        print(f"\nStill running after {watch} seconds: it goes on in the background (since {time.strftime('%H:%M')}). "
+              "/yo-status and the status line show it, and /yo-stop ends it.")
+        return
+    b = baseline(root)
+    print("\nThe setup tests " + (f"passed." if b["state"] == "passed" else baseline_line(root) or f"ended: {b['state']}."))
+
+
+def cmd_wait_tests(root, limit=21600):
+    """`yo wait-tests`: Claude runs this in the background; it ends when the setup tests end, so Claude can say the result."""
+    root = Path(root)
+    end = time.time() + limit
+    while time.time() < end:
+        st = load(root)
+        if not tests_alive(root, st):
+            break
+        time.sleep(5)
+    b = baseline(root)
+    print("The setup tests " + ("passed." if b["state"] == "passed" else baseline_line(root) or f"ended: {b['state']}."))
 
 
 def record_baseline(root, rc, started):
@@ -2027,6 +2168,10 @@ def on_prompt(root, data):
     if name == "yo-stop":   # always a way out, carried out by the hook alone
         log(root, sid, name, (cur or {}).get("id"), "stopped" if cur else "accepted", prompt)
         return block(st, stop_all(root, st), ok=True)
+
+    tg = tests_gate(root, st, name)   # the setup tests run: what waits for them (SPEC section 7)
+    if tg:
+        return reject(tg)
 
     # a new message means the last turn is over, even if its Stop never came. A talk is then done
     if cur and cur["cmd"] == "yo" and not cur.get("paused"):
@@ -2270,7 +2415,10 @@ def on_prompt(root, data):
             return reject(info)
         write_proposed(root, load(root))
         nxt = "" if status_of(root, prop) == "done" else "\nNext: /yo-build when you want it built."
-        return block(st, f"Approved {prop}. {info}{nxt}{clear_line(st)}", ok=True)
+        b = block(st, f"Approved {prop}. {info}{nxt}{clear_line(st)}", ok=True)
+        if load(root).get("tests"):   # the setup tests run in view: the turn goes to Claude after the result (SPEC section 10)
+            return tests_turn(b)
+        return b
 
     if name == "yo-build":
         fix = re.match(r"fix\s*:\s*(.+)", args, re.S)
@@ -2571,6 +2719,9 @@ def on_stop(root, data):
         return
     write_proposed(root, st)
     write_mirror(root)
+    tt = st.get("tests")
+    if tt and tt.get("mode") == "view" and not tt.get("pid") and not data.get("stop_hook_active"):
+        clear_tests(root, st, "Claude's turn ended before they started")   # due, but never started: nothing waits for them
     cur = st["current"]
     if cur and cur.get("paused"):
         cur = None   # its turn was over already: this Stop is not its end
@@ -3005,6 +3156,21 @@ def relay(out, refused_text=False):
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}}
 
 
+def tests_turn(out):
+    """The approval of a setup proposal with a Test command: the hook has acted, and the turn goes to Claude, which says the
+    result and then runs the setup tests where the human can see them (SPEC section 10). Tools stay allowed in this turn."""
+    text, plain = out["_text"], out["_plain"]
+    how = "as plain text with no banner and no code block" if plain else "with the Yo banner (a code block holding only the Yo mark, then the text below it as ordinary text). The mark:\n" + "\n".join(mark_lines()) + "\n"
+    ctx = (f"[yo] The hook has already applied the approval. First reply with exactly the text between the markers, {how}. "
+           f"Then, in this same turn, run the setup tests in view: run `.yo/scripts/yo run-tests` with Bash, in the foreground, and let "
+           f"the human watch. It shows the output for 90 seconds. If it ends in that time, say the result in plain words: passed, or "
+           f"which tests fail (known from the start; a failure does not undo the approval, and /yo-ship still refuses a build whose "
+           f"tests fail). If it says it moved to the background, say so in one line (/yo-status shows it, /yo-stop ends it), then run "
+           f"`.yo/scripts/yo wait-tests` with Bash in the background, and say the result when it ends. Do nothing else."
+           f"\n{RELAY_OPEN}\n{text}\n{RELAY_CLOSE}")
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": ctx}, "_yo_text": text}
+
+
 def record(root, st, prompt, reply):
     """A command the hook answered is written into the open thread (or the change file once an approval closed the thread)."""
     try:
@@ -3089,6 +3255,8 @@ def cmd_hook(ev):
                     history(root, f"{word} {item}".strip() + " · human", prompt)
                     if out and out.get("decision") == "block":
                         history(root, "Yo", out.get("_text") or out.get("reason", ""))
+                    elif out and out.get("_yo_text"):   # the hook's result that Claude says before it runs the setup tests
+                        history(root, "Yo", out["_yo_text"])
         if ev == "pretool" and out and not load(root).get("off"):
             h = out.get("hookSpecificOutput") or {}
             if h.get("permissionDecision") == "deny":
@@ -3106,6 +3274,9 @@ def cmd_hook(ev):
                     out = relay(out, refused_text=not out.get("_ok"))
                 else:   # default: the hook shows its result itself, no model turn
                     out = {k: v for k, v in out.items() if not k.startswith("_")}
+            elif out.get("_yo_text"):   # a setup approval: Claude says the result, then runs the tests in view
+                record(root, st, prompt, out["_yo_text"])
+                out = {k: v for k, v in out.items() if not k.startswith("_")}
             if not st.get("off") and out.get("hookSpecificOutput", {}).get("additionalContext") is not None \
                     and st.get("intro_sid") != data.get("session_id"):
                 out["hookSpecificOutput"]["additionalContext"] += "\n" + INTRO
@@ -3194,6 +3365,10 @@ def cmd_statusline():
             doing += ", waiting for your answer"
     else:
         doing = "idle"
+    tt = tests_alive(root, st)   # the setup tests: what they are doing now (SPEC section 8)
+    if tt and not cur:
+        doing = f"setup tests {tt['change']}" if tt["mode"] == "view" and tt.get("change") else (
+            "setup tests" if tt["mode"] == "view" else f"tests running since {tt['since']}")
     queued = [c for c in st["to_build"] if not (cur and cur.get("id") == c)]   # the one being built is "doing", not waiting
     if st["proposal"]:
         waiting = f"{st['proposal']} proposed: approve or reject"
@@ -3209,6 +3384,9 @@ def cmd_statusline():
     n_open = sum(gap_counts(root)[0].values())
     if n_open:
         parts.append(f"{n_open} gap{'' if n_open == 1 else 's'} open")
+    bl = baseline(root)
+    if bl["state"] == "failed" and bl["failing"]:   # the failing tests of the setup run, until a change fixes them
+        parts.append(f"{len(bl['failing'])} test{'' if len(bl['failing']) == 1 else 's'} failing")
     print(" │ ".join(parts))
 
 
@@ -4599,9 +4777,17 @@ def main(argv):
         plan = write_release_scripts(root)
         print("problems: " + "; ".join(plan["problems"]) if plan["problems"] else
               f"test: {plan['test'] or 'missing'} · deploy: {plan['deploy'] or 'none'} · protect: {', '.join(plan['protect']) or 'none'}")
-    elif c == "baseline-record":   # run by the background baseline when test.sh ends
+    elif c == "baseline-record":   # run by the setup tests' wrapper when test.sh ends
         res, failing = record_baseline(root, a[0] if a else "1", " ".join(a[1:]) or "?")
+        s2 = load(root)
+        if s2.get("tests"):   # the setup tests are over: the gates open
+            s2["tests"] = None
+            save(root, s2)
         print(f"baseline {res}" + (f": {len(failing)} failing" if failing else ""))
+    elif c == "run-tests":   # Claude runs this in view after a setup approval (SPEC section 10)
+        cmd_run_tests(root, int(a[0]) if a and a[0].isdigit() else 90)
+    elif c == "wait-tests":   # Claude runs this in the background, to say the result when the setup tests end
+        cmd_wait_tests(root)
     elif c == "baseline-known":   # used by ship.sh when the tests fail: name what was already failing
         b = baseline(root)
         if b["state"] == "failed":

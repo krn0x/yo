@@ -1968,6 +1968,7 @@ class Learn(unittest.TestCase):
         self.init()
         self.propose_setup()
         self.assertIn("approved", self.hook("prompt", prompt="/yo-approved")["reason"].lower())
+        self.hook("stop")                                              # Claude's turn after the approval ends (SPEC section 10)
         self.assertIn("## Build, test and ship", (self.d / "SPEC.md").read_text())
         self.assertEqual(self.state()["to_build"], [])                 # nothing to build: done on approval
         self.assertNotIn("not set up", json.dumps(self.hook("prompt", prompt="/yo-status")))
@@ -2049,13 +2050,11 @@ class SetupC076(unittest.TestCase):
         c2 = self.state()["proposal"]; self.assertNotEqual(c, c2)
         self.assertEqual(self.yo("diff", c2, str(self.setup_draft())).returncode, 0); self.hook("stop")
         o = self.hookp("/yo-approved")
-        self.assertIn("Nothing to build: the spec and the code agree", o["reason"]); self.assertIn("test baseline is running", o["reason"])
+        self.assertIn("Nothing to build: the spec and the code agree", o["reason"]); self.assertIn("The tests run next, in view", o["reason"])
         self.assertEqual(read_status(self.d / f".yo/changes/{c2}.md"), "done"); self.assertEqual(self.state()["to_build"], [])
-        import time
-        for _ in range(100):
-            if "running" not in (self.d / ".yo/baseline.txt").read_text():
-                break
-            time.sleep(0.1)
+        self.assertFalse((self.d / ".yo/baseline.txt").exists())          # the hook starts nothing: Claude runs `yo run-tests` in view
+        out = self.yo("run-tests", "20").stdout
+        self.assertIn("could not run", out)
         self.assertIn("result: could not run", (self.d / ".yo/baseline.txt").read_text())   # no jest here: the shell says not found, not a failure
         self.assertIn("could not run", self.hookp("/yo-status")["reason"])
     def test_old_heading_keeps_working_until_the_setup_conversation(self):
@@ -2259,6 +2258,7 @@ class SetupFollowUpsC081(unittest.TestCase):
         self.propose_setup()
         o = self.hook("prompt", prompt="/yo-approved")
         r = o["reason"]
+        self.hook("stop")                                              # the turn after the approval ends
         self.assertIn("Nothing to build: the spec and the code agree", r)
         self.assertIn("2 open items in the gap register are not queued (follow-up, spec ahead): say /yo to turn them into proposals", r)
         self.assertEqual(self.state()["thread"], "follow-ups-from-setup")
@@ -2567,6 +2567,96 @@ class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md
         self.assertIn("show-proposal", (REPO / "README.md").read_text())
         self.assertIn("show-proposal", (REPO / "template/commands/yo-propose.md").read_text())
         self.assertIn("show-proposal", (REPO / "template/rules.template.md").read_text())
+
+
+class SetupTestsInViewC100(unittest.TestCase):
+    """C-100: approving the setup proposal hands the turn to Claude, which runs the tests in view; what waits meanwhile."""
+    setUp, init, state, yo, hook = Learn.setUp, Learn.init, Learn.state, Learn.yo, Learn.hook
+    facts, setup_draft, propose_setup, proposal = Learn.facts, Learn.setup_draft, Learn.propose_setup, Learn.proposal
+
+    def approve(self, script="echo ok\n"):
+        self.init(); self.propose_setup()
+        o = self.hook("prompt", prompt="/yo-approved")
+        t = self.d / ".yo/scripts/yo"
+        (self.d / ".yo/scripts/test.sh").write_text("#!/bin/sh\n" + script); (self.d / ".yo/scripts/test.sh").chmod(0o755)
+        return o
+
+    def line(self):
+        return subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "statusline"], input=json.dumps({"cwd": str(self.d)}),
+                              capture_output=True, text=True).stdout
+
+    def test_approval_hands_the_turn_to_claude_with_tools_allowed(self):
+        o = self.approve()
+        self.assertIn("The tests run next, in view", o["reason"])
+        ctx = o["context"]
+        self.assertIn("yo run-tests", ctx); self.assertIn("yo wait-tests", ctx); self.assertNotIn("Use no tools", ctx)
+        self.assertIsNone(self.state()["relay"])                                   # no relay: Claude's tools are not denied
+        self.assertEqual(self.state()["tests"]["mode"], "view")
+        self.assertIn("setup tests", self.line())
+
+    def test_in_view_only_talk_status_stop_and_experiments_go_on(self):
+        self.approve()
+        for cmd in ("/yo-build", "/yo-approved", "/yo-rejected", "/yo-ship", "/yo-do x"):
+            r = self.hook("prompt", prompt=cmd)["reason"]
+            self.assertIn("setup tests", r, cmd); self.assertIn("/yo-stop", r, cmd); self.assertIn("/yo-status", r, cmd)
+        self.assertIn("running in view", self.hook("prompt", prompt="/yo-status")["reason"])
+        self.assertIn("hookSpecificOutput", self.hook("prompt", prompt="/yo hello"))   # a talk is answered
+        self.hook("stop")                                                           # that turn ends; the tests are still due or running
+
+    def test_run_tests_shows_the_output_and_opens_the_gates(self):
+        self.approve("echo hello-from-the-tests\n")
+        r = self.yo("run-tests", "20")
+        self.assertIn("hello-from-the-tests", r.stdout); self.assertIn("The setup tests passed", r.stdout)
+        self.assertIsNone(self.state()["tests"])
+        self.assertIn("result: passed", (self.d / ".yo/baseline.txt").read_text())
+        self.assertNotIn("setup tests", self.hook("prompt", prompt="/yo-build")["reason"])   # no longer held back for the tests
+
+    def test_a_long_run_moves_to_the_background_and_waits_only_for_approve_build_ship(self):
+        self.approve("sleep 4\necho late\n")
+        r = self.yo("run-tests", "1").stdout
+        self.assertIn("Still running after 1 seconds", r); self.assertIn("background", r)
+        t = self.state()["tests"]; self.assertEqual(t["mode"], "background"); self.assertTrue(t["pid"])
+        self.assertIn("tests running since", self.line())
+        self.assertIn("setup tests", self.hook("prompt", prompt="/yo-build")["reason"])
+        self.assertIn("running in the background", self.hook("prompt", prompt="/yo-status")["reason"])
+        self.assertIn("hookSpecificOutput", self.hook("prompt", prompt="/yo hello")); self.hook("stop")
+        self.assertIn("The setup tests passed", self.yo("wait-tests").stdout)       # Claude waits for it in the background
+        self.assertIsNone(self.state()["tests"])
+
+    def test_stop_ends_the_tests_wherever_they_run(self):
+        self.approve("sleep 30\n")
+        self.yo("run-tests", "1")
+        pid = self.state()["tests"]["pid"]
+        r = self.hook("prompt", prompt="/yo-stop")["reason"]
+        self.assertIn("Stopped the setup tests", r)
+        self.assertIsNone(self.state()["tests"])
+        self.assertIn("result: stopped", (self.d / ".yo/baseline.txt").read_text())
+        import time
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the stopped tests are still running")
+
+    def test_a_turn_that_never_started_the_tests_leaves_nothing_waiting(self):
+        self.approve()
+        self.hook("stop")
+        self.assertIsNone(self.state()["tests"])
+        self.assertNotIn("setup tests", self.hook("prompt", prompt="/yo-build")["reason"])
+
+    def test_failures_show_in_the_status_line_until_a_release_passes(self):
+        self.approve("echo 'FAILED tests/test_a.py::test_x - boom'\nexit 1\n")
+        out = self.yo("run-tests", "20").stdout
+        self.assertIn("test_a.py::test_x", out)
+        self.assertIn("1 test failing", self.line())
+        import importlib.machinery, importlib.util
+        loader = importlib.machinery.SourceFileLoader("yo_mod", str(BIN)); spec = importlib.util.spec_from_loader("yo_mod", loader)
+        mod = importlib.util.module_from_spec(spec); loader.exec_module(mod)
+        mod.baseline_fixed(self.d, "V-001")
+        self.assertNotIn("failing", self.line())
 
 
 if __name__ == "__main__":

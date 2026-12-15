@@ -78,7 +78,7 @@ DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
                  "try": None, "held": None, "try_msg": None, "relinked": False, "transcript": None, "scan": None, "seen_sid": None,
-                 "tests": None}   # the setup tests while they run: {"mode": "view"|"background", "change", "command", "since", "pid"} (SPEC section 10)
+                 "tests": None, "bg": None}   # a declared background run of a build or release: {"change","cmd","what","pid","since"} (SPEC section 6)
 
 
 HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may run (SPEC section 9)
@@ -390,6 +390,8 @@ def finished(st, cmd, ident=None):
     if match(st.get("current")):
         st["current"] = None
     st["held"] = [c for c in st.get("held") or [] if not match(c)]
+    if st.get("bg") and st["bg"].get("cmd") == cmd and ident in (None, st["bg"].get("change")):
+        st["bg"] = None   # a declared run ends with its command
 
 
 # ---------------------------------------------------------------- status footer
@@ -1473,6 +1475,12 @@ def stop_all(root, st):
             out.append("Stopped this turn of /yo-try." + (f" The experiment {x} stays open: /yo-try goes on with it." if x else ""))
         else:
             out.append(f"Stopped /{cmd}. What it had written is left as it was.")
+    b = bg_alive(root, st)
+    if b:   # a declared background run ends with its command (SPEC section 6)
+        kill_pid(b.get("pid"))
+        st["bg"] = None
+        out.append(f"Stopped the background run ({b['what']}, since {b['since']}). What it had written is left as it was.")
+        ran = ran or [{"cmd": b["cmd"]}]
     t = tests_alive(root, st)
     if t:   # the setup tests end wherever they run, in view or in the background (SPEC section 6)
         if t.get("pid"):
@@ -1746,10 +1754,10 @@ def status_text(root, st):
         f"live version:  {st['live'] or 'none'}",
         version_line(root),
         f"experiment: {desc(st['try']) if st.get('try') else 'none open'}",
-        "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") else "") + "; /yo-stop ends it" if cur else "nothing"),
+        "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") and not bg_alive(root, st) else "") + "; /yo-stop ends it" if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
         "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
-    ] + ([half_release(root)] if half_release(root) else []) + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"tests:     {tests_text(root, st)}; /yo-stop ends them"] if tests_text(root, st) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
+    ] + ([half_release(root)] if half_release(root) else []) + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"background: {bg_alive(root, st)['what']} runs for {bg_alive(root, st)['cmd'][3:]} {bg_alive(root, st)['change']} since {bg_alive(root, st)['since']}; /yo-stop ends it"] if bg_alive(root, st) else []) + ([f"tests:     {tests_text(root, st)}; /yo-stop ends them"] if tests_text(root, st) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
 
 
 SETUP_TITLES = ("Yo's first SPEC for this project", "Yo adds Build and release", "Yo updates Build and release",
@@ -1941,6 +1949,96 @@ def clear_tests(root, st, why):
         f.write_text(f"# The test baseline: test.sh run once on the main branch when the setup was approved.\nresult: stopped\nwhy: {why}\n")
     st["tests"] = None
     save(root, st)
+
+
+def kill_pid(pid):
+    if pid:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+
+def bg_alive(root, st):
+    """The declared background run of a build or release while its process lives, or None. One that is gone without
+    `background-done` is cleared, the way the setup tests are; the command is then unfinished again."""
+    b = st.get("bg")
+    if not b:
+        return None
+    try:
+        os.kill(b["pid"], 0)
+    except ProcessLookupError:
+        st["bg"] = None
+        c = long_running(st)
+        if c:
+            c["awaiting"] = True
+        save(root, st)
+        return None
+    except PermissionError:
+        pass
+    return b
+
+
+def cmd_background(root, a):
+    """`yo background "<what>" <pid>`: Claude declares a long run of the unfinished build or release (SPEC section 6)."""
+    st = load(root)
+    c = long_running(st)
+    if not c:
+        print("No build or release is unfinished: there is nothing to declare a background run for.")
+        return
+    if len(a) < 2 or not a[-1].isdigit() or int(a[-1]) < 2:
+        print('Say what runs and its process id: .yo/scripts/yo background "<what it is>" <process id>')
+        return
+    pid, what = int(a[-1]), " ".join(a[:-1])
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        print(f"No process {pid} is running: start it first, in view, then declare it.")
+        return
+    except PermissionError:
+        pass
+    st["bg"] = {"change": c["id"], "cmd": c["cmd"], "what": what, "pid": pid, "since": time.strftime("%H:%M")}
+    c["awaiting"] = False
+    save(root, st)
+    print(f"Declared: {what} runs in the background since {st['bg']['since']}. /yo-status shows it, /yo-stop ends it. "
+          "Say the result in your next turn when it ends, then run .yo/scripts/yo background-done.")
+
+
+def cmd_background_done(root):
+    st = load(root)
+    b = st.get("bg")
+    st["bg"] = None
+    c = long_running(st)
+    if c:
+        c["awaiting"] = True
+    save(root, st)
+    print(f"The background run ({b['what']}) is over: the command is unfinished again." if b else "No background run was declared.")
+
+
+def cmd_refresh_sources(root):
+    """`yo refresh-sources`: rewrite the yo-sources comment of the Build, test and ship section and nothing else."""
+    root = Path(root)
+    p = root / "SPEC.md"
+    text = p.read_text() if p.exists() else ""
+    rec = recorded_sources(text)
+    if release_state(root) == "missing" or not rec:
+        print("There is no recorded list of sources to refresh: say /yo.")
+        return
+    if release_state(root) == "ok":
+        print("The setup notes are up to date: nothing to refresh.")
+        return
+    fp = fingerprint(root, list(rec))
+    new = SRC_LINE.sub(lambda m: sources_line(fp), text, count=1)
+    p.write_text(new)
+    info = ""
+    if (root / ".git").exists():
+        git(root, "add", "SPEC.md")
+        c = git(root, "commit", "-q", "-m", "spec: refresh the recorded sources", "--", "SPEC.md")
+        info = " and committed" if c.returncode == 0 else f" (commit failed: {c.stderr.strip()})"
+    print(f"Refreshed the recorded sources in SPEC.md{info}: /yo-build and /yo-ship work again.")
 
 
 def tests_gate(root, st, name):
@@ -2346,6 +2444,10 @@ def on_prompt(root, data):
         why = setup_needed(root) or ("unscanned" if st.get("scan") == "pending" else None)
         if why and not is_setup(root, st["proposal"]):
             note += " " + SETUP_START.format(why=SETUP_WHY[why])
+            if why == "stale":
+                note += (" Review the section against the changed files first. If its Build, Test and Ship lines are still right and only "
+                         "the recorded hashes are old, run `.yo/scripts/yo refresh-sources` (no proposal, no change number, no approval) and "
+                         "say so in one line; /yo-build and /yo-ship work again at once. If a line is wrong, go on to /yo-propose.")
         return context(f"[yo] {note} File: .yo/threads/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only, and read-only: read anything, write nothing (no file edits, no prototype, no command that "
                        f"changes anything here or elsewhere; the hook records the thread)"
@@ -2851,7 +2953,7 @@ READ_CMDS = {"cat", "head", "tail", "ls", "find", "grep", "egrep", "fgrep", "rg"
              "realpath", "readlink", "du", "df", "which", "type", "date", "true", "tree", "jq", "md5sum", "sha256sum", "git", "yo"}
 SHELL_HELP = ("Read files with your file and search tools. Use the shell only for single reading commands (a pipe between them is fine): cat, head, tail, ls, find, grep, rg, wc, sed -n, diff, file, stat, pwd, git log, show, diff, status, branch, remote and tag (listing only), and the reading `.yo/scripts/yo` subcommands. No loops, conditions, variables, heredocs or command substitution.")   # told up front, so the check is rarely met (SPEC section 8)
 READ_GIT = {"log", "show", "diff", "status", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog", "describe", "tag", "remote"}
-READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal", "setup-facts", "gaps", "history"}
+READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal", "setup-facts", "gaps", "history", "refresh-sources"}   # refresh-sources: the one SPEC.md write /yo may make, no proposal (SPEC section 6)
 
 
 def subst_groups(command):
@@ -3361,7 +3463,10 @@ def cmd_statusline():
         num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""
         doing = {"yo": "talking", "yo-propose": "proposing", "yo-do": "doing a job", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
             cur["cmd"], cur["cmd"])
-        if cur.get("awaiting"):
+        bg = bg_alive(root, st) if cur["cmd"] in LONG else None
+        if bg and bg.get("change") == cur.get("id"):
+            doing += f", {bg['what']} running"
+        elif cur.get("awaiting"):
             doing += ", waiting for your answer"
     else:
         doing = "idle"
@@ -3376,6 +3481,8 @@ def cmd_statusline():
         waiting = f"{st['candidate']} built: ready to ship"
     elif queued:
         waiting = (f"{queued[0]} approved" if len(queued) == 1 else f"{len(queued)} changes approved") + ": ready to build"
+    elif release_state(root) == "stale":
+        waiting = "setup notes out of date: say /yo"
     elif release_state(root) != "ok":   # the old Build and release form still works: it is set up (SPEC section 10)
         waiting = "not set up: say /yo"
     else:
@@ -4786,6 +4893,12 @@ def main(argv):
         print(f"baseline {res}" + (f": {len(failing)} failing" if failing else ""))
     elif c == "run-tests":   # Claude runs this in view after a setup approval (SPEC section 10)
         cmd_run_tests(root, int(a[0]) if a and a[0].isdigit() else 90)
+    elif c == "background":   # Claude declares a long run of a build or release (SPEC section 6)
+        cmd_background(root, a)
+    elif c == "background-done":
+        cmd_background_done(root)
+    elif c == "refresh-sources":   # a review that finds nothing to change (SPEC section 10)
+        cmd_refresh_sources(root)
     elif c == "wait-tests":   # Claude runs this in the background, to say the result when the setup tests end
         cmd_wait_tests(root)
     elif c == "baseline-known":   # used by ship.sh when the tests fail: name what was already failing

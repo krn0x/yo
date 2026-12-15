@@ -95,6 +95,7 @@ In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo
 ## Good to know
 
 - **Tests gate releases.** Yo does not ship while your tests fail.
+- **Tests run in view.** When you approve a project's setup, Claude runs your tests right then, where you can watch them. Until they end you can talk with `/yo` and check `/yo-status`, but approving, building and shipping wait, and `/yo-stop` ends the run. A long run moves to the background after a minute and a half, and the status line shows it. Failures are recorded, not blocking: Yo still refuses to ship a build that fails.
 - **Protect.** A `- Protect:` line in the spec lists what Yo must never touch. It is a tripwire, not a sandbox.
 - **Phone.** For Claude Code Remote Control, set `"relay": true` in `.yo/config.json`.
 - **Uninstall** removes Yo and keeps your code and spec text.

@@ -850,6 +850,67 @@ class Flow(unittest.TestCase):
         o = self.hook("pretool", tool_name="Bash", cwd=str(self.d / ".yo/build/C-001/tree"), tool_input={"command": "sh scripts/nightly.sh"})
         self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny")
 
+    def statusline(self):
+        return subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
+                              capture_output=True, text=True).stdout
+
+    def test_a_declared_background_run_is_not_waiting_for_you(self):   # C-101
+        self.prompt("/yo-build fix: a defect"); self.hook("stop")
+        self.assertIn("waiting for your answer", self.statusline())
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            out = self.run_cl("background", "the back-test", str(p.pid))
+            self.assertIn("Declared", out)
+            line = self.statusline()
+            self.assertIn("building C-001, the back-test running", line); self.assertNotIn("waiting for your answer", line)
+            st = self.prompt("/yo-status")["reason"]
+            self.assertIn("the back-test", st); self.assertNotIn("waiting for you", st)
+            self.assertIn("Stopped the background run", self.prompt("/yo-stop")["reason"])
+            self.assertIsNone(self.state()["bg"])
+            p.wait(timeout=5)
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+    def test_a_declared_run_that_is_gone_or_done_waits_for_you_again(self):   # C-101
+        self.prompt("/yo-build fix: a defect"); self.hook("stop")
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.run_cl("background", "the back-test", str(p.pid))
+        p.kill(); p.wait()
+        line = self.statusline()
+        self.assertNotIn("running", line); self.assertIn("waiting for your answer", line); self.assertIsNone(self.state()["bg"])
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            self.run_cl("background", "again", str(p.pid))
+            self.assertIn("is over", self.run_cl("background-done"))
+            self.assertIn("waiting for your answer", self.statusline())
+        finally:
+            p.kill()
+
+    def test_background_needs_an_unfinished_build_and_a_live_process(self):   # C-101
+        self.assertIn("No build or release", self.run_cl("background", "x", "99999"))
+        self.prompt("/yo-build fix: a defect")
+        self.assertIn("No process", self.run_cl("background", "x", "999999"))
+        self.assertIsNone(self.state()["bg"])
+
+    def test_stale_setup_refreshes_in_one_step(self):   # C-101
+        (self.d / "package.json").write_text('{"scripts": {"test": "x"}}')
+        (self.d / "SPEC.md").write_text("# Spec\n\n## Build, test and ship\n\n<!-- yo-sources: package.json=0000000000 -->\n\n"
+                                        "### Build\nUnknown.\n\n### Test\n- Test: `true`\n\n### Ship\n- Main branch: main\n")
+        self.assertIn("setup notes out of date: say /yo", self.statusline())
+        self.assertTrue(self.blocked(self.prompt("/yo-build fix: x")))
+        before = (self.d / "SPEC.md").read_text()
+        self.prompt("/yo")   # the review is a /yo turn: refresh-sources is allowed there
+        o = self.hook("pretool", tool_name="Bash", tool_input={"command": ".yo/scripts/yo refresh-sources"})
+        self.assertNotEqual(((o or {}).get("hookSpecificOutput") or {}).get("permissionDecision"), "deny")
+        self.assertIn("Refreshed", self.run_cl("refresh-sources"))
+        after = (self.d / "SPEC.md").read_text()
+        self.assertEqual(re.sub(r"yo-sources:.*?-->", "", before), re.sub(r"yo-sources:.*?-->", "", after))   # nothing else changed
+        self.assertNotIn("0000000000", after)
+        self.assertNotIn("out of date", self.statusline())
+        self.assertIn("nothing to refresh", self.run_cl("refresh-sources"))
+        self.assertEqual(self.state()["counters"]["C"], 0)   # no change number was used
+
     def test_yo_stop_ends_a_running_or_waiting_command(self):   # C-097
         self.assertIn("Nothing is running", self.prompt("/yo-stop")["reason"])
         for waiting in (False, True):

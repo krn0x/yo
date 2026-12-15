@@ -96,6 +96,8 @@ In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo
 
 - **Tests gate releases.** Yo does not ship while your tests fail.
 - **Tests run in view.** When you approve a project's setup, Claude runs your tests right then, where you can watch them. Until they end you can talk with `/yo` and check `/yo-status`, but approving, building and shipping wait, and `/yo-stop` ends the run. A long run moves to the background after a minute and a half, and the status line shows it. Failures are recorded, not blocking: Yo still refuses to ship a build that fails.
+- **Long builds and releases.** When a build or release waits on a run of hours (a back-test), Claude starts it in view, then declares it with `.yo/scripts/yo background "<what>" <pid>`. While it runs the command is not waiting for you: the status line reads `building C-n, <what> running` and `/yo-status` says what runs and since when. `/yo-stop` ends the run with the command. Yo sets no time limit.
+- **Stale setup notes.** When a file the setup was learned from changes, the status line says `setup notes out of date: say /yo`. If the review finds nothing to change, Claude runs `.yo/scripts/yo refresh-sources` and it is done in one step: no proposal, no approval.
 - **Protect.** A `- Protect:` line in the spec lists what Yo must never touch. It is a tripwire, not a sandbox.
 - **Phone.** For Claude Code Remote Control, set `"relay": true` in `.yo/config.json`.
 - **Uninstall** removes Yo and keeps your code and spec text.

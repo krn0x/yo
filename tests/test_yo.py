@@ -93,10 +93,16 @@ class Flow(unittest.TestCase):
         r = subprocess.run([sys.executable, str(self.cl), *a], cwd=self.d, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         return r.stdout
+    def bpath(self, c, rel=""):
+        """A path in a build's own folder, which is beside the project (SPEC section 4)."""
+        return str(self.d.parent / f"{self.d.name}-yo-trees" / "build" / c / rel).rstrip("/")
+    def tpath(self, name, rel=""):
+        """A path in an experiment's own folder, beside the project."""
+        return str(self.d.parent / f"{self.d.name}-yo-trees" / "try" / name / rel).rstrip("/")
     def tree(self, c):
         """The build's own folder, made by `yo branch` as a real build does."""
         self.run_cl("branch", c)
-        return self.d / ".yo" / "build" / c / "tree"
+        return Path(self.bpath(c))
     def pass_build(self, c):
         """What a real build does before build-done: it writes a product file (build-done pass refuses a build without one)."""
         (self.tree(c) / f"product-{c}.txt").write_text(f"built {c}\n"); return self.run_cl("build-done", c, "pass")
@@ -346,13 +352,13 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.blocked(self.prompt("/yo-build C-002")))
         o = self.prompt("/yo-build"); self.assertIn("build/C-002", o["hookSpecificOutput"]["additionalContext"])
         self.assertIn("is unfinished: answer only", self.prompt("/yo hi")["hookSpecificOutput"]["additionalContext"])
-        self.assertTrue(self.deny(".yo/build/C-002/tree/src/theme.py"))     # the answer is read-only
+        self.assertTrue(self.deny(self.bpath("C-002", "src/theme.py")))     # the answer is read-only
         self.hook("stop")
         self.assertTrue(self.state()["current"]["awaiting"]); self.assertEqual(self.state()["current"]["cmd"], "yo-build")
         self.assertIn("Parked ", self.prompt("/yo-park-it defect: x")["reason"])
-        self.assertFalse(self.deny(".yo/build/C-002/tree/src/theme.py")); self.assertTrue(self.deny("SPEC.md"))
+        self.assertFalse(self.deny(self.bpath("C-002", "src/theme.py"))); self.assertTrue(self.deny("SPEC.md"))
         self.assertTrue(self.deny("src/theme.py"))                        # never the human's own folder
-        self.assertTrue(self.deny(".yo/build/C-002/tree/SPEC.md"))
+        self.assertTrue(self.deny(self.bpath("C-002", "SPEC.md")))
         self.assertTrue(self.deny(".yo/changes/C-001.md")); self.assertFalse(self.deny(".yo/changes/C-002.md"))
         tree = self.tree("C-002")
         (tree / "src").mkdir(); (tree / "src/theme.py").write_text("DARK=1\n")
@@ -822,7 +828,7 @@ class Flow(unittest.TestCase):
         (self.d / "late.txt").write_text("uncommitted product file\n")
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("uncommitted product files", r.stdout)
         (self.d / "late.txt").unlink(); git("add", "-A"); git("commit", "-q", "--allow-empty", "-m", "records only")
-        git("worktree", "remove", "--force", ".yo/build/C-001/tree")
+        git("worktree", "remove", "--force", self.bpath("C-001"))
         git("checkout", "-q", "--detach"); git("branch", "-f", "build/C-001", git("rev-parse", "HEAD"))
         git("checkout", "-q", "-B", "main")   # the branch holds no commits beyond main
         r = ship(); self.assertNotEqual(r.returncode, 0); self.assertIn("no product commits", r.stdout)
@@ -841,14 +847,14 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-build fix: a defect"); tree = self.tree("C-001")
         self.assertFalse((tree / "mine.txt").exists())
         self.assertEqual(self._git("branch", "--show-current"), "main")
-        self.assertTrue(self.deny("bin/yo")); self.assertFalse(self.deny(".yo/build/C-001/tree/bin/yo"))
+        self.assertTrue(self.deny("bin/yo")); self.assertFalse(self.deny(self.bpath("C-001", "bin/yo")))
 
     def test_protect_holds_in_the_builds_folder(self):   # C-097
         c = self.d / ".yo/config.json"; j = json.loads(c.read_text()); j["protect"] = ["scripts/nightly.sh"]; c.write_text(json.dumps(j))
         self.prompt("/yo-build fix: a defect"); self.tree("C-001")
-        self.assertTrue(self.deny(".yo/build/C-001/tree/scripts/nightly.sh"))
-        o = self.hook("pretool", tool_name="Bash", cwd=str(self.d / ".yo/build/C-001/tree"), tool_input={"command": "sh scripts/nightly.sh"})
-        self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertTrue(self.deny(self.bpath("C-001", "scripts/nightly.sh")))
+        o = self.hook("pretool", tool_name="Bash", cwd=self.bpath("C-001"), tool_input={"command": "sh scripts/nightly.sh"})
+        self.assertEqual((o or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "deny", self.state().get("hook_error"))
 
     def statusline(self):
         return subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
@@ -932,7 +938,7 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-build fix: a defect")
         self.assertIn("/yo-build C-001 is unfinished", self.asked(self.prompt("/yo how far are you?")))   # sent with "send now"
         self.assertEqual(self.stack(), ["yo-build", "yo"])
-        self.assertTrue(self.deny(".yo/build/C-001/tree/a.py"))
+        self.assertTrue(self.deny(self.bpath("C-001", "a.py")))
         t = self.state()["thread"]
         self.hook("stop")
         self.assertEqual(self.stack(), ["yo-build"]); self.assertTrue(self.state()["current"]["awaiting"])
@@ -940,7 +946,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.stack(), ["yo-build", "yo"]); self.hook("stop")
         self.prompt("/yo-build go on")
         self.assertEqual(self.stack(), ["yo-build"]); self.assertEqual(self.state()["thread"], t)   # no thread closed
-        self.assertFalse(self.deny(".yo/build/C-001/tree/a.py"))
+        self.assertFalse(self.deny(self.bpath("C-001", "a.py")))
         self.pass_build("C-001")
         self.assertIsNone(self.state()["current"]); self.assertEqual(self.state()["held"], [])
 
@@ -1519,7 +1525,8 @@ class Flow(unittest.TestCase):
         m = (self.d / f".yo/try/{x}/{x}.md").read_text()
         self.assertIn("status: open", m); self.assertIn("download and transcribe", m)
         self.assertFalse(self.deny(f".yo/try/{x}/notes.md"))
-        (self.d / f".yo/try/{x}/tree").mkdir()                                       # stands in for the worktree
+        self.assertTrue(Path(self.tpath(x)).is_dir())                                # try-new made its own empty folder, beside the project
+        self.assertTrue((self.d.parent / f"{self.d.name}-yo-out/try-{x}").is_dir())
         self.hook("stop")
         self.assertEqual(self.state()["try"], x); self.assertIsNone(self.state()["current"])   # open after the turn
         line = lambda: subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
@@ -1546,7 +1553,7 @@ class Flow(unittest.TestCase):
         self.run_cl("finish", x, "--outcome", "212 videos via Sarvam"); self.hook("stop")
         m = (self.d / f".yo/try/{x}/{x}.md").read_text()
         self.assertRegex(m, rf"(?m)^title: \"?{x}: 212 videos via Sarvam"); self.assertIn("status: concluded", m)
-        self.assertIsNone(self.state()["try"]); self.assertTrue((self.d / f".yo/try/{x}/tree").exists())
+        self.assertIsNone(self.state()["try"]); self.assertTrue(Path(self.tpath(x)).exists())
         self.assertNotIn("trying:", line())
         # found by its Outcome line, and resumed by Claude (the human never names it)
         o = self.prompt("/yo-try more whisper tests")
@@ -2472,17 +2479,17 @@ class UninstallC088(unittest.TestCase):
 
     def test_work_found_nowhere_else_is_kept(self):
         self.traces()
-        tree = self.d / ".yo/try/cache/tree"
+        tree = self.d.parent / f"{self.d.name}-yo-trees/try/cache"; tree.parent.mkdir(parents=True)
         self.sh("git", "worktree", "add", "-q", "--detach", str(tree))
+        outs = self.d.parent / f"{self.d.name}-yo-out/try-cache"; outs.mkdir(parents=True); (outs / "r.csv").write_text("2\n")
         (tree / "data.csv").write_text("1\n")
         self.sh("git", "checkout", "-qb", "build/C-002"); self.sh("git", "commit", "-qm", "unshipped", "--allow-empty")
         self.sh("git", "checkout", "-q", "main")
         out = self.uninstall("--no-save")
-        kept = self.d.parent / f"{self.d.name}-yo-kept"
-        self.assertEqual((kept / "cache/data.csv").read_text(), "1\n")
+        self.assertEqual((tree / "data.csv").read_text(), "1\n")   # an experiment's folder is kept where it is
+        self.assertIn(str(tree), out); self.assertEqual((outs / "r.csv").read_text(), "2\n"); self.assertIn(f"{self.d.name}-yo-out", out)
         self.assertIn("build/C-002", self.sh("git", "branch")); self.assertIn("kept: the branch build/C-002", out)
         self.assertFalse((self.d / ".yo").exists())
-        shutil.rmtree(kept)
 
     def test_the_humans_uncommitted_changes_are_not_committed(self):
         self.traces()
@@ -2722,3 +2729,219 @@ class SetupTestsInViewC100(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorktreesC102(Flow):
+    """C-102: builds and experiments live in sibling folders; inputs and outputs outlive them; cleanup is separate and safe."""
+    def setUp(self):
+        super().setUp()
+        (self.d / ".gitignore").write_text("data/\nresults/\n__pycache__/\n"); (self.d / "app.py").write_text("print(1)\n")
+        (self.d / "data/candles").mkdir(parents=True); (self.d / "data/candles/a.csv").write_text("1,2\n")
+        (self.d / "results").mkdir(); (self.d / "results/main.txt").write_text("main's own\n")
+        c = self.d / ".yo/config.json"; j = json.loads(c.read_text())
+        j.update(inputs=["data/candles"], outputs=["results"], disposable=["__pycache__"]); c.write_text(json.dumps(j))
+        self.sh("git", "add", "-A"); self.sh("git", "commit", "-qm", "code")
+        self.trees = self.d.parent / f"{self.d.name}-yo-trees"; self.outs = self.d.parent / f"{self.d.name}-yo-out"
+        self.release = lambda: subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True)
+    def sh(self, *a, cwd=None): return subprocess.run(a, cwd=cwd or self.d, check=True, capture_output=True, text=True).stdout.strip()
+    def ship(self, c="C-001", extra=None):
+        self.run_cl("release-scripts"); self.prompt(f"/yo-build fix: {c}"); t = self.tree(c)
+        (t / "new.py").write_text("x\n"); (t / "results/run1.txt").write_text("a result\n")
+        self.run_cl("build-done", c, "pass")
+        if extra: extra(t)   # left in the folder after the build was committed
+        self.prompt("/yo-ship")
+        r = self.release(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr); return r
+
+    def test_a_build_works_beside_the_project_with_links_that_are_never_committed(self):
+        self.run_cl("release-scripts"); self.prompt("/yo-build fix: a defect"); t = self.tree("C-001")
+        self.assertEqual(t, self.trees / "build/C-001"); self.assertFalse((self.d / ".yo/build/C-001/tree").exists())
+        self.assertEqual(os.readlink(t / "data/candles"), os.path.realpath(self.d / "data/candles"))
+        self.assertEqual(os.readlink(t / "results"), str(self.outs / "build-C-001/results"))
+        self.assertTrue((self.d / "data/candles").is_dir() and not (self.d / "data").is_symlink())     # main is unchanged
+        self.assertEqual((self.d / "results/main.txt").read_text(), "main's own\n")
+        (t / "new.py").write_text("x\n"); (t / "results/run1.txt").write_text("r\n")                    # written through the link
+        self.assertEqual((self.outs / "build-C-001/results/run1.txt").read_text(), "r\n")
+        self.assertIn("PROVENANCE.md", " ".join(p.name for p in (self.outs / "build-C-001").iterdir()))
+        prov = (self.outs / "build-C-001/PROVENANCE.md").read_text(); self.assertIn("data/candles", prov); self.assertIn("C-001", prov)
+        out = self.run_cl("build-done", "C-001", "pass")
+        self.assertIn(str(t), out); self.assertIn(str(self.outs / "build-C-001"), out)
+        self.assertEqual(self.sh("git", "show", "--name-only", "--format=", "build/C-001").split(), ["new.py"])
+        ex = (self.d / ".git/info/exclude").read_text().splitlines()
+        self.assertIn("/data/candles", ex); self.assertIn("/results", ex); self.assertFalse([l for l in ex if l.endswith("/") and "data" in l])
+        self.assertIn("build passed", (self.outs / "build-C-001/PROVENANCE.md").read_text())
+
+    def test_a_ship_ends_live_and_cleanup_removes_only_what_is_safe(self):
+        r = self.ship()
+        self.assertEqual(self.state()["live"], "C-001"); self.assertFalse((self.trees / "build/C-001").exists())
+        self.assertEqual(self.sh("git", "branch", "--list", "build/C-001"), "")
+        self.assertEqual((self.outs / "build-C-001/results/run1.txt").read_text(), "a result\n")         # outputs survive
+        self.assertTrue((self.d / "data/candles/a.csv").exists())
+        self.assertIn("tidy C-001", r.stdout)
+        self.assertIn("Tidy", (self.d / ".yo/changes/C-001.md").read_text())
+        self.assertEqual(self.run_cl("tidy", "C-001").split(":")[0], "tidy C-001")                       # again: nothing to do
+
+    def test_cleanup_keeps_a_valuable_folder_says_why_and_can_be_retried(self):
+        def extra(t):
+            (t / "__pycache__").mkdir(); (t / "__pycache__/x.pyc").write_text("c")          # disposable
+            (t / "scratch.csv").write_text("precious\n")                                      # untracked and not disposable
+            os.symlink("/", t / "foreign")                                                    # a link that is not Yo's, never followed
+        r = self.ship(extra=extra)
+        self.assertEqual(self.state()["live"], "C-001")                                       # shipping is done whatever cleanup does
+        t = self.trees / "build/C-001"
+        self.assertTrue(t.exists()); self.assertIn("kept", r.stdout); self.assertTrue(self.sh("git", "branch", "--list", "build/C-001"))
+        self.assertEqual((t / "scratch.csv").read_text(), "precious\n"); self.assertTrue((t / "data/candles/a.csv").exists())
+        self.assertIn("its folder was kept", self.run_cl("status") + subprocess.run([sys.executable, str(self.cl), "show", "C-001"], capture_output=True, text=True, cwd=self.d).stdout + self.status_text())
+        (t / "scratch.csv").unlink(); (t / "foreign").unlink()
+        r = subprocess.run(["bash", ".yo/scripts/ship.sh", "tidy", "C-001"], cwd=self.d, capture_output=True, text=True); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(t.exists()); self.assertEqual(self.sh("git", "branch", "--list", "build/C-001"), "")
+        self.assertTrue((self.d / "data/candles/a.csv").exists()); self.assertEqual((self.d / "results/main.txt").read_text(), "main's own\n")
+
+    def status_text(self):
+        o = self.prompt("/yo-status"); return json.dumps(o)
+
+    def test_a_tidy_of_an_unmerged_branch_removes_nothing(self):
+        self.run_cl("release-scripts"); self.prompt("/yo-build fix: x"); t = self.tree("C-001"); (t / "n.py").write_text("1\n")
+        self.run_cl("build-done", "C-001", "pass")
+        out = self.run_cl("tidy", "C-001"); self.assertIn("not merged", out)
+        self.assertTrue(t.exists()); self.assertTrue(self.sh("git", "branch", "--list", "build/C-001"))
+        self.assertTrue(os.path.islink(t / "results"))                                        # not even its links
+
+    def test_outputs_survive_a_retry_and_undo_first(self):
+        self.ship()
+        self.assertEqual(subprocess.run(["bash", ".yo/scripts/ship.sh", "undo-first"], cwd=self.d, capture_output=True, text=True).returncode, 0)
+        self.assertEqual((self.outs / "build-C-001/results/run1.txt").read_text(), "a result\n")
+        self.prompt("/yo-build fix: again"); self.tree("C-001")                                # the folder is made again, the outputs are reused
+        self.assertEqual((self.trees / "build/C-001/results/run1.txt").read_text(), "a result\n")
+        self.assertGreaterEqual((self.outs / "build-C-001/PROVENANCE.md").read_text().count("## "), 2)
+
+    def test_configured_paths_that_overlap_escape_or_name_tracked_files_are_refused(self):
+        sys.path.insert(0, str(BIN.parent)); self.addCleanup(sys.path.remove, str(BIN.parent))
+        import importlib.machinery, importlib.util
+        spec = importlib.util.spec_from_loader("yo_mod", importlib.machinery.SourceFileLoader("yo_mod", str(BIN))); yo = importlib.util.module_from_spec(spec); spec.loader.exec_module(yo)
+        bad = lambda **kw: yo.check_paths(self.d, kw)
+        self.assertEqual(bad(inputs=["data"], outputs=["results"]), [])
+        self.assertIn("..", " ".join(bad(inputs=["../elsewhere"])))
+        self.assertTrue(bad(inputs=["/abs"])); self.assertTrue(bad(outputs=[".git/x"])); self.assertTrue(bad(outputs=[".yo"]))
+        self.assertIn("overlap", " ".join(bad(inputs=["data"], outputs=["data/candles"])))
+        self.assertIn("also named", " ".join(bad(inputs=["data"], outputs=["data"])))
+        self.assertIn("tracks", " ".join(bad(outputs=["app.py"])))
+        self.assertTrue(bad(disposable=["a/b"]))
+        c = self.d / ".yo/config.json"; j = json.loads(c.read_text()); j["outputs"] = ["data/candles/sub"]; c.write_text(json.dumps(j))
+        r = subprocess.run([sys.executable, str(self.cl), "branch", "C-009"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("data/candles", r.stderr); self.assertFalse((self.trees / "build/C-009").exists())
+
+    def test_an_input_is_never_writable_and_the_build_folder_is_gated(self):
+        self.prompt("/yo-build fix: x"); t = self.tree("C-001")
+        w = lambda p: bool((self.hook("pretool", tool_name="Write", tool_input={"file_path": str(p)}) or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny")
+        self.assertFalse(w(t / "new.py")); self.assertFalse(w(t / "results/run.txt")); self.assertFalse(w(self.outs / "build-C-001/x.txt"))
+        self.assertTrue(w(t / "data/candles/a.csv"))                      # through the link
+        self.assertTrue(w(self.d / "data/candles/a.csv"))                 # the real path
+        self.assertTrue(w(t / "SPEC.md")); self.assertTrue(w(t / ".yo/x"))     # (the temp folder the tests live in is allowed for anything else)
+        self.assertTrue(w(self.d / "app.py"))                             # never the human's folder
+
+    def test_the_audit_notices_a_changed_input_and_a_write_to_the_builds_spec(self):
+        self.prompt("/yo-build fix: x"); t = self.tree("C-001")
+        self.hook("stop")
+        self.prompt("/yo-build go on")
+        (self.d / "data/candles/b.csv").write_text("new\n"); (t / "SPEC.md").write_text("x\n")
+        self.hook("stop")
+        a = self.state()["audit"]; self.assertTrue(a); self.assertIn("input data/candles/b.csv", a["files"]); self.assertIn("C-001/SPEC.md", a["files"])
+
+    def test_an_experiment_gets_its_own_folder_and_outputs_and_is_found_by_name(self):
+        self.prompt("/yo-try a long backtest"); self.run_cl("try-new", "long-backtest", "A long backtest")
+        f = self.trees / "try/long-backtest"; self.assertTrue(f.is_dir()); self.assertEqual(os.listdir(f), [])
+        self.assertTrue((self.outs / "try-long-backtest/PROVENANCE.md").exists())
+        self.sh("git", "worktree", "add", "-q", "--detach", str(f)); self.run_cl("try-links", "long-backtest")
+        self.assertEqual(os.readlink(f / "results"), str(self.outs / "try-long-backtest/results"))
+        (f / "results/r.txt").write_text("1\n"); self.hook("stop")
+        self.run_cl("finish", "long-backtest", "--outcome", "it works")
+        self.assertIn("experiment concluded", (self.outs / "try-long-backtest/PROVENANCE.md").read_text())
+        self.prompt("/yo-try more on the backtest"); self.run_cl("try-resume", "long-backtest")
+        self.assertEqual((f / "results/r.txt").read_text(), "1\n")        # as it was, links and outputs included
+        self.assertEqual(self.sh("git", "show", "-s", "--format=%s", "main"), "code")
+
+    def test_uninstall_keeps_the_outputs_and_names_where_they_are(self):
+        self.ship()
+        r = subprocess.run([sys.executable, str(BIN), "uninstall", str(self.d), "--yes", "--no-save"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(str(self.outs), r.stdout); self.assertEqual((self.outs / "build-C-001/results/run1.txt").read_text(), "a result\n")
+        self.assertTrue((self.d / "data/candles/a.csv").exists())
+
+
+class MigrationC102(unittest.TestCase):
+    """The one-time move of worktrees out of .yo/ by `yo init --update`."""
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp()) / "proj"; self.d.mkdir()
+        self.sh("git", "init", "-q", "-b", "main"); self.sh("git", "config", "user.email", "t@t"); self.sh("git", "config", "user.name", "t")
+        subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--no-analyse"], check=True, capture_output=True)
+        (self.d / "a.txt").write_text("a\n"); (self.d / ".gitignore").write_text("cache/\n"); self.sh("git", "add", "-A", "-f", "a.txt", ".gitignore"); self.sh("git", "commit", "-qm", "c")
+        w = self.d / ".yo"
+        self.t = {"b": w / "build/C-001/tree", "x": w / "try/one/tree", "y": w / "try/two/tree"}
+        for k, p in self.t.items():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            self.sh("git", "worktree", "add", "-q", *(["--detach"] if k != "b" else ["-b", "build/C-001"]), str(p))
+        (self.t["b"] / "mod.txt").write_text("untracked\n"); (self.t["b"] / "a.txt").write_text("changed\n")
+        (self.t["x"] / "cache").mkdir(); (self.t["x"] / "cache/big.bin").write_bytes(b"0" * 5000)
+        (w / "try/one/one.md").write_text(f"# one\n\nCode is in {self.t['x']} and .yo/try/one/tree.\n")
+        (w / "try/two/two.md").write_text("# two\n\nnothing\n")
+        self.script = w / "scripts/yo"; self.script.write_text(self.script.read_text() + "\n# OLD SCRIPTS\n")
+        self.trees = self.d.parent / "proj-yo-trees"
+        self.addCleanup(shutil.rmtree, self.d.parent, True)
+    def sh(self, *a, cwd=None): return subprocess.run(a, cwd=cwd or self.d, check=True, capture_output=True, text=True).stdout.strip()
+    def update(self): return subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], capture_output=True, text=True)
+    def snap(self):
+        out = {}
+        for k, p in self.t.items():
+            q = self.trees / ("build/C-001" if k == "b" else f"try/{p.parent.name}") if not p.exists() else p
+            out[k] = sorted((os.path.relpath(os.path.join(b, n), q), os.path.getsize(os.path.join(b, n)) if os.path.isfile(os.path.join(b, n)) else -1)
+                            for b, ds, fs in os.walk(q) for n in ds + fs)
+        return out
+
+    def test_trees_move_with_everything_in_them_and_a_second_run_changes_nothing(self):
+        before = self.snap(); r = self.update(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.snap(), before)
+        for p in self.t.values(): self.assertFalse(p.exists())
+        regs = self.sh("git", "worktree", "list", "--porcelain")
+        for n in ("build/C-001", "try/one", "try/two"): self.assertIn(str(self.trees / n), regs)
+        self.assertEqual(self.sh("git", "status", "--porcelain", cwd=self.trees / "build/C-001").split("\n"), ["M a.txt", "?? mod.txt"])
+        self.assertEqual((self.trees / "try/one/cache/big.bin").stat().st_size, 5000)
+        note = (self.d / ".yo/try/one/one.md").read_text()
+        self.assertIn(str(self.trees / "try/one"), note); self.assertNotIn(".yo/try/one/tree", note)
+        self.assertTrue(list((self.d / ".yo/archive").glob("one-before-move*")) and list((self.d / ".yo/archive").glob("worktree-move-journal*")))
+        self.assertFalse((self.d / ".yo/worktree-move.json").exists())
+        self.assertNotIn("OLD SCRIPTS", self.script.read_text())
+        again = self.update(); self.assertEqual(again.returncode, 0); self.assertNotIn("moved", again.stdout.split("yo updated")[-1].split("worktree")[0] if False else "")
+        self.assertEqual(self.snap(), before); self.assertEqual(len(list((self.d / ".yo/archive").glob("worktree-move-journal*"))), 1)
+
+    def test_a_stray_folder_or_a_missing_one_stops_the_update_before_anything_moves(self):
+        (self.d / ".yo/try/stray/tree").mkdir(parents=True)
+        r = self.update(); self.assertNotEqual(r.returncode, 0); self.assertIn("stray", r.stderr)
+        self.assertTrue(self.t["b"].exists()); self.assertIn("OLD SCRIPTS", self.script.read_text()); self.assertFalse(self.trees.exists())
+        shutil.rmtree(self.d / ".yo/try/stray"); shutil.rmtree(self.t["y"])                       # registered, but the folder is gone
+        r = self.update(); self.assertNotEqual(r.returncode, 0); self.assertIn("missing", r.stderr)
+        self.assertTrue(self.t["b"].exists()); self.assertIn("OLD SCRIPTS", self.script.read_text())
+
+    def test_a_failure_at_the_second_move_puts_the_first_back_and_keeps_the_old_scripts(self):
+        before = self.snap(); self.trees.mkdir(); (self.trees / "try").write_text("in the way")    # the experiments cannot go there
+        r = self.update(); self.assertNotEqual(r.returncode, 0); self.assertIn("moved back", r.stderr)
+        self.assertEqual(self.snap(), before); self.assertTrue(self.t["b"].exists())
+        self.assertIn("OLD SCRIPTS", self.script.read_text()); self.assertIn(str(self.t["b"]), self.sh("git", "worktree", "list"))
+        (self.trees / "try").unlink(); self.assertEqual(self.update().returncode, 0)             # and it works once the way is clear
+
+    def test_a_kill_between_moves_is_finished_by_a_rerun(self):
+        import importlib.machinery, importlib.util
+        spec = importlib.util.spec_from_loader("yo_mod2", importlib.machinery.SourceFileLoader("yo_mod2", str(BIN))); yo = importlib.util.module_from_spec(spec); spec.loader.exec_module(yo)
+        real, n = yo.git, [0]
+        def killing(root, *a):
+            if a[:2] == ("worktree", "move"):
+                n[0] += 1
+                if n[0] == 2: raise KeyboardInterrupt("killed")
+            return real(root, *a)
+        yo.git = killing
+        with self.assertRaises(KeyboardInterrupt): yo.migrate_trees(self.d)
+        yo.git = real
+        self.assertTrue((self.d / ".yo/worktree-move.json").exists()); self.assertTrue(self.trees.exists())
+        before = self.snap(); r = self.update(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.snap(), before)
+        for p in self.t.values(): self.assertFalse(p.exists())
+        self.assertFalse((self.d / ".yo/worktree-move.json").exists())

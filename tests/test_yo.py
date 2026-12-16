@@ -1404,7 +1404,8 @@ class Flow(unittest.TestCase):
         d = self.d; g = lambda *a: subprocess.run(["git", *a], cwd=d, capture_output=True, text=True)
         shutil.move(str(d / ".yo"), str(d / "yo-work"))
         (d / ".git/info/exclude").write_text(""); (d / ".git/hooks/pre-commit").unlink()
-        (d / ".claude/settings.json").write_text((d / ".claude/settings.local.json").read_text().replace(".yo/scripts", "yo-work/scripts"))
+        j = json.loads((d / ".claude/settings.local.json").read_text()); del j["permissions"]["allow"]   # no old version wrote one
+        (d / ".claude/settings.json").write_text(json.dumps(j, indent=2).replace(".yo/scripts", "yo-work/scripts"))
         (d / ".claude/settings.local.json").unlink()
         (d / ".gitignore").write_text("node_modules/\nyo-work/NOW.txt  # yo\n")
         g("add", "-f", "-A"); g("commit", "-qm", "old layout")
@@ -2244,16 +2245,17 @@ class GapsC081(Flow):
         self.assertIn("Use grep, sed -n, cat, head, ls or find to read", said)
         self.assertNotIn("\n", said); self.assertNotIn("\x1b", said); self.assertNotIn("\u2577", said)   # one plain line (C-087)
 
-    def test_a_new_session_gets_a_digest_and_an_idle_thread_a_question(self):
+    def test_a_new_session_gets_a_digest_and_a_gap_raises_no_question(self):
         self.prompt("/yo first idea"); t = self.state()["thread"]
         ctx = self.prompt("/yo second idea")["hookSpecificOutput"]["additionalContext"]       # same session: nothing to catch up on
         self.assertNotIn("Where it stood", ctx); self.assertIn("about something else than the thread", ctx)
+        self.assertIn(f"yo split {t} <new-name>", ctx)
         ctx = self.hook("prompt", prompt="/yo third idea", session_id="s2")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Where it stood: The human's last message: second idea", ctx)
         f = self.d / f".yo/threads/{t}/{t}.md"
         f.write_text(re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", "2026-12-01 09:00", f.read_text()))
         ctx = self.hook("prompt", prompt="/yo fourth idea", session_id="s2")["hookSpecificOutput"]["additionalContext"]
-        self.assertRegex(ctx, r"no message for \d+ hours: say so in one line and ask whether to continue it or start a new one")
+        self.assertNotIn("no message for", ctx); self.assertIn("a long gap neither splits a thread nor raises the question", ctx)
 
     def test_yo_history_slices_the_threads_without_a_model(self):
         self.prompt("/yo alpha"); t = self.state()["thread"]
@@ -2727,8 +2729,6 @@ class SetupTestsInViewC100(unittest.TestCase):
         self.assertNotIn("failing", self.line())
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class WorktreesC102(Flow):
@@ -3075,3 +3075,134 @@ class C103(WorktreesC102):
 
 for _n in [n for n in dir(WorktreesC102) if n.startswith("test") and n not in C103.__dict__]:
     setattr(C103, _n, None)   # the inherited tests run once, in their own classes
+
+
+class C104(WorktreesC102):
+    """C-104: new topics split off, one hash comparison, the refresh allow rule, allow once, a replaced build is never lost."""
+    GRANT = "Permission granted for this exact command only. Go on."
+
+    def thread_text(self, t): return (self.d / f".yo/threads/{t}/{t}.md").read_text()
+    def two_turns(self):
+        self.prompt("/yo the release script"); old = self.state()["thread"]
+        self.hook("stop", last_assistant_message="*** Yo ***\n\nAbout releases.")
+        self.prompt("/yo what about dark colours")
+        return old
+
+    def test_split_parks_the_old_thread_and_join_undoes_it(self):
+        old = self.two_turns()
+        self.assertFalse(self.bash_denied(f".yo/scripts/yo split {old} dark-colour-theme"))
+        out = self.run_cl("split", old, "dark-colour-theme")
+        self.assertIn("DISCUSSING: dark-colour-theme", out)
+        self.assertEqual(self.state()["thread"], "dark-colour-theme")
+        self.assertNotIn("dark colours", self.thread_text(old)); self.assertIn("status: closed", self.thread_text(old))
+        self.assertIn("> what about dark colours", self.thread_text("dark-colour-theme"))
+        parked = list((self.d / ".yo/park").rglob("*.md")); self.assertEqual(len(parked), 1)
+        self.hook("stop", last_assistant_message="```\n*** Yo | DISCUSSING: dark-colour-theme ***\n```\n\nDark it is.")
+        self.assertIn("Dark it is.", self.thread_text("dark-colour-theme"))
+        self.prompt("/yo same thread")
+        self.assertFalse(self.bash_denied(".yo/scripts/yo join"))
+        self.run_cl("join")
+        self.assertEqual(self.state()["thread"], old); self.assertEqual(self.state()["current"]["id"], old)
+        text = self.thread_text(old)
+        for x in ("About releases.", "> what about dark colours", "Dark it is.", "> same thread", "status: open"):
+            self.assertIn(x, text)
+        self.assertLess(text.index("About releases."), text.index("dark colours"))
+        self.assertNotIn("outcome:", text)
+        self.assertFalse((self.d / ".yo/threads/dark-colour-theme").exists())
+        self.assertEqual(list((self.d / ".yo/park").rglob("*.md")), [])
+
+    def test_split_needs_an_earlier_thread_and_join_a_split(self):
+        def refused(*a): return subprocess.run([sys.executable, str(self.cl), *a], cwd=self.d, capture_output=True, text=True).returncode != 0
+        self.prompt("/yo one idea"); t = self.state()["thread"]
+        self.assertTrue(refused("split", t, "another-new-name")); self.assertTrue(refused("join"))
+        self.hook("stop"); self.prompt("/yo-propose")
+        self.assertTrue(refused("split", t, "another-new-name"))   # no message to move
+
+    def test_split_under_propose_moves_the_notes(self):
+        self.prompt("/yo the release script"); old = self.state()["thread"]; self.hook("stop")
+        self.prompt("/yo-propose add a dark theme"); self.run_cl("split", old, "dark-colour-theme")
+        self.assertIn("add a dark theme", self.thread_text("dark-colour-theme"))
+        self.run_cl("new", "C", "--from", "dark-colour-theme", "--title", "dark")
+
+    def test_allow_once_goes_on_under_the_blocked_commands_rules(self):
+        self.prompt("/yo an idea"); t = self.state()["thread"]; self.hook("stop")
+        self.assertIsNone(self.state()["current"])
+        self.assertIsNone(self.prompt(self.GRANT))
+        self.assertEqual(self.state()["current"]["cmd"], "yo")
+        self.assertTrue(self.bash_denied("rm SPEC.md")); self.assertTrue(self.deny("app.py"))
+        self.assertNotIn("Permission granted", self.thread_text(t))
+
+    def test_allow_once_in_a_talk_over_a_waiting_build_does_not_widen_to_the_build(self):
+        self.prompt("/yo-build fix: a defect"); self.hook("stop")
+        self.prompt("/yo is it done?"); self.hook("stop")
+        self.assertIsNone(self.prompt(self.GRANT))
+        self.assertEqual(self.state()["current"]["cmd"], "yo"); self.assertTrue(self.bash_denied("touch x"))
+        self.hook("stop"); self.assertEqual(self.state()["current"]["cmd"], "yo-build")
+
+    def test_allow_once_resumes_a_build_whose_turn_ended(self):
+        self.prompt("/yo-build fix: a defect"); self.hook("stop")
+        self.prompt(self.GRANT)
+        self.assertEqual(self.state()["current"]["cmd"], "yo-build"); self.assertFalse(self.state()["current"]["awaiting"])
+
+    def test_the_allow_rule_is_exactly_refresh_sources_and_uninstall_takes_it(self):
+        f = self.d / ".claude/settings.local.json"
+        self.assertEqual(json.loads(f.read_text())["permissions"]["allow"], ["Bash(.yo/scripts/yo refresh-sources)"])
+        m = self.mod(); m.merge_settings(f)
+        self.assertEqual(json.loads(f.read_text())["permissions"]["allow"], ["Bash(.yo/scripts/yo refresh-sources)"])
+        m.strip_settings(f); self.assertFalse(f.exists())
+
+    def mod(self): return GapsC081.mod(self)
+
+    def test_an_old_form_hash_is_recorded_at_the_ship_not_left_stale(self):
+        cm = self.d / "CLAUDE.md"; cm.write_text("# Project\n\n\n")
+        old = hashlib.sha256(cm.read_bytes()).hexdigest()[:10]   # the earlier form: the file as it was
+        (self.d / "SPEC.md").write_text(f"# Spec\n\n## Build, test and ship\n\n<!-- yo-sources: CLAUDE.md={old} -->\n\n- Test: `true`\n\n## Approvals\n")
+        self.run_cl("release-scripts"); self.sh("git", "add", "-A"); self.sh("git", "commit", "-qm", "notes")
+        self.prompt("/yo-build fix: a defect"); (self.tree("C-001") / "CLAUDE.md").write_text("# Changed\n")
+        self.run_cl("build-done", "C-001", "pass", "--setup", "fits")
+        self.prompt("/yo-ship"); r = self.release(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Recorded the new hashes", r.stdout); self.assertNotIn("out of date", self.run_cl("status"))
+        self.assertNotIn(old, (self.d / "SPEC.md").read_text())
+
+    def build_waiting(self, name="one.txt", text="one\n"):
+        self.prompt("/yo-build fix: first"); (self.tree("C-001") / name).write_text(text)
+        self.run_cl("build-done", "C-001", "pass"); self.hook("stop")
+        self.prompt("/yo-build fix: second")
+
+    def fails(self, *a):
+        return subprocess.run([sys.executable, str(self.cl), *a], cwd=self.d, capture_output=True, text=True)
+
+    def test_a_new_build_holds_the_waiting_one_before_replacing_it(self):
+        self.build_waiting()
+        self.assertIn("merged build/C-001", self.run_cl("branch", "C-002"))
+        t = Path(self.bpath("C-002")); self.assertEqual((t / "one.txt").read_text(), "one\n")
+        self.assertIn("holds no product change", self.fails("build-done", "C-002", "pass").stdout)   # the merge alone is not a build
+        self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "built")
+        (t / "two.txt").write_text("two\n"); self.run_cl("build-done", "C-002", "pass")
+        self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "superseded")
+        self.sh("git", "merge-base", "--is-ancestor", "build/C-001", "build/C-002")
+
+    def test_a_build_without_the_waiting_work_is_not_passed(self):
+        self.build_waiting()
+        t = Path(self.bpath("C-002")); self.sh("git", "worktree", "add", "-q", "-b", "build/C-002", str(t), "main")
+        (t / "two.txt").write_text("two\n")
+        out = self.fails("build-done", "C-002", "pass").stdout
+        self.assertIn("Not passed", out); self.assertIn("does not contain", out)
+        self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "built"); self.assertEqual(self.state()["candidate"], "C-001")
+
+    def test_a_conflict_with_the_waiting_build_is_resolved_in_the_builds_folder(self):
+        self.build_waiting("same.txt", "from the waiting build\n")
+        (self.d / "same.txt").write_text("from main\n"); self.sh("git", "add", "same.txt"); self.sh("git", "commit", "-qm", "main moved")
+        self.assertIn("left conflicts in same.txt", self.run_cl("branch", "C-002"))
+        self.assertIn("unresolved conflicts", self.fails("build-done", "C-002", "pass").stdout)
+        t = Path(self.bpath("C-002")); (t / "same.txt").write_text("both\n"); subprocess.run(["git", "add", "same.txt"], cwd=t, check=True)
+        self.run_cl("build-done", "C-002", "pass")
+        self.sh("git", "merge-base", "--is-ancestor", "build/C-001", "build/C-002")
+        self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "superseded")
+
+
+for _n in [n for n in dir(WorktreesC102) if n.startswith("test") and n not in C104.__dict__]:
+    setattr(C104, _n, None)   # the inherited tests run once, in their own classes
+
+if __name__ == "__main__":
+    unittest.main()

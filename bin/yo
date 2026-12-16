@@ -968,6 +968,13 @@ def thread_last(p):
     return last, gist
 
 
+SPLIT_NOTE = ("If this message is clearly about something else than the thread, do not ask and do not make the human repeat it: run "
+              "`.yo/scripts/yo split {t} <new-name>` (two to four words), which parks {t} and opens a new thread holding this message; "
+              "then answer in the same turn, say in one line that {t} was parked, and put the new name in the header. When you are not "
+              "sure, stay in this thread and answer, asking nothing about it; a long gap neither splits a thread nor raises the question. "
+              "If the human says \"same thread\" after a split, run `.yo/scripts/yo join`.")
+
+
 def thread_digest(p, limit=1000):
     """What a /yo that resumes a thread in a new session is told: the human's last message and the first paragraph of Claude's
     last reply, at most `limit` characters (SPEC section 10). Never any of HISTORY.txt."""
@@ -984,16 +991,6 @@ def thread_digest(p, limit=1000):
     parts = [("The human's last message: " + oneline(h, 400)) if h else "", ("Claude's last reply began: " + oneline(c, 500)) if c else "",
              ("Yo's last entry: " + oneline(y, 400)) if y else ""]
     return oneline(" ".join(x for x in parts if x), limit)
-
-
-def thread_idle_hours(p):
-    last = thread_last(p)[0]
-    if not last:
-        return 0
-    try:
-        return (datetime.datetime.now() - datetime.datetime.strptime(last, "%Y-%m-%d %H:%M")).total_seconds() / 3600
-    except ValueError:
-        return 0
 
 
 def history_text(root, since=None, thread=None):
@@ -1726,6 +1723,56 @@ def make_tree(root, bid):
     return None
 
 
+def waiting_build(root, st, bid):
+    """The tested build that waits to ship, other than this one, or None."""
+    old = st.get("candidate")
+    return old if old and old != bid and item_path(root, old).exists() and status_of(root, old) == "built" else None
+
+
+def merge_waiting(root, st, bid):
+    """While a tested build waits to ship, the new build's folder merges its branch in, so the new build holds its work
+    (SPEC section 6). Returns (problem, note); a conflict is left in the folder to be resolved there."""
+    old, tree = waiting_build(root, st, bid), build_tree(root, bid)
+    if not old or not (tree / ".git").exists():
+        return None, ""
+    br = f"build/{old}"
+    if git(tree, "rev-parse", "--verify", "-q", f"refs/heads/{br}").returncode:
+        return f"{old} waits to ship but its branch {br} is gone, so this build cannot hold its work: restore the branch, then build again", ""
+    if git(tree, "merge-base", "--is-ancestor", br, "HEAD").returncode == 0:
+        return None, ""
+    said = f"{br} waits to ship and holds work this build must keep"
+    if git(tree, "rev-parse", "--verify", "-q", "MERGE_HEAD").returncode:
+        r = git(tree, "merge", "--no-edit", "-m", f"build {bid}: merge {br}, which waits to ship", br)
+        if not r.returncode:
+            return None, f"merged {br}, which waits to ship, into this build"
+        if git(tree, "rev-parse", "--verify", "-q", "MERGE_HEAD").returncode:
+            return f"{said}, and it could not be merged: {r.stderr.strip() or r.stdout.strip()}", ""
+    files = ", ".join(git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split())
+    return None, (f"{said}; merging it left conflicts" + (f" in {files}" if files else "") + f": resolve them in {tree} and `git add` "
+                  "the files before building on. If they cannot be resolved, finish with `build-done fail` and say why")
+
+
+def missing_work(root, bid, old, committed):
+    """Why the new build does not hold the waiting build's work, or None. `committed`: its commit must be in the history;
+    before the commit, a resolved merge still in progress counts."""
+    if not (Path(root) / ".git").exists():
+        return None
+    br, tree = f"build/{old}", build_tree(root, bid)
+    tip = git(root, "rev-parse", "--verify", "-q", f"refs/heads/{br}").stdout.strip() or read_fm(item_path(root, old))[0].get("commit", "")
+    if not tip:
+        return f"{old} waits to ship and its branch {br} is gone: restore it, then build again"
+    if (tree / ".git").exists():
+        files = git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
+        if files:
+            return f"the merge of {br} has unresolved conflicts in {', '.join(files)}: resolve them in {tree} and `git add` the files"
+        if not committed and git(tree, "rev-parse", "--verify", "-q", "MERGE_HEAD").stdout.strip().startswith(tip):
+            return None
+    if git(root, "merge-base", "--is-ancestor", tip, f"refs/heads/build/{bid}").returncode == 0:
+        return None
+    return (f"{old} waits to ship and build/{bid} does not contain its commit {tip[:10]}: run `.yo/scripts/yo branch {bid}`, which "
+            "merges it, then test again")
+
+
 def build_files(root, bid):
     """The product files changed in the build's worktree and not yet committed: all of them are the build's."""
     tree = build_tree(root, bid)
@@ -1733,16 +1780,16 @@ def build_files(root, bid):
     return sorted(p for p in snap["dirty"] if p != "SPEC.md" and not p.startswith(".yo/")) if snap else []
 
 
-def has_product_change(root, bid):
+def has_product_change(root, bid, waiting=None):
     """In a git project a passing build must carry a product change: in its worktree, or committed on build/C-n."""
     if not (Path(root) / ".git").exists():
         return True
     if build_files(root, bid):
         return True
-    mb = main_branch(root)
+    base = f"build/{waiting}" if waiting else main_branch(root)   # a merged waiting build is not this build's change
     if git(root, "rev-parse", "--verify", "-q", f"build/{bid}").returncode:
         return False
-    return git(root, "diff", "--quiet", f"{mb}...build/{bid}", "--", ".", ":(exclude).yo", ":(exclude)SPEC.md").returncode != 0
+    return git(root, "diff", "--quiet", f"{base}...build/{bid}", "--", ".", ":(exclude).yo", ":(exclude)SPEC.md").returncode != 0
 
 
 def changed_sources(root, bid):
@@ -1769,15 +1816,15 @@ def changed_sources(root, bid):
     return out
 
 
-def source_at(root, ref, f):
-    """The hash a source had at a commit, "gone" when it was not there."""
+def same_source_at(root, ref, f, recorded):
+    """same_source for the file as it was at a commit; "gone" is recorded for one that was not there."""
     r = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{f}"], capture_output=True)
     if r.returncode:
-        return "gone"
+        return recorded == "gone"
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / f).parent.mkdir(parents=True, exist_ok=True)
         (Path(d) / f).write_bytes(r.stdout)
-        return fingerprint(d, [f])[f]
+        return same_source(d, f, recorded)
 
 
 def record_sources(root, cid, before):
@@ -1797,9 +1844,8 @@ def record_sources(root, cid, before):
     for f, h in rec.items():
         if f not in checked:
             continue
-        was = source_at(root, before, f)
         now = fingerprint(root, [f]).get(f, "gone")
-        if was != h or now == h or (before != "HEAD" and now != checked[f]):
+        if not same_source_at(root, before, f, h) or same_source(root, f, h) or (before != "HEAD" and now != checked[f]):
             continue
         if now == "gone":
             del new[f]
@@ -1835,7 +1881,11 @@ def deploy_files(root):
 
 def build_done(root, st, bid, result, setup=None):
     note = keep_block_whole(root, bid) if result == "pass" else ""
-    if result == "pass" and not has_product_change(root, bid):
+    old = waiting_build(root, st, bid) if result == "pass" else None
+    lost = missing_work(root, bid, old, committed=False) if old else None
+    if lost:
+        return f"Not passed: {lost}."
+    if result == "pass" and not has_product_change(root, bid, old):
         return NO_PRODUCT.format(c=bid)
     changed = changed_sources(root, bid) if result == "pass" else {}
     if changed and not (setup and (setup == ["fits"] or (setup[0] == "wrong" and len(setup) > 1))):
@@ -1850,10 +1900,13 @@ def build_done(root, st, bid, result, setup=None):
         wrong = oneline(" ".join(setup[1:]), 200)
         body = body.rstrip("\n") + f"\n\nSetup notes no longer fit ({', '.join(changed)}): {wrong}\n"
         note += f" The Build, test and ship lines no longer fit what this build changes: {wrong}. Say /yo-propose to change them."
+    info = commit_build(root, bid, meta) if result == "pass" else ""
+    if old:
+        lost = missing_work(root, bid, old, committed=True)
+        if lost:   # the waiting build stays as it is
+            return " ".join(x for x in ("Not passed:", info if info.startswith("Not committed") else "", lost + ".") if x)
+        set_meta(root, old, status="superseded")
     if result == "pass":
-        old = st["candidate"]
-        if old and old != bid and item_path(root, old).exists():
-            set_meta(root, old, status="superseded")
         meta["status"] = "built"
         built = set(re.findall(r"P-\d{3,}", meta.get("builds", ""))) | {bid}  # an old build names the proposal it built
         st["to_build"] = [p for p in st["to_build"] if p not in built]
@@ -1868,7 +1921,6 @@ def build_done(root, st, bid, result, setup=None):
     if b["state"] == "failed" and "Known from the baseline" not in body:   # a known failure is on record, never a surprise
         body = body.rstrip("\n") + "\n\nKnown from the baseline (failing before this build): " + (", ".join(b["failing"]) or "see .yo/baseline.log") + "\n"
     write_fm(item_path(root, bid), meta, body)
-    info = commit_build(root, bid, meta) if result == "pass" else ""
     info = " ".join(x for x in (info, note.strip()) if x)
     finished(st, "yo-build", bid)
     save(root, st)
@@ -1883,7 +1935,8 @@ def commit_build(root, bid, meta):
         return ""
     br, mb, tree = f"build/{bid}", main_branch(root), build_tree(root, bid)
     files = build_files(root, bid)
-    if files:
+    merging = git(tree, "rev-parse", "--verify", "-q", "MERGE_HEAD").returncode == 0
+    if files or merging:
         skip = [f":(exclude){e}" for e, _ in link_plan(root, f"build-{bid}")]   # Yo's links are never part of the build
         git(tree, "add", "-A", "--", ".", *skip)
         git(tree, "reset", "-q", "--", "SPEC.md", ".yo")
@@ -2080,6 +2133,98 @@ TRY_KEEP = ("Never remove the experiment's folder, its outputs folder or anythin
 TRY_END = ("The experiment stays open after this turn: never end it yourself. Only when the human says it is over: "
            "`.yo/scripts/yo finish {x} --outcome \"<one line>\"` (done) or `.yo/scripts/yo stop {x} --reason \"<why>\"` (stopped), "
            "then repeat back the outcome line. At the budget or kill criterion, say so and ask the human.")
+
+
+def park_thread(root, st, t, kind="spec"):
+    """What a bare /yo-park-it does: park the open thread and close it. Returns the parked item's name. Caller saves state."""
+    m, _ = read_fm(item_path(root, t))
+    k = mk(root, st, "K", t, {"kind": kind, "from": L(t)}, f"## Thread · {stamp()}\n[[{t}]]\n\nParked from the thread: {m.get('title', t)}\n")
+    set_meta(root, t, status="closed", outcome=f"parked {L(k)}")
+    st["thread"] = None
+    return k
+
+
+def talking(st):
+    """The /yo or /yo-propose turn that is running, or None."""
+    c = st.get("current")
+    return c if c and c["cmd"] in ("yo", "yo-propose") and not c.get("paused") else None
+
+
+def split_thread(root, st, old, new):
+    """`yo split <thread> <new-name>`: this turn's message is about something else (SPEC section 6). Park the open thread as a
+    bare /yo-park-it would and open a new one holding the message. Returns a problem, or the parked item's name."""
+    cur = talking(st)
+    if not cur or st.get("thread") != old or cur.get("id") != old:
+        return f"{old} is not the thread of a running /yo or /yo-propose turn"
+    if not cur.get("msg"):
+        return "this turn added no message to an earlier thread: there is nothing to move to a new one"
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}", new):
+        return "a thread name is two to four words, lower case, joined by hyphens (for example trading-clone-setup)"
+    if name_taken(root, new):
+        return f"{new} is already taken: pick another"
+    p = item_path(root, old)
+    text = p.read_text()
+    at = [m.start() for m in re.finditer(r"(?m)^## Human ", text)]
+    if not at:
+        return f"{old} holds no message to move"
+    moved = text[at[-1]:]
+    p.write_text(text[:at[-1]].rstrip("\n") + "\n")
+    k = park_thread(root, st, old)
+    said = oneline(" ".join(l[1:].strip() for l in moved.splitlines() if l.startswith(">")), 100_000) or new
+    q = new_path(root, "T", new)
+    q.parent.mkdir(parents=True, exist_ok=True)
+    write_fm(q, {"id": new, "type": KINDS["T"], "status": INITIAL["T"], "date": today(), "title": said}, f"# {said}\n\n{moved}")
+    links = refs_to_links(root, new, find_refs(root, said), cur["cmd"])
+    if links:
+        set_meta(root, new, **{"from": " ".join(links)})
+    st["thread"] = cur["id"] = new
+    st["nameable"] = None
+    st["split"] = {"old": old, "new": new, "park": k}
+    return None
+
+
+def join_thread(root, st):
+    """`yo join`: the split was wrong. Move the message and its answers back into the old thread, reopen it, and remove the
+    new thread and the parked item. Returns a problem, or None."""
+    cur, s = talking(st), st.get("split")
+    if not cur:
+        return "threads are joined only in a /yo or /yo-propose turn"
+    if not s or st.get("thread") != s["new"] or not item_path(root, s["new"]).exists() or not item_path(root, s["old"]).exists():
+        return "there is no split to undo: the open thread did not come from `yo split`"
+    old, new, k = s["old"], s["new"], s["park"]
+    op, np = item_path(root, old), item_path(root, new)
+    text = np.read_text()
+    first = re.search(r"(?m)^## ", text)
+    if first:
+        op.write_text(op.read_text().rstrip("\n") + "\n\n" + text[first.start():])
+    meta, body = read_fm(op)
+    meta["status"] = "open"
+    meta.pop("outcome", None)
+    write_fm(op, meta, body)
+    for f in sorted(np.parent.rglob("*")):   # a spec copy or anything else made in the new thread goes along
+        if f.is_file() and f != np:
+            dst = op.parent / f.relative_to(np.parent)
+            if dst.name.startswith(new):
+                dst = dst.with_name(old + dst.name[len(new):])
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), str(dst))
+    shutil.rmtree(np.parent)
+    kp = item_path(root, k)
+    if kp.exists():
+        shutil.rmtree(kp.parent) if kp.parent.name == k else kp.unlink()
+    gone = re.compile(r"\[\[(?:" + re.escape(new) + "|" + re.escape(k) + r")(\|[^\]]*)?\]\]")
+    for f in (Path(root) / WORK).rglob("*.md"):
+        if f.is_symlink() or "/tree/" in f.as_posix():
+            continue
+        t = f.read_text()
+        n = gone.sub(lambda m: f"[[{old}{m.group(1) or ''}]]", t)
+        if n != t:
+            f.write_text(n)
+    for c in [cur, *(st.get("held") or [])]:
+        if c.get("id") == new:
+            c["id"] = old
+    st["thread"], st["split"], st["nameable"] = old, None, None
+    return None
 
 
 def close_open_thread(root, st, cmd, ident):
@@ -2684,6 +2829,9 @@ def record_baseline(root, rc, started):
     return res, failing
 
 
+PERMISSION_GRANTED = "Permission granted for this exact command only"   # what Claude Code sends on "allow once"
+
+
 def on_prompt(root, data):
     prompt = (data.get("prompt") or "").strip()
     sid = data.get("session_id")
@@ -2725,6 +2873,21 @@ def on_prompt(root, data):
             begin_turn(root, st)
             save(root, st)
             log(root, sid, lt["cmd"], lt["id"], "continued", "background task finished")
+        return None
+    if prompt.startswith(PERMISSION_GRANTED):
+        # The human allowed a blocked action once: not a command. The turn goes on under the rules of the command that was
+        # blocked, the last one to run, even when its turn had ended. That widens nothing.
+        lt, cur = st.get("last_turn"), st["current"]
+        if lt and (not cur or (cur["cmd"], cur["id"]) != (lt["cmd"], lt["id"])):
+            put_aside(st)
+            st["current"] = cur = {"cmd": lt["cmd"], "id": lt["id"], "awaiting": False, "job": lt.get("job")}
+            begin_turn(root, st)
+        elif cur and (cur.pop("paused", None) or cur.get("awaiting")):
+            cur["awaiting"] = False
+            begin_turn(root, st)
+        save(root, st)
+        if cur:
+            log(root, sid, cur["cmd"], cur["id"], "continued", "permission granted")
         return None
     if st.get("last_turn") or st.get("record_open"):
         st["last_turn"] = st["record_open"] = None
@@ -2885,11 +3048,7 @@ def on_prompt(root, data):
             body = item_path(root, t).read_text()
             if not re.search(r"(?m)^## Human", body):
                 return reject(f"Nothing parked: the thread {t} has no exchange yet. Add the text: /yo-park-it <text>.")
-            m0, _ = read_fm(item_path(root, t))
-            k = mk(root, st, "K", t, {"kind": kind, "from": L(t)},
-                   f"## Thread · {stamp()}\n[[{t}]]\n\nParked from the thread: {m0.get('title', t)}\n")
-            set_meta(root, t, status="closed", outcome=f"parked {L(k)}")
-            st["thread"] = None
+            k = park_thread(root, st, t, kind)
             save(root, st)
             log(root, sid, name, k, "accepted", prompt)
             return block(st, f"Parked the thread {t} as {k} ({kind}) and closed it. Your next /yo starts a new thread; /yo {k} brings this one back.{clear_line(st)}", ok=True)
@@ -2921,19 +3080,16 @@ def on_prompt(root, data):
 
     if name == "yo":
         t = st["thread"]
+        opened = False
         if t:
             tp = item_path(root, t)
-            idle = thread_idle_hours(tp)
             digest = thread_digest(tp) if sid != st.get("seen_sid") else ""   # a session that has not seen the thread
             with open(tp, "a") as f:
                 f.write(f"\n## Human · {stamp()}\n{quote(args)}\n")
             note = f"Continuing open thread {t}."
             if digest:
                 note += f" Where it stood: {digest}"
-            note += (f" It has had no message for {int(idle)} hours: say so in one line and ask whether to continue it or start a new one "
-                     f"(the human parks it with /yo-park-it)." if idle > 8 else
-                     " If this message is about something else than the thread, say so in one line and ask whether to continue it "
-                     "or start a new one (the human parks it with /yo-park-it); never split it yourself.")
+            note += " " + SPLIT_NOTE.format(t=t)
         else:
             t = mk(root, st, "T", args, {}, f"## Human · {stamp()}\n{quote(args)}\n")
             links = refs_to_links(root, t, find_refs(root, args), name)
@@ -2941,6 +3097,7 @@ def on_prompt(root, data):
                 set_meta(root, t, **{"from": " ".join(links)})
             st["thread"] = t
             st["nameable"] = t
+            opened = True
             note = (f"Opened thread {t}. Before anything else, give it a meaningful name of two to four words "
                     f"(what it is about, not the first words of the message): run `.yo/scripts/yo name {t} <new-name>`, once, in this turn.")
         put_aside(st)
@@ -2949,7 +3106,7 @@ def on_prompt(root, data):
             what = f"/{under['cmd']} {under['id']}" if under["cmd"] in LONG else f"/{under['cmd']}"
             note += (f" {what} is unfinished: answer only. Do not go on with it, change it or stop it, whatever this message says; it "
                      f"stays as it is after your answer. If the human wants it changed, name the command: /{under['cmd']} <a sentence>, or /yo-stop.")
-        st["current"] = {"cmd": name, "id": t, "awaiting": False}
+        st["current"] = {"cmd": name, "id": t, "awaiting": False, "msg": not opened}
         st["seen_sid"] = sid
         begin_turn(root, st)
         save(root, st)
@@ -2963,7 +3120,9 @@ def on_prompt(root, data):
             if why == "stale":
                 note += (" Review the section against the changed files first. If its Build, Test and Ship lines are still right and only "
                          "the recorded hashes are old, run `.yo/scripts/yo refresh-sources` (no proposal, no change number, no approval) and "
-                         "say so in one line; /yo-build and /yo-ship work again at once. If a line is wrong, go on to /yo-propose.")
+                         "say so in one line; /yo-build and /yo-ship work again at once. If that command is refused, say so and give the "
+                         "human the line `! .yo/scripts/yo refresh-sources` to run it; never only report that the hashes are old. "
+                         "If a line is wrong, go on to /yo-propose.")
         return context(f"[yo] {note} File: .yo/threads/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only, and read-only: read anything, write nothing (no file edits, no prototype, no command that "
                        f"changes anything here or elsewhere; the hook records the thread)"
@@ -2982,7 +3141,7 @@ def on_prompt(root, data):
         if args:
             with open(item_path(root, t), "a") as f:
                 f.write(f"\n## Human · {stamp()} (notes for the proposal)\n{quote(args)}\n")
-        st["current"] = {"cmd": name, "id": t, "awaiting": False}
+        st["current"] = {"cmd": name, "id": t, "awaiting": False, "msg": bool(args)}
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
@@ -3001,6 +3160,8 @@ def on_prompt(root, data):
                        f"has nothing to build. Your reply names {SHOW_PROPOSAL} first, as the way to read the whole proposed spec, "
                        f"and only then gives a one-line summary; never point to the change file or its diff. "
                        + header_ask(t) + REPLY_ORDER + " "
+                       + (SPLIT_NOTE.format(t=t) + " Then draft from the thread the message belongs to. " if args else
+                          "If the human says \"same thread\" after a split, run `.yo/scripts/yo join`. ")
                        + (SETUP_PROPOSE.format(why=SETUP_WHY[setup_needed(root)], title=BR_TITLE) + " " if setup_needed(root) else "")
                        + "If the proposal touches the Ship part, check that each outward step it names is either run by the Deploy (outward) "
                        "command or written as the human's own step, and say which is missing. "
@@ -3082,6 +3243,10 @@ def on_prompt(root, data):
         where = (f"The build has its own folder, {build_tree(root, b)} (branch build/{b}, from {mb} as committed; its outputs go to {origin_out(root, 'build-' + b)}): "
                  f"run `.yo/scripts/yo branch {b}` to make it, change product files only there, run build and tests there, and run `.yo/scripts/yo` from the project folder."
                  if (Path(root) / ".git").exists() else "No git repository: build in the project folder.")
+        old = waiting_build(root, st, b)
+        if old and (Path(root) / ".git").exists():
+            where += (f" {old} is built and waits to ship: `yo branch` merges build/{old} into this build so it holds that work, and "
+                      f"{old} is replaced only when this build passes with it; resolve a conflict in the build's folder or stop and say why.")
         return context(f"[yo] Build {b}. Input: {what}. {where}{off_main} "
                        f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
                        f"the last release tag. If SPEC.md is ambiguous, stop and ask (the answer goes through /yo, /yo-propose, /yo-approved). "
@@ -3509,7 +3674,7 @@ READ_CMDS = {"cat", "head", "tail", "ls", "find", "grep", "egrep", "fgrep", "rg"
              "realpath", "readlink", "du", "df", "which", "type", "date", "true", "tree", "jq", "md5sum", "sha256sum", "git", "yo"}
 SHELL_HELP = ("Read files with your file and search tools. Use the shell only for single reading commands (a pipe between them is fine): cat, head, tail, ls, find, grep, rg, wc, sed -n, diff, file, stat, pwd, git log, show, diff, status, branch, remote and tag (listing only), and the reading `.yo/scripts/yo` subcommands. No loops, conditions, variables, heredocs or command substitution.")   # told up front, so the check is rarely met (SPEC section 8)
 READ_GIT = {"log", "show", "diff", "status", "branch", "rev-parse", "ls-files", "blame", "grep", "shortlog", "describe", "tag", "remote"}
-READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal", "setup-facts", "gaps", "history", "refresh-sources"}   # refresh-sources: the one SPEC.md write /yo may make, no proposal (SPEC section 6)
+READ_YO = {"status", "show", "links", "get", "path", "check", "name", "show-proposal", "setup-facts", "gaps", "history", "refresh-sources", "split", "join"}   # refresh-sources: the one SPEC.md write /yo may make, no proposal (SPEC section 6)
 
 
 def subst_groups(command):
@@ -4224,6 +4389,7 @@ HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("Stop", None, "stop")]
 DENY = ["Edit(/.yo/state.json)", "Edit(/.yo/log.tsv)", "Edit(/.yo/INDEX.txt)", "Edit(/.yo/INDEX.md)", "Edit(/.yo/HISTORY.txt)", "Edit(/.yo/PROPOSED-SPEC.md)", "Edit(/.yo/SPEC.md)", "Edit(/.yo/config.json)",
         "Edit(/.claude/**)", "Edit(/.yo/scripts/yo)", "Edit(/.yo/commands/**)", "Edit(/.yo/agents/**)"]
+ALLOW = ["Bash(.yo/scripts/yo refresh-sources)"]   # exactly this command and nothing broader (SPEC section 8)
 OLD_DENY = ["Edit(/scripts/clauder)", "Edit(/scripts/yo)", "Edit(/work/state.json)", "Edit(/work/log.tsv)", "Edit(/work/INDEX.txt)",
             "Edit(/work/INDEX.md)", "Edit(/work/NOW.txt)", "Edit(/work/config.json)"]   # before .yo/
 # Finds .yo/scripts/yo from CLAUDE_PROJECT_DIR or the current directory upwards, so it works from any subfolder.
@@ -4327,8 +4493,13 @@ def strip_settings(path):
         d[:] = [x for x in d if not (x in DENY or x in OLD_DENY or x.startswith(("Edit(/.yo/", "Edit(/yo-work/")))]
         if not d:
             del s["permissions"]["deny"]
-        if not s["permissions"]:
-            del s["permissions"]
+    a = s.get("permissions", {}).get("allow")
+    if a is not None:
+        a[:] = [x for x in a if x not in ALLOW]
+        if not a:
+            del s["permissions"]["allow"]
+    if "permissions" in s and not s["permissions"]:
+        del s["permissions"]
     if json.dumps(s, sort_keys=True) == before:
         return False
     if s:
@@ -4361,6 +4532,8 @@ def merge_settings(path):
     deny = s.setdefault("permissions", {}).setdefault("deny", [])
     deny[:] = [d for d in deny if d not in OLD_DENY]
     deny += [d for d in DENY if d not in deny]
+    allow = s["permissions"].setdefault("allow", [])
+    allow += [a for a in ALLOW if a not in allow]
     note = ""
     if "statusLine" not in s or re.search(r"scripts/(yo|clauder)\b", json.dumps(s["statusLine"])):
         s["statusLine"] = {"type": "command", "command": STATUSLINE_CMD}
@@ -5560,7 +5733,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate try-links tidy build-done ship-done undo-first release-merge record-sources deploy-files left-machine half-release release-undone finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
+              "migrate try-links tidy build-done ship-done undo-first release-merge record-sources deploy-files left-machine half-release release-undone finish stop restore check-protect release-scripts name split join spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
         return
     c, a = argv[0], argv[1:]
     if c in ("--version", "version"):
@@ -5716,6 +5889,11 @@ def main(argv):
             print(f"the build's folder is {build_tree(root, a[0])} (branch build/{a[0]}): work there; its outputs go to {origin_out(root, 'build-' + a[0])}")
             for n in notes:
                 print("note: " + n)
+            err, said = merge_waiting(root, st, a[0])
+            if err:
+                die(err)
+            if said:
+                print("note: " + said)
         else:
             print("no git repository: build in the project folder")
     elif c == "build-done":
@@ -5803,6 +5981,24 @@ def main(argv):
         save(root, st)
         make_index(root)
         print(f"thread named {new}")
+    elif c == "split":   # a message about something else gets its own thread, without being repeated (SPEC section 6)
+        if len(a) != 2:
+            die("usage: yo split <thread> <new-name>")
+        err = split_thread(root, st, *a)
+        if err:
+            die(err)
+        save(root, st)
+        make_index(root)
+        print(f"parked {a[0]} as {st['split']['park']}; the new thread is {a[1]} and holds this message. Say in one line that {a[0]} "
+              f"was parked, and open your reply with:\n{thread_header(a[1])}")
+    elif c == "join":
+        old = (st.get("split") or {}).get("old")
+        err = join_thread(root, st)
+        if err:
+            die(err)
+        save(root, st)
+        make_index(root)
+        print(f"joined: {old} is open again and holds the message and its answers. Open your reply with:\n{thread_header(old)}")
     elif c == "restore":
         r = restore_commands(root)
         print("restored: " + ", ".join(r) if r else "all Yo command files present")

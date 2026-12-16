@@ -5,7 +5,7 @@ argument-hint: [notes]
 ---
 /yo-propose $ARGUMENTS
 
-The hook confirmed an open thread; its name is in the `[yo]` context line.
+The hook confirmed an open thread; its name is in the `[yo]` context line. When the notes are clearly about something else than the thread, run `.yo/scripts/yo split <thread> <new-name>` first, say in one line which thread was parked, and draft from the new one; "same thread" means run `.yo/scripts/yo join`.
 
 1. Copy `SPEC.md` into the thread's `code/` as `<thread>-SPEC.txt` (plain text, so it stays out of the graph) and edit the copy. A proposal may contain any number of changes.
 2. Run `.yo/scripts/yo new C --from <thread> --title "<intent, one line>"`, then `.yo/scripts/yo diff <C> <edited copy>`. The proposal is a new change, `C-n`.

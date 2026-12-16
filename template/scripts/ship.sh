@@ -72,17 +72,27 @@ if [ "${1:-}" = rollback ]; then
     # Reverse the product files of the live merge only. A plain `git revert -m 1` would also revert the
     # .yo/ records and SPEC.md, which later commits have changed, and conflict with them.
     patch_file=$(mktemp)
-    git diff "$live^1" "$live" -- . ':(exclude).yo' ':(exclude)SPEC.md' > "$patch_file"
-    [ -s "$patch_file" ] || { echo "nothing to roll back in $live"; exit 1; }
-    if git apply -R --index --check "$patch_file" 2>/dev/null; then git apply -R --index "$patch_file"
+    # What the Deploy line runs stays: SPEC.md still calls for it.
+    skip=(); kept=()
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      git diff --quiet "$live^1" "$live" -- ":(literal)$f" || { skip+=(":(exclude,literal)$f"); kept+=("$f"); }
+    done < <($CL deploy-files)
+    git diff "$live^1" "$live" -- . ':(exclude).yo' ':(exclude)SPEC.md' ${skip[@]+"${skip[@]}"} > "$patch_file"
+    [ -s "$patch_file" ] || [ ${#kept[@]} -gt 0 ] || { echo "nothing to roll back in $live"; exit 1; }
+    if [ ! -s "$patch_file" ]; then :
+    elif git apply -R --index --check "$patch_file" 2>/dev/null; then git apply -R --index "$patch_file"
     elif ! git apply --cached --check "$patch_file" 2>/dev/null; then echo "the rollback does not apply to $MAIN as it is now"; exit 1; fi
-    git commit -q -m "$msg"
+    $CL record-sources "$live" --rollback
+    [ ${#kept[@]} -eq 0 ] || echo "Kept as it is, because the Deploy line runs it: ${kept[*]}"
+    git commit -q --allow-empty -m "$msg"
   fi
   $CL restore >/dev/null   # git may have removed Yo's command files
   if [ "$step" != deployed ] && [ -x .yo/scripts/deploy.sh ]; then
     note "rollback $live $target deploying"; run_step deploy "$target"; note "rollback $live $target deployed"
   fi
   $CL ship-done "$target" --rollback-of "$live"
+  [ -x .yo/scripts/deploy.sh ] || echo "Nothing was sent off this machine: Build, test and ship has no Deploy (outward) line."
   commit_state "work: $target live (rolls back $live)"
   exit 0
 fi
@@ -112,6 +122,9 @@ else
   git merge --no-ff "build/$cand" -m "ship $cand"
 fi
 if ! git rev-parse -q --verify "refs/tags/$cand" >/dev/null; then
+  # A build that changed a setup source, and found the lines still fit, records the new hashes in the release commit.
+  said=$($CL record-sources "$cand")
+  if [ -n "$said" ]; then git commit -q --amend --no-edit; echo "$said"; fi
   version=$($CL release-version "$asked")   # empty outside the Yo repo
   if [ -n "$version" ] && [ "$(git show HEAD:VERSION 2>/dev/null)" != "$version" ]; then   # the release sets the number, in the release commit itself
     echo "$version" > VERSION
@@ -127,6 +140,7 @@ if [ "$step" != deployed ]; then
   if [ -x .yo/scripts/deploy.sh ]; then note "$cand deploying"; run_step deploy "$cand"; note "$cand deployed"; fi
 fi
 $CL ship-done "$cand"
+[ -x .yo/scripts/deploy.sh ] || echo "Nothing was sent off this machine: Build, test and ship has no Deploy (outward) line."
 commit_state "work: $cand live"
 # Tidy comes after the ship and never undoes or blocks it: `yo tidy` removes the build's folder only when it holds nothing but
 # tracked files, Yo's links and disposable files (never with --force), then the merged branch; what it keeps it says, and

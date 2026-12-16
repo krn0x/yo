@@ -1593,11 +1593,18 @@ def add_provenance(root, origin, folder, change, event):
         pass
 
 
+CACHES = ("__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".venv")   # always disposable (SPEC section 4)
+
+
+def disposable(root):
+    return set(CACHES) | set(config(root).get("disposable", []) or [])
+
+
 def tree_residue(root, folder, origin):
     """What stops a build's folder from being removed: a list of reasons, empty when it holds nothing but what git tracks,
     Yo's own links and files whose names `disposable` lists. Reads only."""
     folder, why = Path(folder), []
-    dis = set(config(root).get("disposable", []) or [])
+    dis = disposable(root)
     mine = set(yo_link_entries(root, folder, origin))
     r = git(folder, "status", "--porcelain", "--ignored", "-z", "--untracked-files=all")
     if r.returncode:
@@ -1623,9 +1630,9 @@ def tree_residue(root, folder, origin):
             why.append(f"a link that is not Yo's: {path}")
         else:
             why.append(f"{'an ignored' if code == '!!' else 'an untracked'} file or folder that is not disposable: {path}")
-    for d in dis:   # a link inside a disposable folder would be followed by nothing, but it is not Yo's to remove
+    for d in sorted(dis - {".venv"}):   # a link inside a disposable folder is not Yo's to remove; an environment is made of links
         for p in folder.rglob(d):
-            if p.is_dir() and not p.is_symlink():
+            if p.is_dir() and not p.is_symlink() and ".venv" not in p.relative_to(folder).parts:
                 for base, dirs, files in os.walk(p, followlinks=False):
                     for n in dirs + files:
                         if os.path.islink(os.path.join(base, n)):
@@ -1639,8 +1646,10 @@ def drop_folder(root, folder, origin):
     folder = Path(folder)
     for e in yo_link_entries(root, folder, origin):
         os.unlink(folder / e)
-    for d in sorted(set(config(root).get("disposable", []) or [])):
+    for d in sorted(disposable(root)):
         for p in sorted(folder.rglob(d), key=lambda q: -len(q.parts)):
+            if not os.path.lexists(p) or git(folder, "ls-files", "--", str(p.relative_to(folder))).stdout.strip():
+                continue   # gone with its parent, or tracked: what git tracks is git's to remove
             if p.is_symlink() or p.is_file():
                 p.unlink(missing_ok=True)
             elif p.is_dir():
@@ -1736,10 +1745,111 @@ def has_product_change(root, bid):
     return git(root, "diff", "--quiet", f"{mb}...build/{bid}", "--", ".", ":(exclude).yo", ":(exclude)SPEC.md").returncode != 0
 
 
-def build_done(root, st, bid, result):
+def changed_sources(root, bid):
+    """The recorded sources of Build, test and ship that the build changes: {file: hash of the build's version, or "gone"}."""
+    spec, tree = Path(root) / "SPEC.md", build_tree(root, bid)
+    rec = recorded_sources(spec.read_text()) if spec.exists() else {}
+    if not rec or not (tree / ".git").exists():
+        return {}
+    base = git(tree, "merge-base", "HEAD", f"refs/heads/{main_branch(root)}").stdout.strip()
+    if not base:
+        return {}
+    names = set(git(tree, "diff", "--name-only", "--no-renames", base).stdout.split("\n"))
+    names |= set(git(tree, "ls-files", "--others", "--exclude-standard").stdout.split("\n"))
+    out = {}
+    for f in sorted(names & set(rec)):
+        now = fingerprint(tree, [f]).get(f, "gone")
+        was = git(tree, "show", f"{base}:{f}")
+        if f == "CLAUDE.md" and was.returncode == 0:
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / f).write_text(was.stdout)
+                if fingerprint(d, [f]).get(f) == now:
+                    continue   # only Yo's own block differs
+        out[f] = now
+    return out
+
+
+def source_at(root, ref, f):
+    """The hash a source had at a commit, "gone" when it was not there."""
+    r = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{f}"], capture_output=True)
+    if r.returncode:
+        return "gone"
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / f).parent.mkdir(parents=True, exist_ok=True)
+        (Path(d) / f).write_bytes(r.stdout)
+        return fingerprint(d, [f])[f]
+
+
+def record_sources(root, cid, before):
+    """Run by ship.sh in the release (before: HEAD^1) or rollback (before: HEAD) commit: for a change whose build found that the
+    Build, Test and Ship lines still fit, record the new hashes of the sources it changes. A file that was already not the one
+    recorded was changed outside a build, and stays for /yo. Stages SPEC.md and returns what to say."""
+    root = Path(root)
+    spec = root / "SPEC.md"
+    meta, _ = read_fm(item_path(root, cid))
+    words = meta.get("setup", "").split()
+    if not words or words[0] != "fits" or not spec.exists():
+        return ""
+    checked = dict(w.rsplit("=", 1) for w in words[1:])
+    text = spec.read_text()
+    rec = recorded_sources(text)
+    new = dict(rec)
+    for f, h in rec.items():
+        if f not in checked:
+            continue
+        was = source_at(root, before, f)
+        now = fingerprint(root, [f]).get(f, "gone")
+        if was != h or now == h or (before != "HEAD" and now != checked[f]):
+            continue
+        if now == "gone":
+            del new[f]
+        else:
+            new[f] = now
+    if new != rec:
+        spec.write_text(SRC_LINE.sub(lambda m: sources_line(new), text, count=1))
+    at_head = git(root, "show", "HEAD:SPEC.md").stdout
+    if spec.read_text() == at_head or SRC_LINE.sub("", spec.read_text()) != SRC_LINE.sub("", at_head):
+        return ""
+    git(root, "add", "SPEC.md")
+    return "Recorded the new hashes of the setup sources in SPEC.md."
+
+
+def deploy_files(root):
+    """The project's tracked files that the Deploy line's command names: a rollback keeps them (SPEC section 6)."""
+    spec = Path(root) / "SPEC.md"
+    cmd = release_plan(spec.read_text() if spec.exists() else "")["deploy"]
+    if not cmd:
+        return []
+    words = [w for w in re.split(r"[\s;&|()<>'\"=:]+", cmd) if w and not w.startswith("$")]
+    bases, tries = [""], []
+    for i, w in enumerate(words):
+        if i and words[i - 1] == "cd":
+            bases.append(w.rstrip("/") + "/")
+        tries.append(w)
+        if i and words[i - 1] == "-m":
+            tries += [w.replace(".", "/") + ".py", w.replace(".", "/") + "/__main__.py"]
+    names = {os.path.normpath(b + w) for b in bases for w in tries if not w.startswith(("/", "~", "-"))}
+    tracked = set(git(root, "ls-files", "-z").stdout.split("\0"))
+    return sorted(names & tracked)
+
+
+def build_done(root, st, bid, result, setup=None):
+    note = keep_block_whole(root, bid) if result == "pass" else ""
     if result == "pass" and not has_product_change(root, bid):
         return NO_PRODUCT.format(c=bid)
+    changed = changed_sources(root, bid) if result == "pass" else {}
+    if changed and not (setup and (setup == ["fits"] or (setup[0] == "wrong" and len(setup) > 1))):
+        return (f"Not passed yet: this build changes {', '.join(changed)}, which the Build, test and ship section was learned from. "
+                f"Read the Build, Test and Ship lines of SPEC.md against the files in the build's folder, then run "
+                f"`.yo/scripts/yo build-done {bid} pass --setup fits`, or `--setup wrong \"<what is wrong>\"`.")
     meta, body = read_fm(item_path(root, bid))
+    meta.pop("setup", None)
+    if changed and setup[0] == "fits":
+        meta["setup"] = "fits " + " ".join(f"{f}={h}" for f, h in changed.items())
+    elif changed:
+        wrong = oneline(" ".join(setup[1:]), 200)
+        body = body.rstrip("\n") + f"\n\nSetup notes no longer fit ({', '.join(changed)}): {wrong}\n"
+        note += f" The Build, test and ship lines no longer fit what this build changes: {wrong}. Say /yo-propose to change them."
     if result == "pass":
         old = st["candidate"]
         if old and old != bid and item_path(root, old).exists():
@@ -1759,6 +1869,7 @@ def build_done(root, st, bid, result):
         body = body.rstrip("\n") + "\n\nKnown from the baseline (failing before this build): " + (", ".join(b["failing"]) or "see .yo/baseline.log") + "\n"
     write_fm(item_path(root, bid), meta, body)
     info = commit_build(root, bid, meta) if result == "pass" else ""
+    info = " ".join(x for x in (info, note.strip()) if x)
     finished(st, "yo-build", bid)
     save(root, st)
     return info
@@ -1918,6 +2029,7 @@ def ship_done(root, st, vid, rollback_of=None):
     st["live"] = vid
     if not rollback_of:
         st["candidate"] = None
+    st["record_open"] = [rollback_of or vid]   # Claude writes its record until this turn ends
     finished(st, "yo-ship")
     (Path(root) / WORK / "releasing.txt").unlink(missing_ok=True)
     save(root, st)
@@ -1929,6 +2041,7 @@ def undo_first(root, st, vid):
     if st["live"] == vid:
         st["live"] = None
     st["candidate"] = vid
+    st["record_open"] = [vid]
     finished(st, "yo-ship")
     save(root, st)
 
@@ -2430,6 +2543,9 @@ def cmd_refresh_sources(root):
     fp = fingerprint(root, list(rec))
     new = SRC_LINE.sub(lambda m: sources_line(fp), text, count=1)
     p.write_text(new)
+    st = load(root)
+    st["refreshed"] = spec_sha(root)   # this rewrite is allowed under /yo: the audit leaves it alone
+    save(root, st)
     info = ""
     if (root / ".git").exists():
         git(root, "add", "SPEC.md")
@@ -2610,8 +2726,8 @@ def on_prompt(root, data):
             save(root, st)
             log(root, sid, lt["cmd"], lt["id"], "continued", "background task finished")
         return None
-    if st.get("last_turn"):
-        st["last_turn"] = None
+    if st.get("last_turn") or st.get("record_open"):
+        st["last_turn"] = st["record_open"] = None
         save(root, st)
     def hint():   # a refused message never leaves a build or release stuck (SPEC section 6)
         c = long_running(st)
@@ -2688,7 +2804,7 @@ def on_prompt(root, data):
         cur = st["current"]
     save(root, st)
     continuing = bool(cur and name == cur["cmd"] and name in LONG)
-    if name in ("yo-build", "yo-ship") and not continuing and not (name == "yo-ship" and not st["candidate"]):
+    if name in ("yo-build", "yo-ship") and not continuing and not (name == "yo-ship" and (not st["candidate"] or half_release(root))):
         rs = release_state(root)
         if rs != "ok":
             waiting = (f" Its setup proposal {st['proposal']} is waiting: {SHOW_PROPOSAL} to read it, /yo-approved to take it."
@@ -2842,6 +2958,8 @@ def on_prompt(root, data):
         why = setup_needed(root) or ("unscanned" if st.get("scan") == "pending" else None)
         if why and not is_setup(root, st["proposal"]):
             note += " " + SETUP_START.format(why=SETUP_WHY[why])
+            note += (" Check that each outward step the Ship part names is either run by the Deploy (outward) command or written as "
+                     "the human's own step, and say which is missing.")
             if why == "stale":
                 note += (" Review the section against the changed files first. If its Build, Test and Ship lines are still right and only "
                          "the recorded hashes are old, run `.yo/scripts/yo refresh-sources` (no proposal, no change number, no approval) and "
@@ -2884,6 +3002,8 @@ def on_prompt(root, data):
                        f"and only then gives a one-line summary; never point to the change file or its diff. "
                        + header_ask(t) + REPLY_ORDER + " "
                        + (SETUP_PROPOSE.format(why=SETUP_WHY[setup_needed(root)], title=BR_TITLE) + " " if setup_needed(root) else "")
+                       + "If the proposal touches the Ship part, check that each outward step it names is either run by the Deploy (outward) "
+                       "command or written as the human's own step, and say which is missing. "
                        + f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo-rejected":
@@ -3219,6 +3339,8 @@ def on_stop(root, data):
         return
     write_proposed(root, st)
     write_mirror(root)
+    if not data.get("stop_hook_active"):
+        st["record_open"] = None
     tt = st.get("tests")
     if tt and tt.get("mode") == "view" and not tt.get("pid") and not data.get("stop_hook_active"):
         clear_tests(root, st, "Claude's turn ended before they started")   # due, but never started: nothing waits for them
@@ -3347,6 +3469,7 @@ def snapshot(root):
 
 def begin_turn(root, st):
     st["baseline"] = snapshot(root)
+    st["refreshed"] = None
     st["inputs0"] = input_state(root) or None
     cur = st.get("current") or {}
     t = build_tree(root, cur["id"]) if cur.get("cmd") == "yo-build" and cur.get("id") else None
@@ -3371,6 +3494,8 @@ def audit(root, st, sid, cmd, ident):
     if now["head"] and base["head"] and now["head"] != base["head"] and cmd != "yo-ship":
         names = git(root, "diff", "--name-only", base["head"], now["head"]).stdout.split("\n")
         changed |= {p for p in names if p and p not in base["dirty"]}
+    if st.get("refreshed") and st["refreshed"] == spec_sha(root):
+        changed.discard("SPEC.md")
     bad = sorted(p for p in changed if p not in EXEMPT and (protected(p) or not cmd_allows(cmd, ident, p, root)))
     for p in bad:
         log(root, sid, cmd, ident, "violation", p)
@@ -3666,6 +3791,8 @@ def judge_tool(root, data):
         extra = " It changes only when you type /yo-approved." if rel == "SPEC.md" else ""
         return deny(f"I held back a write to {rel}: the hook manages that file.{extra}")
     cur = st["current"]
+    if any(rel == f".yo/changes/{i}.md" for i in st.get("record_open") or []):
+        return None   # the record of the change just shipped or rolled back (SPEC section 6)
     if not cur:
         return deny(f"I held back a write to {rel}: no command is active. Start with /yo to talk or /yo-build to build, then ask again.")
     if cmd_allows(cur["cmd"], cur["id"], rel, root):
@@ -4104,6 +4231,76 @@ STATUSLINE_CMD = ('d="${CLAUDE_PROJECT_DIR:-$PWD}"; while [ ! -f "$d/.yo/scripts
                   '[ -f "$d/.yo/scripts/yo" ] && python3 "$d/.yo/scripts/yo" statusline')
 BEGIN, END = "<!-- yo:begin (managed block; refresh with `yo init --update`) -->", "<!-- yo:end -->"
 OLD_BEGIN, OLD_END = "<!-- clauder:begin (managed block; refresh with `clauder init --update`) -->", "<!-- clauder:end -->"
+MARK_BEGIN, MARK_END = "<!-- yo:begin", "<!-- yo:end"   # a marker line, however its wording after this has changed
+
+
+def block_body():
+    """The text between the markers: from the template, or, in an installed copy, from the rules this script knows."""
+    t = Path(__file__).resolve().parent.parent / "template" / "CLAUDE.template.md"
+    return t.read_text().strip() if t.exists() else BLOCK_BODY
+
+
+BLOCK_BODY = """## Yo workflow
+Yo is a command-driven workflow for building a product from `SPEC.md`: every human message starts with a Yo command, and `SPEC.md` is the only source of intent. Read `.yo/rules.md` and follow it.
+When Yo is off (`.yo/scripts/yo status` says OFF), answer questions about Yo plainly from `SPEC.md` and `.yo/rules.md`, with no banner mark, and say that `/yo` turns it back on."""
+
+
+def block_span(lines, body):
+    """Where Yo's block is in CLAUDE.md, as (first, after_last, problem). (None, None, "") when there is no marker. With one
+    marker only, the block is known when the whole body sits next to it; otherwise the problem names the line to fix."""
+    b = [i for i, l in enumerate(lines) if l.strip().startswith(MARK_BEGIN)]
+    e = [i for i, l in enumerate(lines) if l.strip().startswith(MARK_END)]
+    if not b and not e:
+        return None, None, ""
+    if len(b) == 1 and len(e) == 1 and b[0] < e[0]:
+        return b[0], e[0] + 1, ""
+    want = body.split("\n")
+    if len(b) == 1 and not e:
+        i = b[0]
+        if [l.rstrip() for l in lines[i + 1:i + 1 + len(want)]] == want:
+            after = lines[i + 1 + len(want):]
+            if not after or not after[0].strip() or after[0].startswith("#"):
+                return i, i + 1 + len(want), ""
+        return None, None, f"line {i + 1} opens Yo's block and nothing closes it: add `{END}` on the line after the block's last line"
+    if len(e) == 1 and not b:
+        j = e[0]
+        if j >= len(want) and [l.rstrip() for l in lines[j - len(want):j]] == want:
+            return j - len(want), j + 1, ""
+        return None, None, f"line {j + 1} closes Yo's block and nothing opens it: add `{BEGIN}` on the line before the block's first line"
+    n = sorted(b + e)
+    return None, None, (f"line {n[-1] + 1} is a Yo block marker too many or out of order (markers on lines "
+                        f"{', '.join(str(i + 1) for i in n)}): keep one begin marker above one end marker")
+
+
+def keep_block_whole(root, bid):
+    """A build never changes Yo's block (SPEC section 4): put back, in the build's folder, the one the build started from."""
+    tree = build_tree(root, bid)
+    if not (tree / ".git").exists():
+        return ""
+    base = git(tree, "merge-base", "HEAD", f"refs/heads/{main_branch(root)}").stdout.strip()
+    was = git(tree, "show", f"{base}:CLAUDE.md") if base else None
+    if not was or was.returncode:
+        return ""
+    old = was.stdout.split("\n")
+    i, j, bad = block_span(old, block_body())
+    if i is None or bad:
+        return ""
+    want = old[i:j]
+    f = tree / "CLAUDE.md"
+    now = f.read_text() if f.exists() else ""
+    lines = now.split("\n")
+    a, z, bad = block_span(lines, "\n".join(want[1:-1]))
+    if not bad and a is not None and lines[a:z] == want:
+        return ""
+    if a is not None:
+        lines[a:z] = want
+        new = "\n".join(lines)
+    else:   # no marker left, or too broken to place: drop what is left of it and add it whole
+        rest = [l for l in lines if not l.strip().startswith((MARK_BEGIN, MARK_END)) and l not in want[1:-1]]
+        rest = "\n".join(rest).rstrip()
+        new = (rest + "\n\n" if rest else "") + "\n".join(want) + "\n"
+    f.write_text(new)
+    return "The build had changed Yo's block in CLAUDE.md: it was put back before the commit."
 
 
 def strip_settings(path):
@@ -4212,17 +4409,39 @@ def analysis_sources(proj):
 def doc_text(proj, f):
     """A document as Yo reads it: CLAUDE.md without Yo's own block, so Yo never learns from its own rules."""
     t = (Path(proj) / f).read_text(errors="ignore")
-    if Path(f).name == "CLAUDE.md":
-        for b, e in ((BEGIN, END), (OLD_BEGIN, OLD_END)):
-            t = re.sub(re.escape(b) + r".*?" + re.escape(e) + r"\n?", "", t, flags=re.S)
+    if Path(f).name == "CLAUDE.md":   # and whatever blank lines came with the block: adding it is no change to the file
+        t = re.sub(r"\n*" + re.escape(OLD_BEGIN) + r".*?" + re.escape(OLD_END) + r"\n?", "\n", t, flags=re.S)
+        lines = t.split("\n")
+        i, j, _ = block_span(lines, block_body())
+        if i is not None:
+            t = "\n".join(lines[:i]).rstrip("\n") + "\n" + "\n".join(lines[j:])
+        t = t.strip("\n") + "\n" if t.strip() else ""
     return t
+
+
+def digest(b):
+    return hashlib.sha256(b).hexdigest()[:10]
 
 
 def fingerprint(proj, files):
     def h(f):
-        b = doc_text(proj, f).encode() if Path(f).name == "CLAUDE.md" else (Path(proj) / f).read_bytes()
-        return hashlib.sha256(b).hexdigest()[:10]
+        return digest(doc_text(proj, f).encode() if Path(f).name == "CLAUDE.md" else (Path(proj) / f).read_bytes())
     return {f: h(f) for f in files if (Path(proj) / f).is_file()}
+
+
+def same_source(proj, f, recorded):
+    """Whether a file still is the one recorded. CLAUDE.md also matches the hashes earlier versions recorded, which kept the
+    blank lines around Yo's block."""
+    p = Path(proj) / f
+    if not p.is_file():
+        return False
+    if fingerprint(proj, [f])[f] == recorded:
+        return True
+    if Path(f).name != "CLAUDE.md":
+        return False
+    t = p.read_text(errors="ignore")
+    cut = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", "", t, flags=re.S)
+    return recorded in {digest(x.encode()) for x in (t, cut, cut.rstrip("\n") + "\n")}
 
 
 def sources_line(fp):
@@ -4246,7 +4465,7 @@ def release_state(root):
     if not p.exists() or not BR_RE.search(p.read_text()):
         return "missing"
     rec = recorded_sources(p.read_text())
-    return "stale" if rec and fingerprint(root, list(rec)) != rec else "ok"
+    return "stale" if any(not same_source(root, f, h) for f, h in rec.items()) else "ok"
 
 
 def mechanical_section(proj, files):
@@ -4844,6 +5063,7 @@ def cmd_init(args):
         removed.append("Yo entries in .claude/settings.json (now in settings.local.json)")
     note = merge_settings(proj / ".claude" / "settings.local.json")
     block_txt = f"{BEGIN}\n{(tpl / 'CLAUDE.template.md').read_text().strip()}\n{END}\n"
+    cur_note = ""
     cm = proj / "CLAUDE.md"
     cur = cm.read_text() if cm.exists() else ""
     before_cm = cur
@@ -4851,12 +5071,19 @@ def cmd_init(args):
         and not (cm.exists() and git(proj, "ls-files", "--", "CLAUDE.md").stdout.strip() == "" and cur.strip() and BEGIN not in cur)
     if OLD_BEGIN in cur:  # block written before the rename
         cur = re.sub(re.escape(OLD_BEGIN) + r".*?" + re.escape(OLD_END) + r"\n?", lambda m: block_txt, cur, flags=re.S)
-    elif BEGIN in cur:
-        cur = re.sub(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?", lambda m: block_txt, cur, flags=re.S)
     else:
-        cur = (cur.rstrip() + "\n\n" if cur.strip() else "") + block_txt
-    cm.write_text(cur)
-    cm_note = ""
+        lines = cur.split("\n")
+        i, j, cm_bad = block_span(lines, block_body())
+        if cm_bad:
+            cur_note = f"CLAUDE.md was not changed: {cm_bad}, then run `yo init --update` again"
+        elif i is None:
+            cur = (cur.rstrip() + "\n\n" if cur.strip() else "") + block_txt
+        else:
+            head, tail = "\n".join(lines[:i]), "\n".join(lines[j:])
+            cur = (head + "\n" if i else "") + block_txt + tail
+    if cur != before_cm:
+        cm.write_text(cur)
+    cm_note = cur_note
     if in_git and cur != before_cm:
         if cm_clean:   # commit Yo's own edit alone, so the ship script's clean-tree check never trips on it (SPEC section 4)
             git(proj, "add", "--", "CLAUDE.md")
@@ -5333,7 +5560,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate try-links tidy build-done ship-done undo-first release-merge left-machine half-release release-undone finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
+              "migrate try-links tidy build-done ship-done undo-first release-merge record-sources deploy-files left-machine half-release release-undone finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
         return
     c, a = argv[0], argv[1:]
     if c in ("--version", "version"):
@@ -5492,7 +5719,7 @@ def main(argv):
         else:
             print("no git repository: build in the project folder")
     elif c == "build-done":
-        info = build_done(root, st, a[0], a[1])
+        info = build_done(root, st, a[0], a[1], a[3:] if a[2:3] == ["--setup"] and len(a) > 3 else None)
         print(footer(load(root), root))
         if info:
             print(info)
@@ -5500,6 +5727,13 @@ def main(argv):
             sys.exit(1)
     elif c == "release-version":   # used by ship.sh: prints nothing outside the Yo repo
         print(release_version(root, a[0] if a and a[0] else None) or "")
+    elif c == "record-sources":   # used by ship.sh, inside the release or rollback commit
+        said = record_sources(root, a[0], "HEAD" if a[1:] == ["--rollback"] else "HEAD^1")
+        if said:
+            print(said)
+    elif c == "deploy-files":   # used by ship.sh rollback
+        for f in deploy_files(root):
+            print(f)
     elif c == "release-merge":   # used by ship.sh
         print(release_merge(root, a[0]))
     elif c == "left-machine":

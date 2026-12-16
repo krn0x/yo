@@ -1,5 +1,5 @@
 """End-to-end: install into a temp git project and drive the hooks like Claude Code does."""
-import datetime, json, os, re, shutil, subprocess, sys, tempfile, unittest
+import datetime, hashlib, json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -2945,3 +2945,133 @@ class MigrationC102(unittest.TestCase):
         self.assertEqual(self.snap(), before)
         for p in self.t.values(): self.assertFalse(p.exists())
         self.assertFalse((self.d / ".yo/worktree-move.json").exists())
+
+
+class C103(WorktreesC102):
+    """C-103: the block stays whole, caches are disposable, ship record and rollback are safe, builds keep the setup notes current."""
+    DEPLOY = "## Build, test and ship\n\n- Test: `true`\n- Deploy (outward): `sh deploy.sh \"$1\"`\n\n## Approvals\n"
+
+    def block(self): return (self.d / "CLAUDE.md").read_text()
+    def update(self):
+        r = subprocess.run([sys.executable, str(BIN), "init", str(self.d), "--update"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); return r.stdout
+    def bare(self, *a):
+        return subprocess.run(a, cwd=self.d, capture_output=True, text=True)
+    def notes(self, deploy=False, files=("notes.md",)):
+        """A SPEC whose Build, test and ship section was learned from `files`."""
+        for f in files:
+            if not (self.d / f).exists(): (self.d / f).write_text("how to build\n")
+        fp = {f: hashlib.sha256((self.d / f).read_bytes()).hexdigest()[:10] for f in files}
+        line = "<!-- yo-sources: " + " ".join(f"{k}={v}" for k, v in sorted(fp.items())) + " -->\n"
+        sect = (self.DEPLOY if deploy else "## Build, test and ship\n\n- Test: `true`\n\n## Approvals\n").replace("ship\n\n", "ship\n\n" + line)
+        (self.d / "SPEC.md").write_text("# Spec\n\n" + sect)
+        self.run_cl("release-scripts"); self.sh("git", "add", "-A"); self.sh("git", "commit", "-qm", "notes")
+    def build(self, change):
+        self.prompt("/yo-build fix: a defect"); t = self.tree("C-001"); change(t); return t
+    def release_it(self):
+        self.prompt("/yo-ship"); r = self.release(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr); return r
+    def stale(self):   # the gate /yo-build and /yo-ship use
+        return "learned from has changed" in json.dumps(self.prompt("/yo-build"))
+
+    def test_the_block_script_knows_its_own_text(self):
+        self.assertIn((REPO / "template/CLAUDE.template.md").read_text().strip(), BIN.read_text())
+
+    def test_a_build_that_changes_the_block_has_it_put_back(self):
+        whole = self.block()
+        t = self.build(lambda t: (t / "CLAUDE.md").write_text("# mine\n"))
+        (t / "new.py").write_text("x\n")
+        self.assertIn("put back", self.run_cl("build-done", "C-001", "pass"))
+        self.assertEqual(self.sh("git", "show", "build/C-001:CLAUDE.md"), "# mine\n\n" + whole.strip())
+
+    def test_update_repairs_one_marker_and_never_adds_a_second(self):
+        cm = self.d / "CLAUDE.md"; whole = self.block()
+        for broken in (whole.replace("<!-- yo:end -->\n", "") + "\n## Mine\n", "## Mine\n\n" + "\n".join(l for l in whole.split("\n") if "yo:begin" not in l)):
+            cm.write_text(broken); self.update()
+            now = self.block()
+            self.assertEqual((now.count("yo:begin"), now.count("yo:end")), (1, 1), now)
+            self.assertIn("## Mine", now); self.assertIn(whole.strip(), now)
+
+    def test_update_changes_nothing_when_it_cannot_tell(self):
+        cm = self.d / "CLAUDE.md"
+        for broken in ("<!-- yo:begin -->\n## Yo workflow\nsomething else\nmy own words\n", "<!-- yo:end -->\nx\n<!-- yo:begin -->\n"):
+            cm.write_text(broken); out = self.update()
+            self.assertEqual(cm.read_text(), broken); self.assertRegex(out, r"CLAUDE.md was not changed: line \d")
+
+    def test_the_block_never_makes_the_setup_notes_stale(self):
+        cm = self.d / "CLAUDE.md"; whole = self.block()
+        cm.write_text("# Project\n"); self.notes(files=("CLAUDE.md",))
+        for text in ("# Project\n\n" + whole, "# Project\n\n" + whole.replace("<!-- yo:end -->\n", ""), "# Project\n"):
+            cm.write_text(text); self.assertFalse(self.stale(), text)
+        cm.write_text("# Changed\n"); self.assertTrue(self.stale())
+
+    def test_the_usual_caches_are_disposable_without_being_listed(self):
+        c = self.d / ".yo/config.json"; j = json.loads(c.read_text()); j["disposable"] = []; c.write_text(json.dumps(j))
+        (self.d / ".gitignore").write_text("data/\nresults/\n__pycache__/\n.venv/\n.ruff_cache/\n"); self.sh("git", "commit", "-qam", "ignore")
+        def extra(t):
+            for d in ("__pycache__", ".pytest_cache", "sub/.ruff_cache", ".mypy_cache", ".venv/bin"):
+                (t / d).mkdir(parents=True); (t / d / "f").write_text("c")
+            os.symlink(sys.executable, t / ".venv/bin/python")
+        self.ship(extra=extra)
+        self.assertFalse((self.trees / "build/C-001").exists()); self.assertTrue(os.path.exists(sys.executable))
+
+    def test_the_ship_record_can_be_written_until_the_turn_ends(self):
+        self.ship()
+        self.assertFalse(self.deny(".yo/changes/C-001.md")); self.assertTrue(self.deny("app.py"))
+        self.hook("stop")
+        self.assertTrue(self.deny(".yo/changes/C-001.md"))
+
+    def test_a_ship_without_a_deploy_line_says_nothing_was_sent(self):
+        self.assertIn("Nothing was sent off this machine", self.ship().stdout)
+
+    def test_a_rollback_keeps_what_the_deploy_line_runs(self):
+        (self.d / "SPEC.md").write_text("# Spec\n\n" + self.DEPLOY); self.sh("git", "commit", "-qam", "spec")
+        for n, say in ((1, "one"), (2, "two")):
+            self.run_cl("release-scripts"); self.prompt(f"/yo-build fix: {say}"); t = self.tree(f"C-00{n}")
+            (t / "app.py").write_text(f"print('{say}')\n")
+            if n == 2: (t / "deploy.sh").write_text("true\n")
+            else: (t / "deploy.sh").write_text("exit 0\n")
+            self.run_cl("build-done", f"C-00{n}", "pass"); r = self.release_it(); self.assertNotIn("Nothing was sent", r.stdout); self.hook("stop")
+        self.prompt("/yo-ship rollback"); r = self.bare("bash", ".yo/scripts/ship.sh", "rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Kept as it is, because the Deploy line runs it: deploy.sh", r.stdout)
+        self.assertEqual((self.d / "deploy.sh").read_text(), "true\n"); self.assertEqual((self.d / "app.py").read_text(), "print('one')\n")
+        self.assertFalse(self.deny(".yo/changes/C-002.md"))
+
+    def test_a_build_that_changes_a_source_checks_the_lines_and_ship_and_rollback_record_them(self):
+        self.notes()
+        for n in (1, 2):
+            self.run_cl("release-scripts"); self.prompt(f"/yo-build fix: {n}"); t = self.tree(f"C-00{n}")
+            (t / "notes.md").write_text(f"version {n}\n")
+            self.assertIn("Not passed yet", self.bare(sys.executable, str(self.cl), "build-done", f"C-00{n}", "pass").stdout)
+            self.assertEqual(self.state()["current"]["cmd"], "yo-build")
+            self.run_cl("build-done", f"C-00{n}", "pass", "--setup", "fits")
+            r = self.release_it(); self.assertIn("Recorded the new hashes", r.stdout); self.assertFalse(self.stale())
+            self.assertEqual(self.sh("git", "status", "--porcelain"), "")
+            self.assertIn("yo-sources", self.sh("git", "show", f"C-00{n}", "--cc", "--format=%s", "--", "SPEC.md")); self.hook("stop")
+        self.prompt("/yo-ship rollback"); r = self.bare("bash", ".yo/scripts/ship.sh", "rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.d / "notes.md").read_text(), "version 1\n"); self.assertFalse(self.stale())
+        self.assertEqual(self.sh("git", "status", "--porcelain"), "")
+
+    def test_lines_that_no_longer_fit_record_nothing(self):
+        self.notes(); spec = (self.d / "SPEC.md").read_text()
+        self.build(lambda t: (t / "notes.md").write_text("another way\n"))
+        out = self.run_cl("build-done", "C-001", "pass", "--setup", "wrong", "the test command moved")
+        self.assertIn("the test command moved", out); self.assertIn("/yo-propose", out)
+        self.release_it(); self.assertEqual((self.d / "SPEC.md").read_text(), spec); self.assertTrue(self.stale())
+
+    def test_a_source_changed_outside_a_build_still_asks(self):
+        self.notes()
+        self.build(lambda t: (t / "notes.md").write_text("by the build\n"))
+        self.run_cl("build-done", "C-001", "pass", "--setup", "fits")
+        self.prompt("/yo-ship"); (self.d / "notes.md").write_text("by hand\n")
+        self.assertNotIn("Recorded", self.release().stdout)
+
+    def test_refreshing_the_recorded_sources_under_yo_is_not_reported(self):
+        self.notes(); (self.d / "notes.md").write_text("new words\n"); self.sh("git", "commit", "-qam", "edit")
+        self.prompt("/yo are the notes right?"); self.assertIn("Refreshed", self.run_cl("refresh-sources")); self.hook("stop")
+        self.assertIsNone(self.state().get("audit"))
+
+
+for _n in [n for n in dir(WorktreesC102) if n.startswith("test") and n not in C103.__dict__]:
+    setattr(C103, _n, None)   # the inherited tests run once, in their own classes

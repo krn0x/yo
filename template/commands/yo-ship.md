@@ -11,4 +11,5 @@ argument-hint: [anything you want to say]
 2. Run the script from the `[yo]` context line (`.yo/scripts/ship.sh`, or `.yo/scripts/ship.sh rollback`); steps are in `.yo/RUNBOOK.md`. Yo's own state is kept out of git, so the script commits none. If it fails, stop and report; do not hand-edit state.
 3. Write the Ship section of the change file named in the `[yo]` line (`.yo/changes/<C>.md`): what shipped, spec delta, documents produced, rollback notes.
 4. Say in plain words that the change is now part of the human's work (or, after a rollback, what went back). A rollback of the first release has no earlier version: say so, and offer `.yo/scripts/ship.sh undo-first` (it takes main back before the release and removes its tag); run it only after the human confirms.
+4b. The ship and its cleanup are separate: the change is live even when cleanup kept the build's folder. If the script says what was kept and why, tell the human in plain words; `.yo/scripts/ship.sh tidy <C>` runs the cleanup again, safely, and also when the human asks for it in words after `/yo-ship`.
 5. If the script printed a `/clear now saves …` line, end your reply with that line, word for word.

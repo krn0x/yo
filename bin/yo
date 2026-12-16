@@ -77,7 +77,7 @@ ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md",
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
-                 "try": None, "held": None, "try_msg": None, "relinked": False, "transcript": None, "scan": None, "seen_sid": None,
+                 "try": None, "held": None, "try_msg": None, "relinked": False, "kept": None, "transcript": None, "scan": None, "seen_sid": None,
                  "tests": None, "bg": None}   # a declared background run of a build or release: {"change","cmd","what","pid","since"} (SPEC section 6)
 
 
@@ -156,6 +156,12 @@ def find_root(start):
     for d in [p, *p.parents]:
         if (d / WORK / "state.json").exists():
             return d
+    for d in [p, *p.parents]:   # inside a build's or experiment's folder or outputs, beside the project (SPEC section 4)
+        for suffix in ("-yo-trees", "-yo-out"):
+            if d.name.endswith(suffix) and len(d.name) > len(suffix):
+                q = d.parent / d.name[:-len(suffix)]
+                if (q / WORK / "state.json").exists():
+                    return q
     return None
 
 
@@ -1092,13 +1098,14 @@ def br_section(spec_text):
 LINE_RE = lambda label: re.compile(r"^\s*[-*]\s*\**\s*" + label + r"\s*\**\s*:\s*\**\s*(.*)$", re.M | re.I)
 TEST_LINE, DEPLOY_LINE, PROTECT_LINE = LINE_RE(r"Test"), LINE_RE(r"Deploy\s*\(outward\)"), LINE_RE(r"Protect")
 MAIN_LINE = LINE_RE(r"Main\s+branch")
+WORK_LISTS = {"inputs": LINE_RE(r"Inputs"), "outputs": LINE_RE(r"Outputs"), "disposable": LINE_RE(r"Disposable")}   # optional lines (SPEC section 4)
 
 
 def release_plan(spec_text, root=None):
     """The Build, test and ship section read as Yo runs it (SPEC section 10): test command ("none" allowed), deploy command
     (only from a `- Deploy (outward):` line), protect entries, and problems that make /yo-approved refuse."""
     sect = br_section(spec_text)
-    plan = {"test": None, "deploy": None, "protect": [], "main": None, "problems": []}
+    plan = {"test": None, "deploy": None, "protect": [], "main": None, "problems": [], "lists": {}}
     if sect is None:
         return plan
     t = TEST_LINE.search(sect)
@@ -1122,6 +1129,15 @@ def release_plan(spec_text, root=None):
     if pl:
         raw = re.sub(r"\(.*?\)", "", pl.group(1))
         plan["protect"] = [x.strip().strip("`").strip() for x in re.split(r"[,;]", raw) if x.strip().strip("`").strip()]
+    for key, rx in WORK_LISTS.items():   # `- Inputs: `data/candles``, copied into config.json like Protect
+        m = rx.search(sect)
+        if m:
+            raw = re.sub(r"\(.*?\)", "", m.group(1))
+            plan["lists"][key] = [x.strip().strip("`").strip() for x in re.split(r"[,;]", raw) if x.strip().strip("`").strip() and x.strip().strip("`").strip().lower() != "none"]
+    if root is not None:
+        cfg = dict(config(root))
+        cfg.update(plan["lists"])
+        plan["problems"] += [f"{x} (config.json / the Build, test and ship section)" for x in check_paths(root, cfg)]
     mb = MAIN_LINE.search(sect)
     if mb:   # `- Main branch: `develop` (why)`: the branch Yo builds from and ships into (C-071)
         name = re.findall(r"`([^`]+)`", mb.group(1)) or re.findall(r"[\w./-]+", re.sub(r"\(.*?\)", "", mb.group(1)))
@@ -1161,10 +1177,11 @@ def protect_hits(command, protect, cwd, root=None):
                 continue
             full = _expand(part, cwd)
             seen = [full]
-            if root:   # a build's own folder is a copy of the project: the same paths are protected in it
-                m = re.match(re.escape(os.path.normpath(os.path.join(str(root), WORK, "build"))) + r"/[^/]+/tree(/.*)?$", full)
-                if m:
-                    seen.append(os.path.normpath(str(root) + (m.group(1) or "")))
+            if root:   # a build's or experiment's own folder is a copy of the project: the same paths are protected in it
+                for sub in ("build", "try"):
+                    m = re.match(re.escape(os.path.normpath(str(trees_dir(root) / sub))) + r"/[^/]+(/.*)?$", full)
+                    if m:
+                        seen.append(os.path.normpath(str(Path(root).resolve()) + (m.group(1) or "")))
             for p in paths:
                 if any(f == p or f.startswith(p.rstrip("/") + "/") for f in seen):
                     return p
@@ -1192,10 +1209,13 @@ def write_release_scripts(root):
     cfg = root / WORK / "config.json"
     try:
         c = json.loads(cfg.read_text()) if cfg.exists() else {}
-        if c.get("protect") != plan["protect"] or (plan["main"] and c.get("main") != plan["main"]):
+        lists_new = any(c.get(k) != v for k, v in plan["lists"].items())
+        if c.get("protect") != plan["protect"] or (plan["main"] and c.get("main") != plan["main"]) or (lists_new and not plan["problems"]):
             c["protect"] = plan["protect"]
             if plan["main"]:
                 c["main"] = plan["main"]
+            if not plan["problems"]:
+                c.update(plan["lists"])
             cfg.write_text(json.dumps(c, indent=2) + "\n")
     except (OSError, ValueError):
         pass
@@ -1301,28 +1321,400 @@ NO_PRODUCT = ("Not passed: build/{c} holds no product change. A build edits the 
               "Make the change in the product and run build-done again; a change that needs no product change is `--no-build` from the start.")
 
 
+# ---- where work lives (SPEC section 4): folders beside the project, never inside it
+
+def trees_dir(root):
+    r = Path(root).resolve()
+    return r.parent / f"{r.name}-yo-trees"
+
+
+def out_dir(root):
+    r = Path(root).resolve()
+    return r.parent / f"{r.name}-yo-out"
+
+
 def build_tree(root, bid):
-    """The build's own folder: a git worktree of build/C-n, never the human's folder (SPEC section 6)."""
-    return Path(root) / WORK / "build" / bid / "tree"
+    """The build's own folder: a git worktree of build/C-n, beside the project (SPEC section 4)."""
+    return trees_dir(root) / "build" / bid
+
+
+def try_tree(root, name):
+    """An experiment's own folder, found by its name alone."""
+    return trees_dir(root) / "try" / name
+
+
+def origin_out(root, origin):
+    """The outputs folder of an origin: `build-C-n` or `try-<name>`. Yo never removes it."""
+    return out_dir(root) / origin
+
+
+def legacy_trees(root):
+    """Worktree folders an older Yo kept inside .yo/ (build/*/tree, try/*/tree)."""
+    w = Path(root) / WORK
+    return sorted(p for sub in ("build", "try") if (w / sub).is_dir() for p in (w / sub).glob("*/tree") if (p / ".git").exists())
+
+
+LEGACY_SAY = "an older Yo kept a worktree inside .yo/: run `yo init --update`, which moves it beside the project"
+
+
+def norm_entry(e):
+    """A configured project-relative path as its parts, or a problem."""
+    if not isinstance(e, str) or not e.strip():
+        return None, "is empty or not text"
+    s = e.strip().rstrip("/")
+    if s.startswith("/") or s.startswith("~") or re.match(r"[A-Za-z]:", s):
+        return None, "is not relative to the project"
+    parts = [x for x in s.split("/") if x not in ("", ".")]
+    if not parts:
+        return None, "names the project folder itself"
+    if ".." in parts:
+        return None, "goes outside the project (`..`)"
+    if parts[0] in (".git", ".yo") or ".git" in parts:
+        return None, "is `.git` or `.yo`, or under them"
+    return parts, None
+
+
+def check_paths(root, cfg=None):
+    """What is wrong with `inputs`, `outputs` and `disposable` (and the two sibling folders): a list of problems, each naming its entry."""
+    root = Path(root).resolve()
+    cfg = config(root) if cfg is None else cfg
+    probs, ents = [], []
+    for key in ("inputs", "outputs"):
+        v = cfg.get(key, [])
+        if not isinstance(v, list):
+            probs.append(f"{key} must be a list of project-relative paths")
+            continue
+        for e in v:
+            parts, why = norm_entry(e)
+            if why:
+                probs.append(f"{key}: `{e}` {why}")
+            else:
+                ents.append((key, e, parts))
+    dis = cfg.get("disposable", [])
+    if not isinstance(dis, list):
+        probs.append("disposable must be a list of file and folder names")
+    else:
+        for d in dis:
+            if not isinstance(d, str) or not d.strip() or "/" in d or d in (".", "..", ".git", ".yo"):
+                probs.append(f"disposable: `{d}` is not a plain file or folder name")
+    for i, (k1, e1, p1) in enumerate(ents):
+        for k2, e2, p2 in ents[i + 1:]:
+            n = min(len(p1), len(p2))
+            if p1[:n] == p2[:n]:
+                if p1 == p2:
+                    probs.append(f"{k1}: `{e1}` is also named in {k2} (`{e2}`)" if k1 != k2 else f"{k1}: `{e1}` is listed twice")
+                else:
+                    probs.append(f"{k1}: `{e1}` and {k2}: `{e2}` overlap (one contains the other)")
+    if (root / ".git").exists():
+        for k, e, p in ents:
+            if git(root, "ls-files", "--", "/".join(p)).stdout.strip():
+                probs.append(f"{k}: `{e}` names a file git tracks (a link must never replace product files)")
+    t, o = trees_dir(root), out_dir(root)
+    for name, d in (("<project>-yo-trees", t), ("<project>-yo-out", o)):
+        if d == root or d.is_relative_to(root):
+            probs.append(f"{name} must be outside the project")
+    if t == o or t.is_relative_to(o) or o.is_relative_to(t):
+        probs.append("<project>-yo-trees and <project>-yo-out must not be inside each other")
+    return probs
+
+
+def link_plan(root, origin):
+    """The links Yo makes in an origin's folder: (entry, target) for each input and output."""
+    root, cfg = Path(root).resolve(), config(root)
+    plan = []
+    for e in cfg.get("inputs", []) or []:
+        parts, _ = norm_entry(e)
+        if parts:
+            plan.append(("/".join(parts), Path(os.path.realpath(root.joinpath(*parts)))))
+    for e in cfg.get("outputs", []) or []:
+        parts, _ = norm_entry(e)
+        if parts:
+            plan.append(("/".join(parts), origin_out(root, origin).joinpath(*parts)))
+    return plan
+
+
+def exclude_file(root):
+    g = git(root, "rev-parse", "--git-common-dir")
+    if g.returncode:
+        return None
+    return (Path(root) / g.stdout.strip()).resolve() / "info" / "exclude"
+
+
+LINKS_MARK = "# yo links (added by Yo)"
+
+
+def exclude_links(root, entries):
+    """List Yo's links in .git/info/exclude as exact anchored paths: no pattern, no trailing slash."""
+    ex = exclude_file(root)
+    if not ex or not entries:
+        return
+    ex.parent.mkdir(parents=True, exist_ok=True)
+    lines = ex.read_text().splitlines() if ex.exists() else []
+    add = [f"/{e}" for e in entries if f"/{e}" not in lines]
+    if not add:
+        return
+    if LINKS_MARK not in lines:
+        lines.append(LINKS_MARK)
+        lines += add
+    else:
+        i = lines.index(LINKS_MARK) + 1
+        lines[i:i] = add
+    ex.write_text("\n".join(lines) + "\n")
+
+
+def strip_link_excludes(text_lines):
+    """Exclude lines without Yo's links block (the mark and the lines after it up to the next comment or blank line)."""
+    out, skip = [], False
+    for l in text_lines:
+        if l == LINKS_MARK:
+            skip = True
+            continue
+        if skip and (not l.strip() or l.startswith("#")):
+            skip = False
+        if not skip:
+            out.append(l)
+    return out
+
+
+def make_links(root, folder, origin):
+    """One symbolic link in `folder` for each configured input and output (SPEC section 4). Creates the outputs folder if
+    missing and reuses it otherwise; never overwrites a real file or folder, or a link that is not Yo's. Returns notes."""
+    root, folder, notes = Path(root).resolve(), Path(folder), []
+    plan = link_plan(root, origin)
+    if not plan:
+        return notes
+    bad = check_paths(root)
+    if bad:
+        return [f"links not made: {bad[0]}"]
+    made = []
+    for entry, target in plan:
+        link = folder / entry
+        if not str(target).startswith(str(out_dir(root))):
+            if not target.exists():
+                notes.append(f"input {entry} is not in the project: no link made")
+                continue
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink():
+            if Path(os.readlink(link)) == target:
+                made.append(entry)
+            else:
+                notes.append(f"{entry} is a link that is not Yo's: left as it is")
+            continue
+        if link.exists():
+            notes.append(f"{entry} already exists in {folder}: left as it is, no link made")
+            continue
+        link.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, link)
+        made.append(entry)
+    exclude_links(root, made)
+    return notes
+
+
+def yo_link_entries(root, folder, origin):
+    """The links in `folder` that are Yo's own: a symbolic link at a configured entry, pointing where Yo points it."""
+    out = []
+    for entry, target in link_plan(root, origin):
+        link = Path(folder) / entry
+        if link.is_symlink() and Path(os.readlink(link)) == target:
+            out.append(entry)
+    return out
+
+
+def input_state(root):
+    """The top-level entries of each input with their size and modification time, for the audit's tripwire."""
+    root, out = Path(root).resolve(), {}
+    for e in config(root).get("inputs", []) or []:
+        parts, _ = norm_entry(e)
+        if not parts:
+            continue
+        p = Path(os.path.realpath(root.joinpath(*parts)))
+        try:
+            kids = sorted(p.iterdir()) if p.is_dir() else [p]
+            out["/".join(parts)] = {k.name: [k.lstat().st_size, k.lstat().st_mtime_ns] for k in kids}
+        except OSError:
+            out["/".join(parts)] = {}
+    return out
+
+
+def input_changes(before, after):
+    """The inputs' top-level entries added, removed or changed between two input_state results."""
+    bad = []
+    for e, now in (after or {}).items():
+        was = (before or {}).get(e)
+        if was is None:
+            continue
+        bad += [f"{e}/{n}" for n in sorted(set(was) | set(now)) if was.get(n) != now.get(n)]
+    return bad
+
+
+def input_hit(root, rel):
+    """The input entry a project-relative path is, or is under; "" if none."""
+    for e in config(root).get("inputs", []) or []:
+        parts, _ = norm_entry(e)
+        if parts:
+            s = "/".join(parts)
+            if rel == s or rel.startswith(s + "/"):
+                return s
+    return ""
+
+
+def add_provenance(root, origin, folder, change, event):
+    """Append a record of where an origin's outputs came from to PROVENANCE.md in its outputs folder (SPEC section 4).
+    Never raises: a record that cannot be written is not worth stopping work for."""
+    try:
+        root, folder = Path(root).resolve(), Path(folder)
+        od = origin_out(root, origin)
+        od.mkdir(parents=True, exist_ok=True)
+        commit, dirty, start = "none (not a git folder)", "", "-"
+        if (folder / ".git").exists():
+            h = git(folder, "rev-parse", "--short", "HEAD")
+            commit = h.stdout.strip() if h.returncode == 0 else "none (no commit yet)"
+            dirty = ", with uncommitted changes" if git(folder, "status", "--porcelain").stdout.strip() else ", no uncommitted changes"
+        mb = main_branch(root)
+        m = git(root, "rev-parse", "--short", f"refs/heads/{mb}")
+        if m.returncode == 0:
+            start = m.stdout.strip()
+            if (folder / ".git").exists():
+                mbase = git(folder, "merge-base", "HEAD", f"refs/heads/{mb}")
+                start = git(root, "rev-parse", "--short", mbase.stdout.strip()).stdout.strip() if mbase.returncode == 0 and mbase.stdout.strip() else start
+        lines = [f"## {stamp()} · {event}", f"- change: {change or '-'}", f"- folder commit: {commit}{dirty}",
+                 f"- {mb} commit it started from: {start}"]
+        for e, kids in input_state(root).items():
+            real = os.path.realpath(root.joinpath(*e.split("/")))
+            newest = max((v[1] for v in kids.values()), default=0)
+            when = datetime.datetime.fromtimestamp(newest / 1e9).isoformat(timespec="seconds") if newest else "empty"
+            lines.append(f"- input {e}: {real} (top level modified {when})")
+        f = od / "PROVENANCE.md"
+        head = "" if f.exists() else "# Provenance\n\nWhere these outputs came from: a record, not a way to reproduce a run.\n\n"
+        with open(f, "a") as fh:
+            fh.write(head + "\n".join(lines) + "\n\n")
+    except Exception:
+        pass
+
+
+def tree_residue(root, folder, origin):
+    """What stops a build's folder from being removed: a list of reasons, empty when it holds nothing but what git tracks,
+    Yo's own links and files whose names `disposable` lists. Reads only."""
+    folder, why = Path(folder), []
+    dis = set(config(root).get("disposable", []) or [])
+    mine = set(yo_link_entries(root, folder, origin))
+    r = git(folder, "status", "--porcelain", "--ignored", "-z", "--untracked-files=all")
+    if r.returncode:
+        return [f"git status failed in {folder}: {r.stderr.strip()}"]
+    parts, i = r.stdout.split("\0"), 0
+    while i < len(parts):
+        e, i = parts[i], i + 1
+        if len(e) < 4:
+            continue
+        code, path = e[:2], e[3:]
+        if e[0] in "RC":
+            i += 1
+        if code not in ("??", "!!"):
+            why.append(f"an uncommitted change in {path}")
+            continue
+        comp = path.rstrip("/").split("/")
+        if any(path.rstrip("/") == m or path.startswith(m + "/") for m in mine):
+            continue
+        if any(c in dis for c in comp):
+            continue
+        p = folder / path.rstrip("/")
+        if p.is_symlink():
+            why.append(f"a link that is not Yo's: {path}")
+        else:
+            why.append(f"{'an ignored' if code == '!!' else 'an untracked'} file or folder that is not disposable: {path}")
+    for d in dis:   # a link inside a disposable folder would be followed by nothing, but it is not Yo's to remove
+        for p in folder.rglob(d):
+            if p.is_dir() and not p.is_symlink():
+                for base, dirs, files in os.walk(p, followlinks=False):
+                    for n in dirs + files:
+                        if os.path.islink(os.path.join(base, n)):
+                            why.append(f"a link inside {d}: {os.path.relpath(os.path.join(base, n), folder)}")
+    return why
+
+
+def drop_folder(root, folder, origin):
+    """Remove a worktree folder that tree_residue found clean: unlink Yo's links (never following one), remove the disposable
+    files, then `git worktree remove` without --force. Returns git's result."""
+    folder = Path(folder)
+    for e in yo_link_entries(root, folder, origin):
+        os.unlink(folder / e)
+    for d in sorted(set(config(root).get("disposable", []) or [])):
+        for p in sorted(folder.rglob(d), key=lambda q: -len(q.parts)):
+            if p.is_symlink() or p.is_file():
+                p.unlink(missing_ok=True)
+            elif p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+    return git(root, "worktree", "remove", str(folder))
+
+
+def tidy_build(root, cid):
+    """Clean up after a ship (SPEC section 6, Tidy): remove the build's folder and then the merged branch. Safe to run any number
+    of times; does nothing unless build/C-n is merged. Returns (done, kept reasons)."""
+    root, br, mb = Path(root).resolve(), f"build/{cid}", main_branch(root)
+    if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{br}").returncode:
+        have_branch = False
+    else:
+        have_branch = True
+        if not merged(root, br, mb):
+            return False, [f"{br} is not merged into {mb}: nothing was removed"]
+    folder, kept = build_tree(root, cid), []
+    if not have_branch and not folder.exists():
+        return True, []
+    if folder.exists():
+        regs = {Path(f["worktree"]).resolve() for f in (dict(l.split(" ", 1) for l in b.splitlines() if " " in l)
+                                                         for b in git(root, "worktree", "list", "--porcelain").stdout.split("\n\n")) if f.get("worktree")}
+        if folder.resolve() not in regs:
+            return False, [f"{folder} is not a worktree git knows: left alone"]
+        why = tree_residue(root, folder, f"build-{cid}")
+        if why:
+            return False, [f"{folder}: {why[0]}" + (f" (and {len(why) - 1} more)" if len(why) > 1 else "")]
+        r = drop_folder(root, folder, f"build-{cid}")
+        if r.returncode:
+            return False, [f"git would not remove {folder}: {(r.stderr.strip() or r.stdout.strip()).splitlines()[-1] if (r.stderr.strip() or r.stdout.strip()) else 'refused'}"]
+        for parent in (folder.parent,):
+            try:
+                parent.rmdir()
+            except OSError:
+                pass
+    git(root, "worktree", "prune")
+    if have_branch:
+        r = git(root, "branch", "-d", br)
+        if r.returncode:
+            return False, [f"git would not delete {br}: {r.stderr.strip()}"]
+    return True, kept
 
 
 def make_tree(root, bid):
-    """Make the build's worktree, or find the one a failed or stopped build left. Returns a problem, or None."""
+    """Make the build's worktree beside the project, or find the one a failed or stopped build left; either way its links and
+    outputs folder are in place. Returns a problem, or None."""
     br, mb, tree = f"build/{bid}", main_branch(root), build_tree(root, bid)
-    if (tree / ".git").exists():
+    if (Path(root) / WORK / "build" / bid / "tree" / ".git").exists():
+        return LEGACY_SAY
+    bad = check_paths(root)
+    if bad:
+        return "not making the build's folder: " + "; ".join(bad)
+    fresh = not (tree / ".git").exists()
+    if not fresh:
         if current_branch(tree) != br:
             r = git(tree, "checkout", "-q", br)
             if r.returncode:
                 return f"could not switch {tree} to {br}: {r.stderr.strip()}"
-        return None
-    git(root, "worktree", "prune")
-    have = git(root, "rev-parse", "--verify", "-q", br).returncode == 0   # a failed build is retried
-    if current_branch(root) == br:
-        return f"{br} is checked out in your folder: run `git checkout {mb}` there first, then build again"
-    base = [mb] if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{mb}").returncode == 0 else []
-    tree.parent.mkdir(parents=True, exist_ok=True)
-    r = git(root, "worktree", "add", "-q", str(tree), br) if have else git(root, "worktree", "add", "-q", "-b", br, str(tree), *base)
-    return r.stderr.strip() or "git worktree add failed" if r.returncode else None
+    else:
+        git(root, "worktree", "prune")
+        have = git(root, "rev-parse", "--verify", "-q", br).returncode == 0   # a failed build is retried
+        if current_branch(root) == br:
+            return f"{br} is checked out in your folder: run `git checkout {mb}` there first, then build again"
+        base = [mb] if git(root, "rev-parse", "--verify", "-q", f"refs/heads/{mb}").returncode == 0 else []
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        r = git(root, "worktree", "add", "-q", str(tree), br) if have else git(root, "worktree", "add", "-q", "-b", br, str(tree), *base)
+        if r.returncode:
+            return r.stderr.strip() or "git worktree add failed"
+    make_links(root, tree, f"build-{bid}")
+    origin_out(root, f"build-{bid}").mkdir(parents=True, exist_ok=True)
+    if fresh:
+        add_provenance(root, f"build-{bid}", tree, bid, "build folder made")
+    return None
 
 
 def build_files(root, bid):
@@ -1381,12 +1773,16 @@ def commit_build(root, bid, meta):
     br, mb, tree = f"build/{bid}", main_branch(root), build_tree(root, bid)
     files = build_files(root, bid)
     if files:
-        git(tree, "add", "-A")
+        skip = [f":(exclude){e}" for e, _ in link_plan(root, f"build-{bid}")]   # Yo's links are never part of the build
+        git(tree, "add", "-A", "--", ".", *skip)
         git(tree, "reset", "-q", "--", "SPEC.md", ".yo")
         c = git(tree, "commit", "-q", "-m", f"build {bid}: {meta.get('title', bid)}")
         if c.returncode:
             return f"Not committed: {c.stderr.strip() or c.stdout.strip()}"
-    return (f"Built and tested; your own work is not changed yet. Read what was built with `git diff {mb}...{br}` if you want."
+    add_provenance(root, f"build-{bid}", tree, bid, "build passed")
+    return (f"Built and tested; your own work is not changed yet. The build's folder is {tree}; to try it by hand before shipping, "
+            f"`cd {tree}`, then run the run or test command of the Build, test and ship section. Its outputs go to "
+            f"{origin_out(root, 'build-' + bid)}. Read what was built with `git diff {mb}...{br}` if you want."
             + ("" if files else " (Nothing was left to commit.)"))
 
 
@@ -1457,7 +1853,7 @@ def stop_all(root, st):
             if i and item_path(root, i).exists():
                 set_meta(root, i, status="failed")
             n = len(build_files(root, i))
-            left = (f" Your own folder is untouched; the build's folder .yo/build/{i}/tree is kept, with {n} uncommitted file(s)."
+            left = (f" Your own folder is untouched; the build's folder {build_tree(root, i)} is kept, with {n} uncommitted file(s)."
                     if (build_tree(root, i) / ".git").exists() else " Nothing it wrote was removed.")
             out.append(f"Stopped /yo-build {i}: marked failed, and still queued.{left} Next: /yo-build goes on with it.")
         elif cmd == "yo-ship":
@@ -1566,7 +1962,7 @@ def rename_thread(root, st, old, new, sub="threads"):
 
 TRY_SECTIONS = ("Outcome (one line), What was done, Where things are (paths to the code, outputs and data), How to continue "
                 "or re-run (commands), Cost and credentials needed (names of keys or accounts only, never their values), Key numbers")
-TRY_KEEP = ("Never remove the worktree or anything in the experiment folder: experiments are kept. Experiment code is never "
+TRY_KEEP = ("Never remove the experiment's folder, its outputs folder or anything in them: experiments are kept. Experiment code is never "
             "merged. If you need the human for a login or a manual check, ask and stop; they answer with /yo-try and a sentence.")
 TRY_END = ("The experiment stays open after this turn: never end it yourself. Only when the human says it is over: "
            "`.yo/scripts/yo finish {x} --outcome \"<one line>\"` (done) or `.yo/scripts/yo stop {x} --reason \"<why>\"` (stopped), "
@@ -1751,8 +2147,9 @@ def status_text(root, st):
         f"proposal:  {desc(st['proposal']) if st['proposal'] else 'none'}" + (f" (read the whole proposed spec: {SHOW_PROPOSAL})" if st['proposal'] else ""),
         f"approved, ready to build: {', '.join(f'{b} (fix)' if read_fm(item_path(root, b))[0].get('fixes') else f'{b} (change)' for b in st['to_build']) or 'none'}",
         f"ready to ship: {desc(st['candidate']) if st['candidate'] else 'none'}",
-        f"live version:  {st['live'] or 'none'}",
+        f"live version:  {st['live'] or 'none'}" + (f" ({st['live']} is live; its folder was kept: {st['kept'][st['live']]})" if (st.get("kept") or {}).get(st["live"]) else ""),
         version_line(root),
+        *([f"worktree: {legacy_trees(root)[0]} is inside .yo/: {LEGACY_SAY}"] if legacy_trees(root) else []),
         f"experiment: {desc(st['try']) if st.get('try') else 'none open'}",
         "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") and not bg_alive(root, st) else "") + "; /yo-stop ends it" if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
@@ -2317,7 +2714,7 @@ def on_prompt(root, data):
             save(root, st)
             log(root, sid, name, x, "continued", prompt)
             return context(f"[yo] Experiment {x} is open: this message continues it (recorded in .yo/try/{x}/{x}.md). Read its "
-                           f"files if you need to. Work in .yo/try/{x}/tree. {TRY_KEEP} {TRY_END.format(x=x)} If the message "
+                           f"files if you need to. Work in {try_tree(root, x)} (outputs in {origin_out(root, 'try-' + x)}). {TRY_KEEP} {TRY_END.format(x=x)} If the message "
                            f"plainly asks for something unrelated to {x}, ask whether to end {x} first, and do nothing else."
                            + related_line(root, x, args))
         st["try_msg"] = args
@@ -2330,7 +2727,8 @@ def on_prompt(root, data):
                        f"related items), run `.yo/scripts/yo try-resume <name>`; otherwise start a new one with a meaningful name "
                        f"of two to four words you choose: `.yo/scripts/yo try-new <name> \"<title: what it is about>\"`. The human never "
                        f"names it. Then for a new one fill in Question, Budget (default: {budget}) and Kill criterion in "
-                       f".yo/try/<name>/<name>.md, make the git worktree .yo/try/<name>/tree, and work there. Write "
+                       f".yo/try/<name>/<name>.md, and work in its own folder, which try-new makes outside the project (beside it, in <project>-yo-trees/try/<name>, with its outputs in <project>-yo-out/try-<name>). "
+                       f"When the idea concerns the product, make that folder a worktree of it: `git worktree add --detach <folder>` then `.yo/scripts/yo try-links <name>`; otherwise a standalone repository or a plain folder. Write "
                        f".yo/try/<name>/<name>-result.md with these sections: {TRY_SECTIONS}; a resumed one appends under a dated "
                        f"heading. {TRY_KEEP} {TRY_END.format(x='<name>')}" + related_line(root, None, args))
     # an unfinished build or release owns the session, except for talk, parking and experiments
@@ -2561,8 +2959,8 @@ def on_prompt(root, data):
         br, mb = current_branch(root), main_branch(root)
         off_main = (f" You are on branch {br}, not the main branch {mb}: the build branch is made from {mb}; say so to the human."
                     if br and br != mb and not br.startswith(f"build/{b}") else "")
-        where = (f"The build has its own folder, .yo/build/{b}/tree (branch build/{b}, from {mb} as committed): run `.yo/scripts/yo branch {b}` "
-                 f"to make it, change product files only there, run build and tests there, and run `.yo/scripts/yo` from the project folder."
+        where = (f"The build has its own folder, {build_tree(root, b)} (branch build/{b}, from {mb} as committed; its outputs go to {origin_out(root, 'build-' + b)}): "
+                 f"run `.yo/scripts/yo branch {b}` to make it, change product files only there, run build and tests there, and run `.yo/scripts/yo` from the project folder."
                  if (Path(root) / ".git").exists() else "No git repository: build in the project folder.")
         return context(f"[yo] Build {b}. Input: {what}. {where}{off_main} "
                        f"State what you will build, then build and test unattended. The next version is SPEC.md now vs SPEC.md at "
@@ -2865,13 +3263,13 @@ def protected(rel):
     return any(rel == a or (a.endswith("/") and rel.startswith(a)) for a in ALWAYS_DENY)
 
 
-def allowed_text(c, i):
+def allowed_text(c, i, root=None):
     """What a command may write, in words, for a write denial."""
     return {"yo": "nothing may change: /yo only reads and talks (during the setup scan it may also write notes under .yo/known/). /yo-propose drafts a change to this project; /yo-do does a job outside it",
             "yo-propose": f"only .yo/threads/{i}/, .yo/changes/, the knowledge notes in .yo/known/ and .yo/init-report.md may change",
             "yo-do": "nothing in this project may change: /yo-do works only outside it (its folder under the temp folder, and the places it listed)",
-            "yo-try": f"only .yo/try/{i}/ may change" if i else "nothing may change until the experiment is started or resumed (yo try-new or yo try-resume)",
-            "yo-build": f"only the product files in the build's own folder .yo/build/{i}/tree/ and .yo/changes/{i}.md may change",
+            "yo-try": f"only .yo/try/{i}/, the experiment's own folder {try_tree(root, i) if root else ''} and its outputs folder may change" if i else "nothing may change until the experiment is started or resumed (yo try-new or yo try-resume)",
+            "yo-build": (f"only the product files in the build's own folder {build_tree(root, i) if root and i else ''} (never SPEC.md or .yo/ there), its outputs folder and .yo/changes/{i}.md may change"),
             "yo-ship": f"only release files and .yo/changes/{i}.md may change"}.get(c, "nothing may be written")
 
 
@@ -2888,10 +3286,6 @@ def cmd_allows(c, i, rel, root=None):
     if c == "yo-build":
         if rel in (f".yo/changes/{i}.md", f".yo/build/{i}.md"):
             return True
-        tree = f".yo/build/{i}/tree/"
-        if rel.startswith(tree):   # the build's own folder
-            sub = rel[len(tree):]
-            return not (sub == "SPEC.md" or sub.startswith(".yo/"))
         if root is not None and not (Path(root) / ".git").exists():   # no git, no worktree
             return not (rel == "SPEC.md" or rel.startswith(".yo/"))
         return False
@@ -2903,6 +3297,30 @@ def cmd_allows(c, i, rel, root=None):
 # ---- post-turn audit: finds writes the tool hook cannot see, such as Bash
 
 EXEMPT = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/NOW.txt", ".yo/PROPOSED-SPEC.md", ".yo/SPEC.md", ".yo/baseline.txt", ".yo/baseline.log", ".yo/turn.json", ".yo/releasing.txt")  # written by the hooks themselves
+
+
+def owned_write(root, cur, p):
+    """A write outside the project by the command that owns the folder: True if it is in the open build's or experiment's own
+    folder or its outputs folder, a reason if it is a part of them that stays closed, None if it is not theirs."""
+    if not cur or not cur.get("id"):
+        return None
+    c, i = cur["cmd"], cur["id"]
+    if c == "yo-build":
+        folder, outs = build_tree(root, i), origin_out(root, f"build-{i}")
+    elif c == "yo-try":
+        folder, outs = try_tree(root, i), origin_out(root, f"try-{i}")
+    else:
+        return None
+    q = os.path.realpath(str(p))
+    f, o = os.path.realpath(str(folder)), os.path.realpath(str(outs))
+    if q == o or q.startswith(o + os.sep):
+        return True
+    if q == f or q.startswith(f + os.sep):
+        sub = q[len(f) + 1:]
+        if c == "yo-build" and (sub == "SPEC.md" or sub.startswith(".yo/")):
+            return f"SPEC.md and .yo/ in the build's folder are never the build's to change ({sub})"
+        return True
+    return None
 
 
 def snapshot(root):
@@ -2929,11 +3347,24 @@ def snapshot(root):
 
 def begin_turn(root, st):
     st["baseline"] = snapshot(root)
+    st["inputs0"] = input_state(root) or None
+    cur = st.get("current") or {}
+    t = build_tree(root, cur["id"]) if cur.get("cmd") == "yo-build" and cur.get("id") else None
+    st["tree0"] = snapshot(t) if t and (t / ".git").exists() else None
 
 
 def audit(root, st, sid, cmd, ident):
     base, now = st.get("baseline"), snapshot(root)
     st["audit"] = None
+    extra = [f"input {p}" for p in input_changes(st.get("inputs0"), input_state(root))]   # an input is read-only by tripwire
+    t = build_tree(root, ident) if cmd == "yo-build" and ident else None
+    t0, t1 = st.get("tree0"), snapshot(t) if t and (t / ".git").exists() else None
+    if t0 and t1:   # the build's own folder is audited by its own git status
+        extra += [f"{ident}/{p}" for p, h in t1["dirty"].items() if t0["dirty"].get(p) != h and (p == "SPEC.md" or p.startswith(".yo/"))]
+    for p in extra:
+        log(root, sid, cmd, ident, "violation", p)
+    if extra:
+        st["audit"] = {"cmd": cmd, "id": ident, "files": extra}
     if not base or not now:
         return
     changed = {p for p, h in now["dirty"].items() if base["dirty"].get(p) != h}
@@ -2943,8 +3374,8 @@ def audit(root, st, sid, cmd, ident):
     bad = sorted(p for p in changed if p not in EXEMPT and (protected(p) or not cmd_allows(cmd, ident, p, root)))
     for p in bad:
         log(root, sid, cmd, ident, "violation", p)
-    if bad:
-        st["audit"] = {"cmd": cmd, "id": ident, "files": bad}
+    if bad or extra:
+        st["audit"] = {"cmd": cmd, "id": ident, "files": extra + bad}
 
 
 WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
@@ -3206,6 +3637,12 @@ def judge_tool(root, data):
         return deny(f"I held back a write to {p}: SPEC.md's Protect line keeps {hit} out of reach.")
     if st.get("off"):
         return None  # the permission rules in settings.local.json still protect state.json, .claude/ and .yo/scripts/yo
+    q = os.path.realpath(str(p))
+    for e in config(root).get("inputs", []) or []:   # an input is never writable, through a link or not (SPEC section 4)
+        parts, _ = norm_entry(e)
+        real = os.path.realpath(str(Path(root).resolve().joinpath(*parts))) if parts else None
+        if real and (q == real or q.startswith(real + os.sep)):
+            return deny(f"I held back a write to {p}: {e} is an input, and inputs are read-only. Write results to an outputs folder.")
     try:
         shown = p.resolve().relative_to(Path(root).resolve()).as_posix()
     except ValueError:
@@ -3219,6 +3656,9 @@ def judge_tool(root, data):
     try:
         rel = p.resolve().relative_to(Path(root).resolve()).as_posix()
     except ValueError:
+        own = owned_write(root, cur0, p)   # the open build's or experiment's own folder and outputs (SPEC section 8)
+        if own:
+            return None if own is True else deny(f"I held back a write to {p}: {own}.")
         if outside_ok(root, p) or (cur0 and cur0["cmd"] == "yo-do"):   # /yo-do works outside the project
             return None
         return deny(f"I held back a write to {p}: it is outside this project, and Yo only lets me write inside it.")
@@ -3231,7 +3671,7 @@ def judge_tool(root, data):
     if cmd_allows(cur["cmd"], cur["id"], rel, root):
         return None
     fix = " SPEC.md changes only when you type /yo-approved." if rel == "SPEC.md" else ""
-    return deny(f"I held back a write to {rel}. While you're in /{cur['cmd']}, {allowed_text(cur['cmd'], cur['id'])}.{fix}")
+    return deny(f"I held back a write to {rel}. While you're in /{cur['cmd']}, {allowed_text(cur['cmd'], cur['id'], root)}.{fix}")
 
 
 WELCOME = ("Yo is on: you shape SPEC.md with Claude, and Claude builds and ships from it.\n"
@@ -3315,6 +3755,8 @@ def cmd_hook(ev):
     except Exception:
         data = {}
     root = find_root(data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    if not root and os.environ.get("CLAUDE_PROJECT_DIR"):
+        root = find_root(os.environ["CLAUDE_PROJECT_DIR"])
     if not root:
         return
 
@@ -4169,6 +4611,174 @@ def session_fingerprint(proj):
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
+# ---- one-time migration: worktrees an older Yo kept inside .yo/ move beside the project (SPEC section 10, yo init --update)
+
+class MoveFailed(Exception):
+    pass
+
+
+def worktree_regs(root):
+    """Git's own worktree registrations: resolved path -> its porcelain fields."""
+    out = {}
+    for block in git(root, "worktree", "list", "--porcelain").stdout.split("\n\n"):
+        f = dict(l.split(" ", 1) for l in block.splitlines() if " " in l)
+        if f.get("worktree"):
+            out[str(Path(f["worktree"]).resolve())] = f
+    return out
+
+
+def tree_inventory(folder):
+    """Every file, folder and link in a tree, ignored and untracked ones included, with sizes; links are not followed."""
+    inv = {}
+    for base, dirs, files in os.walk(folder, followlinks=False):
+        for n in dirs + files:
+            p = os.path.join(base, n)
+            rel = os.path.relpath(p, folder)
+            try:
+                if os.path.islink(p):
+                    inv[rel] = ["l", os.readlink(p)]
+                elif os.path.isdir(p):
+                    inv[rel] = ["d", 0]
+                else:
+                    inv[rel] = ["f", os.lstat(p).st_size]
+            except OSError:
+                inv[rel] = ["?", 0]
+    return inv
+
+
+def tree_status(folder):
+    r = git(folder, "status", "--porcelain", "--ignored")
+    return r.stdout if r.returncode == 0 else None
+
+
+def migrate_trees(proj):
+    """Move every build or experiment worktree under .yo/build/*/tree and .yo/try/*/tree to <project>-yo-trees, safely
+    (SPEC section 10). Runs before the new scripts are installed, so a failure leaves the old Yo whole. Returns a report dict or None."""
+    root = Path(proj).resolve()
+    if git(root, "rev-parse", "--git-dir").returncode or not (root / WORK / "state.json").exists():
+        return None
+    jp = root / WORK / "worktree-move.json"
+    regs = worktree_regs(root)
+    if jp.exists():
+        j = json.loads(jp.read_text())
+    else:
+        homes = [str(root / WORK / sub) + os.sep for sub in ("build", "try")]
+        olds = [d for sub in ("build", "try") if (root / WORK / sub).is_dir() for d in sorted((root / WORK / sub).glob("*/tree"))]
+        missing = [p for p in regs if p.startswith(tuple(homes)) and not Path(p).exists()]
+        if not olds and not missing:
+            return None
+        problems = []
+        for d in olds:
+            gf = d / ".git"
+            if str(d.resolve()) not in regs:
+                problems.append(f"{d} is a folder that git does not know as a worktree: left alone")
+                continue
+            try:
+                gd = gf.read_text().split("gitdir:", 1)[1].strip()
+                back = (Path(gd) / "gitdir").read_text().strip()
+            except (OSError, IndexError):
+                problems.append(f"{d}: its .git file or git's record of it cannot be read")
+                continue
+            if Path(back).resolve() != gf.resolve():
+                problems.append(f"{d}: git's record of it points to {back}, not back at the folder")
+        problems += [f"{p} is registered with git but the folder is missing: left alone (`git worktree prune` forgets it)" for p in missing]
+        st = load(root)
+        cur = (st.get("current") or {}).get("cmd")
+        if cur in ("yo-build", "yo-try", "yo-ship") or releasing(root):
+            problems.append(f"a build, experiment or ship is running ({cur or 'a release'}): finish or stop it first")
+        moves = []
+        for d in olds:
+            sub = d.parent.parent.name
+            new = trees_dir(root) / sub / d.parent.name
+            if new.exists() and any(new.iterdir()):
+                problems.append(f"{new} already exists: left alone")
+            moves.append({"old": str(d.resolve()), "new": str(new), "inv": tree_inventory(d), "status": tree_status(d)})
+        if problems:
+            die("worktrees under .yo/ cannot be moved, so nothing was moved and the old scripts are still installed:\n  - " + "\n  - ".join(problems))
+        moves.sort(key=lambda m: ("/build/" not in m["old"], m["old"]))   # builds first, then experiments
+        j = {"started": stamp(), "moves": moves}
+        jp.write_text(json.dumps(j, indent=1) + "\n")
+    moved = []
+    try:
+        for m in j["moves"]:
+            old, new, regs = Path(m["old"]), Path(m["new"]), worktree_regs(root)
+            if str(new.resolve()) in regs and str(old.resolve()) not in regs:
+                pass   # an earlier, interrupted run moved it
+            elif str(old.resolve()) in regs:
+                try:
+                    new.parent.mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    raise MoveFailed(f"could not make {new.parent}: {e}")
+                r = git(root, "worktree", "move", str(old), str(new))
+                if r.returncode:
+                    raise MoveFailed(f"git would not move {old}: {r.stderr.strip()}")
+                moved.append(m)
+            else:
+                raise MoveFailed(f"{old} is no longer a worktree git knows")
+            if str(new.resolve()) not in worktree_regs(root):
+                raise MoveFailed(f"git does not show {new} as a worktree after the move")
+            if tree_status(new) is None or tree_status(new) != m["status"]:
+                raise MoveFailed(f"git status in {new} is not what it was before the move")
+            if tree_inventory(new) != m["inv"]:
+                raise MoveFailed(f"the files in {new} are not the files that were in {old}")
+    except MoveFailed as e:
+        back = []
+        for m in reversed(j["moves"]):
+            old, new = Path(m["old"]), Path(m["new"])
+            if str(new.resolve()) in worktree_regs(root) and str(old.resolve()) not in worktree_regs(root):
+                r = git(root, "worktree", "move", str(new), str(old))
+                back.append(f"{old.parent.name}: " + ("moved back" if r.returncode == 0 else f"COULD NOT be moved back ({r.stderr.strip()}); it is at {new}"))
+        arch = root / WORK / "archive"
+        arch.mkdir(parents=True, exist_ok=True)
+        j["failed"] = str(e)
+        free_path(arch / "worktree-move-failed.json").write_text(json.dumps(j, indent=1) + "\n")
+        jp.unlink(missing_ok=True)
+        die(f"{e}. Worktrees already moved were moved back ({'; '.join(back) or 'none had moved'}), nothing else changed, and the old scripts are still installed.")
+    for m in j["moves"]:
+        for d in (Path(m["old"]).parent,):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+    # experiment notes that hold an old path: the note is copied to .yo/archive/ first, then the path is rewritten in place
+    rewritten, other = [], []
+    arch = root / WORK / "archive"
+    for m in j["moves"]:
+        old, new = Path(m["old"]), Path(m["new"])
+        if old.parent.parent.name != "try":
+            continue
+        name = old.parent.name
+        notes = root / WORK / "try" / name
+        for f in sorted(notes.glob("*.md")) if notes.is_dir() else []:
+            t = f.read_text()
+            if str(old) not in t and f".yo/try/{name}/tree" not in t:
+                continue
+            arch.mkdir(parents=True, exist_ok=True)
+            free_path(arch / f"{f.stem}-before-move.txt").write_text(t)
+            f.write_text(t.replace(str(old), str(new)).replace(f".yo/try/{name}/tree", str(new)))
+            rewritten.append(f.name)
+    olds = [m["old"] for m in j["moves"]]
+    pat = re.compile(r"\.yo/(?:build/[^/\s]+|try/[^/\s]+)/tree")
+    for f in sorted((root / WORK).rglob("*.md")):
+        rel = f.relative_to(root / WORK).parts
+        if rel[0] in ("archive", "scripts") or f.name in [r for r in rewritten] or f.is_symlink():
+            continue
+        try:
+            if pat.search(f.read_text()) or any(o in f.read_text() for o in olds):
+                other.append(f.relative_to(root).as_posix())
+        except (OSError, UnicodeDecodeError):
+            pass
+    return {"journal": jp, "moved": [m["new"] for m in j["moves"]], "rewritten": rewritten, "other": other}
+
+
+def finish_migration(rep, proj):
+    """After the new scripts are installed: the journal is kept in .yo/archive/."""
+    if rep and rep["journal"].exists():
+        arch = Path(proj) / WORK / "archive"
+        arch.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(rep["journal"]), str(free_path(arch / "worktree-move-journal.json")))
+
+
 def cmd_init(args):
     update = "--update" in args
     rest = [a for a in args if not a.startswith("--")]
@@ -4186,9 +4796,11 @@ def cmd_init(args):
     PROGRESS.update(on=True, n=0)
     step("installing commands and hooks")
     removed = migrate_work_folder(proj)
+    moved_trees = migrate_trees(proj) if update else None   # before anything of Yo's is replaced: a failure leaves the old Yo whole
     (proj / WORK / "scripts").mkdir(parents=True, exist_ok=True)
     shutil.copy2(__file__, proj / WORK / "scripts" / "yo")
     (proj / WORK / "scripts" / "yo").chmod(0o755)
+    finish_migration(moved_trees, proj)
     stamp = checkout_version(tpl.parent)
     if stamp:
         (proj / WORK / "version").write_text(stamp + "\n")
@@ -4303,6 +4915,12 @@ def cmd_init(args):
     print(f"yo {'updated' if update else 'installed'} in {proj}")
     if removed:
         print("  moved, removed or restored: " + ", ".join(removed))
+    if moved_trees:
+        print(f"  moved {len(moved_trees['moved'])} worktree(s) out of .yo/: " + ", ".join(moved_trees["moved"]))
+        if moved_trees["rewritten"]:
+            print("  old path rewritten in " + ", ".join(moved_trees["rewritten"]) + " (a copy of each is in .yo/archive/)")
+        if moved_trees["other"]:
+            print("  still names the old place, left as written: " + ", ".join(moved_trees["other"]))
     if moved:
         print(f"  migrated {len(moved)} file(s) to the current names and header quoting (see `.yo/scripts/yo migrate`)")
     print("  commands: " + " ".join("/" + c for c in CMDS) )
@@ -4360,6 +4978,7 @@ def yo_worktrees(root):
     """The experiment and build worktrees Yo made: (path, head, branch or None), whether or not the folder still exists."""
     out = []
     homes = [str(root / w / sub) + os.sep for w in (WORK, "yo-work", "work") for sub in ("try", "build")]
+    homes += [str(trees_dir(root) / sub) + os.sep for sub in ("try", "build")]
     for block in git(root, "worktree", "list", "--porcelain").stdout.split("\n\n"):
         f = dict(l.split(" ", 1) for l in block.splitlines() if " " in l)
         if f.get("worktree", "").startswith(tuple(homes)):
@@ -4367,11 +4986,18 @@ def yo_worktrees(root):
     return out
 
 
+def tree_kind(path):
+    """`build` or `experiment`, for a worktree folder in the new place (<project>-yo-trees/build/C-n) or the old one (.yo/build/C-n/tree)."""
+    path = Path(path)
+    return "build" if path.parent.name == "build" or path.parent.parent.name == "build" else "experiment"
+
+
 def yo_git_items(root, main):
     """Worktrees, branches and tags Yo made, each with whether it holds work found nowhere in the main branch."""
     trees = []
     for path, head, br in yo_worktrees(root):
-        dirty = path.is_dir() and bool(git(path, "status", "--porcelain", "--ignored").stdout.strip())
+        isb = tree_kind(path) == "build"
+        dirty = path.is_dir() and (bool(tree_residue(root, path, f"build-{path.name}")) if isb else True)   # an experiment's folder is always kept
         trees.append({"path": path, "branch": br, "work": dirty or not merged(root, head, main)})
     branches = sorted({b for b in git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split()
                        if re.fullmatch(r"build/[CB]-\d{3,}", b)} | {t["branch"] for t in trees if t["branch"] and t["branch"] != main})
@@ -4466,7 +5092,7 @@ def cmd_uninstall(args):
         keep = [l for l in gi.read_text().splitlines() if not l.endswith("# yo")]
         edits[gi] = "\n".join(keep) + "\n" if keep else None
     ex = gdir / "info" / "exclude" if gdir else None
-    excluded = bool(ex and ex.exists() and GIT_MARK + " (added by Yo)" in ex.read_text())
+    excluded = bool(ex and ex.exists() and (GIT_MARK + " (added by Yo)" in ex.read_text() or LINKS_MARK in ex.read_text()))
     pc = None
     if gdir:
         hp = Path(git(root, "rev-parse", "--git-path", "hooks").stdout.strip())
@@ -4481,10 +5107,12 @@ def cmd_uninstall(args):
     plan += [(f"delete {rel(f)}" if t is None else f"take Yo's parts out of {rel(f)}") for f, t in edits.items()]
     if excluded or pc:
         plan.append("remove Yo's lines from .git/info/exclude and its check from the pre-commit hook")
-    kind = lambda t: "build" if t["path"].parent.parent.name == "build" else "experiment"
+    kind = lambda t: tree_kind(t["path"])
     for what, items in (*((f"{kind(t)} worktree", [(rel(t["path"]), t["work"])]) for t in trees), ("branch", branches), ("tag", tags)):
         plan += [f"remove the {what} {name}" + (" (it holds work found nowhere else: kept unless you say to delete it)" if work else "")
                  for name, work in items]
+    if out_dir(root).exists() and plan:
+        plan.append(f"keep {out_dir(root)}, the outputs of builds and experiments: Yo never removes it")
     if not plan:
         print("nothing of Yo found here")
         return
@@ -4527,18 +5155,26 @@ def cmd_uninstall(args):
             else:
                 kept.append(f"the record of the missing worktree {name} (`git worktree list`)")
         elif delete[name]:
-            r = git(root, "worktree", "remove", "--force", str(t["path"]))
+            origin = ("build-" if kind(t) == "build" else "try-") + t["path"].name
+            if t["work"]:   # the human said to delete it: Yo's links are unlinked first, never followed
+                for e in yo_link_entries(root, t["path"], origin):
+                    os.unlink(t["path"] / e)
+                r = git(root, "worktree", "remove", "--force", str(t["path"]))
+            else:
+                r = drop_folder(root, t["path"], origin)
             if r.returncode:
                 die(f"could not remove the worktree {name}: {r.stderr.strip()}. Nothing else was removed.")
         else:
-            dest = free_path(root.parent / f"{root.name}-yo-kept" / t["path"].parent.name)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            r = git(root, "worktree", "move", str(t["path"]), str(dest))
-            if r.returncode:
-                die(f"could not move the worktree {name} out of the project: {r.stderr.strip()}. Nothing else was removed.")
-            kept.append(f"the {kind(t)} worktree, moved to {dest}")
+            kept.append(f"the {kind(t)} folder {t['path']}, where it is")
             if t["branch"]:
                 delete[t["branch"]] = False
+    for d in (trees_dir(root) / "build", trees_dir(root) / "try", trees_dir(root)):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    if out_dir(root).exists():
+        kept.append(f"{out_dir(root)}, the outputs of builds and experiments (Yo never removes it)")
     for b, _ in branches:
         if delete[b] and git(root, "branch", "-D", b).returncode == 0:
             continue
@@ -4556,7 +5192,7 @@ def cmd_uninstall(args):
     for f, text in edits.items():
         f.unlink() if text is None else f.write_text(text)
     if excluded:
-        lines = [l for l in ex.read_text().splitlines() if l not in EXCLUDES and l != GIT_MARK + " (added by Yo)"]
+        lines = [l for l in strip_link_excludes(ex.read_text().splitlines()) if l not in EXCLUDES and l != GIT_MARK + " (added by Yo)"]
         ex.write_text("\n".join(lines) + "\n" if lines else "")
     if pc:
         t = re.sub(re.escape(GIT_MARK) + r" pre-commit.*?" + re.escape(GIT_MARK) + r" end\n?", "", pc.read_text(), flags=re.S).rstrip("\n")
@@ -4697,7 +5333,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate build-done ship-done undo-first release-merge left-machine half-release release-undone finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
+              "migrate try-links tidy build-done ship-done undo-first release-merge left-machine half-release release-undone finish stop restore check-protect release-scripts name spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
         return
     c, a = argv[0], argv[1:]
     if c in ("--version", "version"):
@@ -4849,7 +5485,10 @@ def main(argv):
             err = make_tree(root, a[0])
             if err:
                 die(err)
-            print(f"the build's folder is {build_tree(root, a[0]).relative_to(root)} (branch build/{a[0]}): work there")
+            notes = make_links(root, build_tree(root, a[0]), f"build-{a[0]}")
+            print(f"the build's folder is {build_tree(root, a[0])} (branch build/{a[0]}): work there; its outputs go to {origin_out(root, 'build-' + a[0])}")
+            for n in notes:
+                print("note: " + n)
         else:
             print("no git repository: build in the project folder")
     elif c == "build-done":
@@ -4943,6 +5582,7 @@ def main(argv):
                 die(f'say why it stopped: yo stop {i} --reason "<why>"')
             t0 = read_fm(item_path(root, i))[0].get("title", i)
             set_meta(root, i, status="stopped", title=f"{t0} (stopped: {oneline(why, 200)})")
+            add_provenance(root, f"try-{i}", try_tree(root, i), i, "experiment stopped")
             st["try"] = None
             save(root, st)
             make_index(root)
@@ -4975,6 +5615,9 @@ def main(argv):
             if name_taken(root, x):
                 die(f"{x} is already taken: pick another, or `yo try-resume {x}` if it is that experiment")
             title = a[1] if len(a) > 1 else x
+            bad = check_paths(root)
+            if bad:
+                die("not making the experiment's folder: " + "; ".join(bad))
             budget = config(root).get("try_budget", "30 minutes, one worktree")
             p = new_path(root, "X", x)
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -4985,9 +5628,16 @@ def main(argv):
             if links:
                 set_meta(root, x, **{"from": " ".join(links)})
             close_open_thread(root, st, "yo-try", x)
+            try_tree(root, x).mkdir(parents=True, exist_ok=True)   # empty: Claude makes it a worktree, a repository or a plain folder
+            origin_out(root, f"try-{x}").mkdir(parents=True, exist_ok=True)
+            add_provenance(root, f"try-{x}", try_tree(root, x), x, "experiment folder made")
         else:
             if kind_of(root, x) != "X" or not item_path(root, x).exists():
                 die(f"no experiment named {x}")
+            if (Path(root) / WORK / "try" / x / "tree" / ".git").exists():
+                die(LEGACY_SAY)
+            try_tree(root, x).mkdir(parents=True, exist_ok=True)
+            origin_out(root, f"try-{x}").mkdir(parents=True, exist_ok=True)
             budget = config(root).get("try_budget", "30 minutes, one worktree")
             set_meta(root, x, status="open")
             with open(item_path(root, x), "a") as f:
@@ -4998,7 +5648,34 @@ def main(argv):
         save(root, st)
         make_index(root)
         log(root, None, "yo-try", x, "started" if c == "try-new" else "resumed", " ".join(a))
-        print(f"experiment {x} {'started' if c == 'try-new' else 'resumed'}: work in .yo/try/{x}/tree")
+        print(f"experiment {x} {'started' if c == 'try-new' else 'resumed'}: work in {try_tree(root, x)} (its outputs: {origin_out(root, 'try-' + x)})")
+    elif c == "try-links":   # the experiment's folder is a worktree of the product: Yo's links go in it
+        if not a:
+            die("usage: yo try-links <name>")
+        f = try_tree(root, a[0])
+        if not (f / ".git").exists():
+            die(f"{f} is not a git worktree or repository: make it one first (`git worktree add --detach {f}`)")
+        for n in make_links(root, f, f"try-{a[0]}") or ["links made"]:
+            print(n)
+    elif c == "tidy":   # after a ship: remove the build's folder and merged branch; safe to run again (SPEC section 6)
+        if not a:
+            die("usage: yo tidy <C-n>")
+        done, why = tidy_build(root, a[0])
+        st = load(root)
+        kept = st.get("kept") or {}
+        if done:
+            kept.pop(a[0], None)
+            print(f"tidy {a[0]}: the build's folder and branch are removed; its outputs stay in {origin_out(root, 'build-' + a[0])}")
+        else:
+            kept[a[0]] = "; ".join(why)
+            print(f"tidy {a[0]}: kept: {kept[a[0]]}")
+        st["kept"] = kept or None
+        save(root, st)
+        ip = item_path(root, a[0])
+        if ip and ip.exists():
+            with open(ip, "a") as fh:
+                fh.write(f"\n## Tidy · {stamp()}\n" + ("The build's folder and branch were removed. " if done else f"The build's folder was kept: {kept[a[0]]}. ")
+                         + f"Outputs: {origin_out(root, 'build-' + a[0])}\n")
     elif c == "spec-gap":   # a fix with no SPEC clause to cite: out of the queue, build ended, the human goes to /yo
         i = a[0] if a else (st["current"] or {}).get("id")
         cur = st["current"]
@@ -5020,6 +5697,7 @@ def main(argv):
             if not out:
                 die(f'an experiment ends with its outcome: yo finish {i} --outcome "<one line: what it found>"')
             set_meta(root, i, status="concluded", title=f"{i}: {oneline(out, 100_000)}")
+            add_provenance(root, f"try-{i}", try_tree(root, i), i, "experiment concluded")
             st["try"] = None
             log(root, None, "yo-try", i, "concluded", out)
         elif (st["current"] or {}).get("cmd") not in (None, "yo-try"):

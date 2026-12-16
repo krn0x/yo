@@ -81,9 +81,9 @@ Inside Claude Code, every message starts with one of these:
 | `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. |
 | `/yo-approved` | Applies it to `SPEC.md`. Only you can do this. |
 | `/yo-rejected [reason]` | Turns it down, and remembers why. |
-| `/yo-build` | Builds the approved change in its own folder, leaving yours untouched, and tests it; read it with `git diff main...build/C-n`. `/yo-build fix: <defect>` fixes something that breaks the spec. |
+| `/yo-build` | Builds the approved change in its own folder beside your project (`<project>-yo-trees`), leaving yours untouched, and tests it; results go to `<project>-yo-out`, which Yo never removes; read it with `git diff main...build/C-n`. `/yo-build fix: <defect>` fixes something that breaks the spec. |
 | `/yo-ship` | Tests, merges, tags and tidies the build branch. A release that stops partway can be finished or taken back. `/yo-ship roll it back` returns to the previous version; after a first release, Yo offers to undo it. |
-| `/yo-try <text>` | Runs an experiment in its own worktree, kept until you end it. |
+| `/yo-try <text>` | Runs an experiment in its own folder beside the project (`<project>-yo-trees`), kept until you end it; results go to `<project>-yo-out`. |
 | `/yo-do <what>` | A one-off job outside the project; Claude lists the actions first. |
 | `/yo-park-it <text>` | Saves an idea for later; with no text, parks the conversation. |
 | `/yo-status` | Where things stand. |
@@ -99,6 +99,7 @@ In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo
 - **Long builds and releases.** When a build or release waits on a run of hours (a back-test), Claude starts it in view, then declares it with `.yo/scripts/yo background "<what>" <pid>`. While it runs the command is not waiting for you: the status line reads `building C-n, <what> running` and `/yo-status` says what runs and since when. `/yo-stop` ends the run with the command. Yo sets no time limit.
 - **Stale setup notes.** When a file the setup was learned from changes, the status line says `setup notes out of date: say /yo`. If the review finds nothing to change, Claude runs `.yo/scripts/yo refresh-sources` and it is done in one step: no proposal, no approval.
 - **Protect.** A `- Protect:` line in the spec lists what Yo must never touch. It is a tripwire, not a sandbox.
+- **Inputs and outputs.** Builds and experiments work in folders beside your project (`<project>-yo-trees`) and write results to `<project>-yo-out`, which Yo never removes. To share data and results between them, list project-relative paths in `.yo/config.json`: `"inputs"` (read-only data; each build gets a link to the real folder), `"outputs"` (folders the work writes results to; each build gets its own) and `"disposable"` (names of caches that may go with a build's folder). All three are empty by default. After a ship, `.yo/scripts/ship.sh tidy C-n` removes a build's folder when nothing valuable is left in it, and can be run again. An older project's worktrees move out of `.yo/` with `yo init --update`.
 - **Phone.** For Claude Code Remote Control, set `"relay": true` in `.yo/config.json`.
 - **Uninstall** removes Yo and keeps your code and spec text.
 

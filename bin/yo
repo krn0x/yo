@@ -33,7 +33,7 @@ INITIAL = {"C": "proposed", "T": "open", "X": "open", "K": "open"}
 SECTIONS = {"C": "Changes", "T": "Threads", "X": "Experiments", "K": "Parked", "J": "Jobs (/yo-do)", "N": "Seeded notes (what the project knew before Yo)",
             "QNA": "Questions and answers (history)", "Q": "Questions (before QNA-n)",
             "P": "Proposals (before C-n)", "B": "Builds (before C-n)", "V": "Versions (before C-n)"}
-CMDS = ["yo", "yo-propose", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-do", "yo-ship",
+CMDS = ["yo", "yo-propose", "yo-rework", "yo-rejected", "yo-approved", "yo-build", "yo-try", "yo-do", "yo-ship",
         "yo-park-it", "yo-status", "yo-stop", "yo-exit"]
 # The commands before the rename. Not accepted; the hook names the new one.
 # Retired names: not accepted; the hook names the command to use.
@@ -365,7 +365,7 @@ def status_of(root, i):
 # Running commands). A build or release stays unfinished until it is done; `paused` marks a command whose turn is over.
 
 LONG = ("yo-build", "yo-ship")           # unfinished across messages until done, failed or stopped
-ONE_TURN = ("yo", "yo-propose", "yo-do", "yo-try")
+ONE_TURN = ("yo", "yo-propose", "yo-rework", "yo-do", "yo-try")
 
 
 def long_running(st):
@@ -1231,6 +1231,15 @@ def main_branch(root):
 def do_approve(root, st, pid):
     p = item_path(root, pid)
     meta, body = read_fm(p)
+    if meta.get("rework"):   # a rework has no spec delta: approving queues it and leaves SPEC.md as it is (SPEC section 6)
+        meta["status"] = "approved"
+        write_fm(p, meta, body)
+        st["to_build"].append(pid)
+        if st["proposal"] == pid:
+            st["proposal"] = None
+        save(root, st)
+        write_mirror(root)
+        return True, "SPEC.md is unchanged. The rework is queued for one build of its scope."
     m = DIFF_RE.search(body)
     if not m or not m.group(1).strip():
         return False, f"{pid} has no diff block. Ask in /yo to add one."
@@ -1887,6 +1896,13 @@ def build_done(root, st, bid, result, setup=None):
         return f"Not passed: {lost}."
     if result == "pass" and not has_product_change(root, bid, old):
         return NO_PRODUCT.format(c=bid)
+    if result == "pass" and read_fm(item_path(root, bid))[0].get("rework") and (Path(root) / ".git").exists():
+        tree = build_tree(root, bid)
+        dirty = git(tree, "status", "--porcelain", "--", "SPEC.md").stdout.strip()
+        moved = git(root, "diff", "--name-only", f"{main_branch(root)}...build/{bid}", "--", "SPEC.md").stdout.strip() if not dirty else ""
+        if dirty or moved:
+            return (f"Not passed: {bid} is a rework, and a rework never changes SPEC.md. Put SPEC.md back as it is in the build's folder; "
+                    f"if the work needs a spec change, stop and say so: it goes through /yo and /yo-propose.")
     changed = changed_sources(root, bid) if result == "pass" else {}
     if changed and not (setup and (setup == ["fits"] or (setup[0] == "wrong" and len(setup) > 1))):
         return (f"Not passed yet: this build changes {', '.join(changed)}, which the Build, test and ship section was learned from. "
@@ -2245,7 +2261,7 @@ def retired_versions(root):
 # ---------------------------------------------------------------- hooks
 
 MARK = ["╷ ╷╭─╮", "╰─┤╰─╯", "╰─╯   "]   # the drawn logo, a small lowercase "yo": "logo": true in config.json
-PLAIN_MARK = "*** Yo ***"   # the default: drawn strokes look bad on a phone (C-096)
+PLAIN_MARK = "Yo"   # the default: drawn strokes look bad on a phone (C-096)
 LOGO = False   # this project's "logo" setting, read by the hook before it says anything
 
 
@@ -2258,11 +2274,11 @@ RULES_MARK = [
     ("""Begin with a code block holding only the Yo mark (one line), or""",
      """Begin with a code block holding only the small `yo` mark (three lines), or"""),
     ("""The mark is exactly this one line:
-  `*** Yo ***`. Hooks""",
+  `Yo`. Hooks""",
      """The mark is exactly these three lines:
   `╷ ╷╭─╮` / `╰─┤╰─╯` / `╰─╯   `. Hooks"""),
     ("""the reply opens with one code block holding the mark and the thread name on one line, in place of the mark alone:
-  `*** Yo | DISCUSSING: <name> ***`.""",
+  `Yo | DISCUSSING: <name>`.""",
      """the reply opens with one code block holding the mark, a line and the thread name, in place of the mark alone:
   `╷ ╷╭─╮ │` / `╰─┤╰─╯ │ DISCUSSING: <name>` / `╰─╯    │`."""),
 ]
@@ -2298,12 +2314,12 @@ def banner(text, colour=True):
 MARK_LINES = {m.strip() for m in MARK}
 # the thread header Claude opens a /yo or /yo-propose reply with: the mark, a line, and the thread's name (C-094)
 HEADER_LINE = re.compile("(?:" + "|".join(re.escape(m.strip()) for m in MARK) + r")\s*│(?:\s*DISCUSSING: .*)?"
-                         r"|\*\*\* Yo(?: \| DISCUSSING: .*)? \*\*\*")   # both forms: the setting may have changed
+                         r"|\*\*\* Yo(?: \| DISCUSSING: .*)? \*\*\*|Yo(?: \| DISCUSSING: .*)?")   # all forms: the setting, or an older Yo, may differ
 
 
 def thread_header(t):
     if not LOGO:
-        return f"*** Yo | DISCUSSING: {t} ***"
+        return f"Yo | DISCUSSING: {t}"
     return "\n".join([MARK[0] + " │", f"{MARK[1]} │ DISCUSSING: {t}", MARK[2] + " │"])
 
 
@@ -2385,7 +2401,7 @@ def block(st, msg, ok=False, plain=False):
 
 
 CMD_LIST = ("/yo to talk, /yo-propose to draft a change, /yo-status to see where things stand "
-            "(also /yo-approved, /yo-rejected, /yo-build, /yo-try, /yo-do, /yo-ship, /yo-park-it, /yo-stop)")
+            "(also /yo-rework, /yo-approved, /yo-rejected, /yo-build, /yo-try, /yo-do, /yo-ship, /yo-park-it, /yo-stop)")
 
 
 def context(msg):
@@ -2403,7 +2419,7 @@ def status_text(root, st):
         "Yo is " + ("OFF" if st.get("off") else "on"),
         f"thread:    {desc(st['thread']) if st['thread'] else 'none'}",
         f"proposal:  {desc(st['proposal']) if st['proposal'] else 'none'}" + (f" (read the whole proposed spec: {SHOW_PROPOSAL})" if st['proposal'] else ""),
-        f"approved, ready to build: {', '.join(f'{b} (fix)' if read_fm(item_path(root, b))[0].get('fixes') else f'{b} (change)' for b in st['to_build']) or 'none'}",
+        f"approved, ready to build: {', '.join(f'{b} (fix)' if read_fm(item_path(root, b))[0].get('fixes') else f'{b} (rework)' if read_fm(item_path(root, b))[0].get('rework') else f'{b} (change)' for b in st['to_build']) or 'none'}",
         f"ready to ship: {desc(st['candidate']) if st['candidate'] else 'none'}",
         f"live version:  {st['live'] or 'none'}" + (f" ({st['live']} is live; its folder was kept: {st['kept'][st['live']]})" if (st.get("kept") or {}).get(st["live"]) else ""),
         version_line(root),
@@ -3167,6 +3183,23 @@ def on_prompt(root, data):
                        "command or written as the human's own step, and say which is missing. "
                        + f"Do not end with a status line." + related_line(root, t, args))
 
+    if name == "yo-rework":
+        if not args:
+            return reject("Say what to rework and why: /yo-rework <what and why>. It changes how the product is built, never what it does.")
+        st["current"] = {"cmd": name, "id": None, "awaiting": False, "msg": True}
+        begin_turn(root, st)
+        save(root, st)
+        log(root, sid, name, None, "accepted", prompt)
+        return context(f"[yo] Rework asked: {args}. A rework changes how the product is built and never what the spec says, so there is no /yo-propose. "
+                       f"Proposal live now: {st['proposal'] or 'none'}. You may shoot it down, and you must speak up. Read SPEC.md against the idea first. "
+                       f"Decline, writing nothing, and name the clause it would break, if it would change what the product does, break a rule the spec states, "
+                       f"or touch something the spec protects (the human then goes through /yo and /yo-propose to change the spec first). Say so too, and let the "
+                       f"human decide, when the gain is not worth the risk. Otherwise run `.yo/scripts/yo new C --title \"<intent: the thing reworked and why>\" "
+                       f"--scope \"<the files or areas it may change>\" --checked \"<the spec rules you checked it against>\"` (a live proposal is withdrawn by it; say so). "
+                       f"May write: .yo/changes/ only. Never edit SPEC.md or the product. The human approves once with /yo-approved; nothing is built before. "
+                       f"Your reply gives the intent, the scope, the rules checked, and says the human types /yo-approved, then /yo-build. "
+                       + REPLY_ORDER + " Do not end with a status line." + related_line(root, None, args))
+
     if name == "yo-rejected":
         prop = st["proposal"]
         if not prop:
@@ -3225,6 +3258,10 @@ def on_prompt(root, data):
             if mb0.get("fixes"):   # a fix that failed before: retried, and named as a fix (SPEC section 6)
                 what = (f"the defect fix {L(b)} (retry after a failed build): {mb0['fixes']} (cite the SPEC.md clause it violates; "
                         f"if none exists, run `.yo/scripts/yo spec-gap {b}` and tell the human to start with /yo)")
+            elif mb0.get("rework"):
+                what = (f"the approved rework {L(b)}: change only the files or areas of its Scope (in the file), keep behaviour the same, leave SPEC.md "
+                        f"unchanged and never weaken a test; list anything else worth improving as suggestions in the build record, never build it; "
+                        f"if the work needs a spec change, stop and say so (it goes through /yo); the build record says which spec rules were checked and that none is violated")
             else:
                 what = f"the approved change {L(b)} (its diff against SPEC.md is in the file)"
         set_meta(root, b, branch=f"build/{b}")
@@ -3444,7 +3481,7 @@ def has_banner(text, either=False):
     if not t.startswith("```"):
         return False
     end = t.find("```", 3)
-    marks = [MARK[0].strip(), "*** Yo"] if either else [MARK[0].strip() if LOGO else "*** Yo"]
+    marks = [MARK[0].strip(), "Yo"] if either else [MARK[0].strip() if LOGO else "Yo"]
     return end > 0 and any(m in t[:end] for m in marks)
 
 
@@ -3553,6 +3590,7 @@ def protected(rel):
 def allowed_text(c, i, root=None):
     """What a command may write, in words, for a write denial."""
     return {"yo": "nothing may change: /yo only reads and talks (during the setup scan it may also write notes under .yo/known/). /yo-propose drafts a change to this project; /yo-do does a job outside it",
+            "yo-rework": "only .yo/changes/ may change: a rework writes its own change file and nothing else; the product is changed by /yo-build",
             "yo-propose": f"only .yo/threads/{i}/, .yo/changes/, the knowledge notes in .yo/known/ and .yo/init-report.md may change",
             "yo-do": "nothing in this project may change: /yo-do works only outside it (its folder under the temp folder, and the places it listed)",
             "yo-try": f"only .yo/try/{i}/, the experiment's own folder {try_tree(root, i) if root else ''} and its outputs folder may change" if i else "nothing may change until the experiment is started or resumed (yo try-new or yo try-resume)",
@@ -3568,6 +3606,8 @@ def cmd_allows(c, i, rel, root=None):
         return False
     if c == "yo-propose":
         return rel.startswith((f".yo/threads/{i}/", ".yo/changes/", ".yo/known/")) or rel == ".yo/init-report.md"
+    if c == "yo-rework":
+        return rel.startswith(".yo/changes/")
     if c == "yo-try":
         return bool(i) and rel.startswith(f".yo/try/{i}/")
     if c == "yo-build":
@@ -4195,7 +4235,7 @@ def cmd_statusline():
     # Yo │ doing now │ <thread> │ trying: <name> │ waiting for you │ live (SPEC section 8). Changes by number only.
     if cur:
         num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""
-        doing = {"yo": "talking", "yo-propose": "proposing", "yo-do": "doing a job", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
+        doing = {"yo": "talking", "yo-propose": "proposing", "yo-rework": "proposing a rework", "yo-do": "doing a job", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
             cur["cmd"], cur["cmd"])
         bg = bg_alive(root, st) if cur["cmd"] in LONG else None
         if bg and bg.get("change") == cur.get("id"):
@@ -5789,6 +5829,22 @@ def main(argv):
     elif c == "new":
         if not a or a[0] not in ("C", "P"):
             die("only `new C --from <thread> --title ...` is available; other names are assigned by hooks")
+        if st["current"] and st["current"]["cmd"] == "yo-rework":   # a rework: no thread, no spec diff (SPEC section 6)
+            opts = dict(zip(a[1::2], a[2::2]))
+            if not all(opts.get(k, "").strip() for k in ("--title", "--scope", "--checked")):
+                die("a rework needs `new C --title \"<intent>\" --scope \"<files or areas it may change>\" --checked \"<spec rules checked>\"`")
+            if st["proposal"]:
+                set_meta(root, st["proposal"], status="withdrawn")
+            title = opts["--title"]
+            p = mk(root, st, "C", title, {"rework": "yes"},
+                   f"Intent: {oneline(title, 100_000)}\n\nScope: {oneline(opts['--scope'], 100_000)}\n\n"
+                   f"Spec rules checked, none violated: {oneline(opts['--checked'], 100_000)}\n\nNo spec change: SPEC.md stays as it is.\n")
+            st["proposal"] = p
+            save(root, st)
+            make_index(root)
+            write_proposed(root, st)
+            print(f"{p} {item_path(root, p).relative_to(root)}  (a rework: no spec change; /yo-approved queues it for one build of its scope)")
+            return
         if not st["current"] or st["current"]["cmd"] != "yo-propose":
             die("proposals are drafted only under /yo-propose")
         nobuild = "--no-build" in a   # a change to what SPEC.md says only: done on approval, never built (SPEC section 6)

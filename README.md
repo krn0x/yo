@@ -79,7 +79,8 @@ Inside Claude Code, every message starts with one of these:
 |---|---|
 | `/yo <message>` | Talk it through. Claude reads, but changes nothing. It is answered during a build or release too, which stays as it is. |
 | `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. |
-| `/yo-approved` | Applies it to `SPEC.md`. Only you can do this. |
+| `/yo-rework <what and why>` | A better way to build what the spec already says, with no spec change. Claude may decline it, naming the spec line it would break. You approve it once with `/yo-approved`; the build touches only its scope and never `SPEC.md`. |
+| `/yo-approved` | Applies it to `SPEC.md` (or, for a rework, queues it). Only you can do this. |
 | `/yo-rejected [reason]` | Turns it down, and remembers why. |
 | `/yo-build` | Builds the approved change in its own folder beside your project (`<project>-yo-trees`), leaving yours untouched, and tests it; results go to `<project>-yo-out`, which Yo never removes; read it with `git diff main...build/C-n`. `/yo-build fix: <defect>` fixes something that breaks the spec. |
 | `/yo-ship` | Tests, merges, tags and tidies the build branch. A release that stops partway can be finished or taken back. `/yo-ship roll it back` returns to the previous version; after a first release, Yo offers to undo it. |

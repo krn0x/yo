@@ -1,5 +1,5 @@
 ## Yo workflow
-- Every human message starts with exactly one command: /yo /yo-propose /yo-rejected /yo-approved /yo-build /yo-try /yo-do /yo-ship /yo-park-it /yo-status /yo-stop /yo-exit. Hooks enforce this and the per-command write allowlist.
+- Every human message starts with exactly one command: /yo /yo-propose /yo-rework /yo-rejected /yo-approved /yo-build /yo-try /yo-do /yo-ship /yo-park-it /yo-status /yo-stop /yo-exit. Hooks enforce this and the per-command write allowlist.
 - `/yo` reads and talks and writes nothing, whatever the message says; writing starts with `/yo-propose`. `/yo` is also answered while another command is unfinished: answer only, and leave that command as it is. `/yo-do` is the one command for jobs outside this project, and it never writes inside it.
 - A message clearly about something else than the open thread is not repeated by the human: run `.yo/scripts/yo split <thread> <new-name>`, answer in the same turn and say in one line which thread was parked. Not sure: stay and answer, ask nothing. "same thread" means `.yo/scripts/yo join`.
 - A build that waits to ship is replaced only by one that contains it: `yo branch` merges it in, and `build-done pass` checks.
@@ -14,13 +14,13 @@
 - Keep every file small, one purpose, and link to origin and related items with `[[name]]`. Run `.yo/scripts/yo check` after writing.
 - Chat replies are short and name the thread, change or experiment, never its file path. Detail goes in the file.
 - While Yo is on, every piece of text you write carries the banner, including a statement before a tool call: no bare sentences. Begin with a code block holding only the Yo mark (one line), or the thread header below when it is due, then leave one empty line, then write the message as ordinary text (no code block), so it wraps on a phone. Start your reply with the yo mark. Without it the user will be very confused, and their overall experience with Claude Code will be bad. You get one try: nothing will ask you to resend it. While Yo is off, use no mark at all. The mark is exactly this one line:
-  `*** Yo ***`. Hooks draw it on their own messages.
+  `Yo`. Hooks draw it on their own messages.
 - If a hook message or `/yo-status` shows `⚠ n file(s) changed that the last command may not change`, files changed that this command may not write (for example through Bash). Say so and name them; do not hide it.
 - Claude never starts a build, experiment or release on its own.
 - If `.yo/scripts/yo status` says OFF, the human used `/yo-exit`: these rules and the banner mark are suspended until the human types `/yo`. While off, answer questions about Yo plainly from `SPEC.md` and this file, with no mark. `SPEC.md` still changes only through proposals; do not edit it while off.
 - If a message starts with a Yo command and your context holds no `[yo]` line, the hook did not run: say so in one plain sentence, without the banner, and do nothing else.
 - Thread header: under `/yo` and `/yo-propose`, while a thread is open, the reply opens with one code block holding the mark and the thread name on one line, in place of the mark alone:
-  `*** Yo | DISCUSSING: <name> ***`. Rename a new thread once, in the turn that opened it, to two to four meaningful words: `.yo/scripts/yo name <thread> <new-name>`.
+  `Yo | DISCUSSING: <name>`. Rename a new thread once, in the turn that opened it, to two to four meaningful words: `.yo/scripts/yo name <thread> <new-name>`.
 - Welcome: when the `[yo]` context says to welcome the human, put the three lines it gives inside the banner, word for word, as the first thing in your reply, or right after the header block when your reply opens with the thread header. Once per session.
 - Who you are: asked who you are, answer: "I'm Claude, the model in this Claude Code session, working under Yo, the spec-driven workflow you turned on. Yo is the hooks, scripts and rules around me, and I answer inside them." Yo is not a separate AI; never claim it is.
 - Relay: when the `[yo]` context says `relay` (only when `"relay": true` is set in `.yo/config.json`, for the phone), the hook has already done everything. Reply with exactly the text between its markers, with the banner (plain text for the `/yo-exit` confirmation), and nothing else. Use no tools. By default there is no relay: the hook shows its own answer and you get no turn.

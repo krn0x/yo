@@ -69,7 +69,7 @@ class Flow(unittest.TestCase):
         """Tests read the message itself: take the text right of the banner's `\u2502`, rejoined on one line."""
         def plain(t):
             t = re.sub(r"\x1b\[[0-9;]*m", "", t)
-            marks = {"\u2577 \u2577\u256d\u2500\u256e", "\u2570\u2500\u2524\u2570\u2500\u256f", "\u2570\u2500\u256f", "*** Yo ***"}
+            marks = {"\u2577 \u2577\u256d\u2500\u256e", "\u2570\u2500\u2524\u2570\u2500\u256f", "\u2570\u2500\u256f", "Yo"}
             return " ".join(l.strip() for l in t.splitlines() if l.strip() and l.strip() not in marks and not l.strip().startswith("```")).strip()
         ctx = ((o or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
         if "<<<yo-relay\n" in ctx:   # a relayed answer reads like the old blocked one: decision + reason
@@ -184,25 +184,25 @@ class Flow(unittest.TestCase):
         c = self.d / ".yo/config.json"; j = json.loads(c.read_text()); j["logo"] = True; c.write_text(json.dumps(j))
 
     def test_the_mark_is_one_line_of_text_by_default(self):
-        self.assertEqual(self.prompt("hello")["raw"].splitlines()[0], "*** Yo ***")
+        self.assertEqual(self.prompt("hello")["raw"].splitlines()[0], "Yo")
         ctx = self.prompt("/yo a topic")["hookSpecificOutput"]["additionalContext"]
         t = self.state()["thread"]
-        self.assertIn(f"this one line (it takes the place of a `Thread:` line):\n```\n*** Yo | DISCUSSING: {t} ***\n```", ctx)
+        self.assertIn(f"this one line (it takes the place of a `Thread:` line):\n```\nYo | DISCUSSING: {t}\n```", ctx)
         self.assertNotIn("\u2577", ctx)
         log = lambda: (self.d / ".yo/log.tsv").read_text()
-        self.hook("stop", last_assistant_message=f"```\n*** Yo | DISCUSSING: {t} ***\n```\nhello there")
+        self.hook("stop", last_assistant_message=f"```\nYo | DISCUSSING: {t}\n```\nhello there")
         self.assertNotIn("banner-missing", log()); self.assertNotIn("thread-header-missing", log())
         f = (self.d / f".yo/threads/{t}/{t}.md").read_text()
-        self.assertIn("\nhello there", f); self.assertNotIn("*** Yo", f)   # the header is not recorded
+        self.assertIn("\nhello there", f); self.assertNotIn("| DISCUSSING", f)   # the header is not recorded
         self.prompt("/yo more"); self.hook("stop", last_assistant_message=self.MARKED + "drawn")
         self.assertIn("banner-missing", log())                             # the check follows the setting
 
     def test_rules_and_status_line_follow_the_logo_setting(self):
         rules = lambda: (self.d / ".yo/rules.md").read_text()
         plain = rules()
-        self.assertIn("`*** Yo ***`", plain); self.assertNotIn("\u2577", plain)
+        self.assertIn("`Yo`", plain); self.assertNotIn("\u2577", plain)
         self.logo_on(); self.prompt("/yo a topic")
-        self.assertIn("\u2577", rules()); self.assertNotIn("*** Yo", rules())
+        self.assertIn("\u2577", rules()); self.assertNotIn("`Yo`", rules())
         c = self.d / ".yo/config.json"; j = json.loads(c.read_text()); del j["logo"]; c.write_text(json.dumps(j))
         self.prompt("/yo more")
         self.assertEqual(rules(), plain)
@@ -1838,6 +1838,49 @@ class Gate(Flow):
         o = self.prompt("/yo-approved")
         self.assertIn("/yo-build", o["reason"]); self.assertEqual(len(self.state()["to_build"]), 1)
 
+    def rework(self, args="swap the hand-rolled parser for the library one"):
+        """What Claude does under /yo-rework: the hook opens the command, then `new C --scope --checked` is allowed."""
+        if self.state()["current"]:
+            self.hook("stop")
+        o = self.prompt("/yo-rework " + args); self.assertIn("additionalContext", json.dumps(o)); return o
+
+    def test_rework_needs_text_and_may_be_declined(self):   # C-105
+        self.assertTrue(self.blocked(self.prompt("/yo-rework")))
+        o = self.rework(); ctx = o["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("shoot it down", ctx); self.assertIn("name the clause", ctx)
+        before = (self.d / "SPEC.md").read_text()
+        self.assertEqual(self.state()["proposal"], None)   # declining writes nothing: no change exists
+        self.assertEqual((self.d / "SPEC.md").read_text(), before)
+
+    def test_rework_is_approved_once_and_never_touches_the_spec(self):   # C-105
+        self.rework()
+        r = self.run_cl("new", "C", "--title", "swap the parser", "--scope", "bin/yo parser", "--checked", "section 15 Test")
+        self.assertIn("C-001", r); body = (self.d / ".yo/changes/C-001.md").read_text()
+        self.assertIn("rework: yes", body); self.assertIn("Scope: bin/yo parser", body)
+        self.assertIn("section 15 Test", body); self.assertNotIn("```diff", body)
+        self.hook("stop")
+        spec = (self.d / "SPEC.md").read_text()
+        o = self.prompt("/yo-approved"); self.assertIn("SPEC.md is unchanged", o["reason"])
+        self.assertEqual((self.d / "SPEC.md").read_text(), spec)
+        self.assertEqual(self.state()["to_build"], ["C-001"]); self.assertEqual(self.state()["proposal"], None)
+        self.assertIn("C-001 (rework)", self.prompt("/yo-status")["reason"])
+        ctx = self.prompt("/yo-build")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("the approved rework [[C-001]]", ctx); self.assertIn("never weaken a test", ctx)
+
+    def test_a_rework_build_never_changes_the_spec(self):   # C-105
+        self.rework(); self.run_cl("new", "C", "--title", "swap", "--scope", "x", "--checked", "all"); self.hook("stop")
+        self.prompt("/yo-approved"); self.prompt("/yo-build")
+        t = self.tree("C-001"); (t / "product-C-001.txt").write_text("built\n"); (t / "SPEC.md").write_text("changed\n")
+        r = subprocess.run([sys.executable, str(self.cl), "build-done", "C-001", "pass"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0); self.assertIn("never changes SPEC.md", r.stdout + r.stderr)
+        subprocess.run(["git", "-C", str(t), "checkout", "--", "SPEC.md"], check=True)
+        self.assertNotIn("never changes SPEC.md", self.run_cl("build-done", "C-001", "pass"))
+
+    def test_rework_may_write_only_its_change_file(self):   # C-105
+        self.rework()
+        self.assertTrue(self.deny("SPEC.md")); self.assertTrue(self.deny("bin/yo"))
+        self.assertFalse(self.deny(".yo/changes/C-001.md"))
+
 
 for _n in [n for n in dir(Flow) if n.startswith("test_") and n not in Gate.__dict__]:
     setattr(Gate, _n, None)   # only the tests above belong to the gate
@@ -3084,7 +3127,7 @@ class C104(WorktreesC102):
     def thread_text(self, t): return (self.d / f".yo/threads/{t}/{t}.md").read_text()
     def two_turns(self):
         self.prompt("/yo the release script"); old = self.state()["thread"]
-        self.hook("stop", last_assistant_message="*** Yo ***\n\nAbout releases.")
+        self.hook("stop", last_assistant_message="Yo\n\nAbout releases.")
         self.prompt("/yo what about dark colours")
         return old
 
@@ -3097,7 +3140,7 @@ class C104(WorktreesC102):
         self.assertNotIn("dark colours", self.thread_text(old)); self.assertIn("status: closed", self.thread_text(old))
         self.assertIn("> what about dark colours", self.thread_text("dark-colour-theme"))
         parked = list((self.d / ".yo/park").rglob("*.md")); self.assertEqual(len(parked), 1)
-        self.hook("stop", last_assistant_message="```\n*** Yo | DISCUSSING: dark-colour-theme ***\n```\n\nDark it is.")
+        self.hook("stop", last_assistant_message="```\nYo | DISCUSSING: dark-colour-theme\n```\n\nDark it is.")
         self.assertIn("Dark it is.", self.thread_text("dark-colour-theme"))
         self.prompt("/yo same thread")
         self.assertFalse(self.bash_denied(".yo/scripts/yo join"))

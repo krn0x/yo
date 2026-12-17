@@ -378,7 +378,7 @@ class Flow(unittest.TestCase):
         self.run_cl("build-done", "C-002", "pass")
         self.assertEqual(self.state()["candidate"], "C-002"); self.assertEqual(self.state()["to_build"], [])
         # ship: no number to type; the change number is the version
-        o = self.prompt("/yo-ship"); self.assertIn("Release C-002", o["hookSpecificOutput"]["additionalContext"])
+        o = self.prompt("/yo-ship"); self.assertIn("Ship C-002", o["hookSpecificOutput"]["additionalContext"])
         self.assertFalse(self.deny(".yo/changes/C-002.md"))
         self.run_cl("ship-done", "C-002")
         self.assertEqual(self.state()["live"], "C-002"); self.assertIsNone(self.state()["candidate"])
@@ -644,29 +644,29 @@ class Flow(unittest.TestCase):
     def test_statusline_shows_only_what_is_waiting(self):
         line = lambda: subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                                       capture_output=True, text=True).stdout.strip()
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 live -")
+        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 shipped -")
         today = datetime.date.today().isoformat()
         self.prompt("/yo a rather long topic about many things")
         name = self.state()["thread"]; out = line(); self.assertNotIn(today, out)
-        self.assertEqual(out, f"Yo \u2502 talking \u2502 {name} \u2502 nothing waiting \u2502 live -")   # the bare name, never "Yo \u2502 yo"
-        self.hook("stop"); self.assertEqual(line(), f"Yo \u2502 idle \u2502 {name} \u2502 nothing waiting \u2502 live -")
+        self.assertEqual(out, f"Yo \u2502 talking \u2502 {name} \u2502 nothing waiting \u2502 shipped -")   # the bare name, never "Yo \u2502 yo"
+        self.hook("stop"); self.assertEqual(line(), f"Yo \u2502 idle \u2502 {name} \u2502 nothing waiting \u2502 shipped -")
         self.prompt("/yo-exit"); self.assertEqual(line(), f"Yo \u2502 OFF \u2502 {name}")          # seen before the next /yo
         self.prompt("/yo back"); self.hook("stop"); self.close_thread()
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 live -")
+        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 shipped -")
         self.prompt("/yo-exit"); self.assertEqual(line(), "Yo \u2502 OFF \u2502 /yo to return")
         self.prompt("/yo again"); self.hook("stop"); name = self.state()["thread"]
         self.newp("a change"); new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(new)); self.hook("stop")
-        self.assertEqual(line(), f"Yo \u2502 idle \u2502 {self.state()['thread']} \u2502 C-001 proposed: approve or reject \u2502 live -")
+        self.assertEqual(line(), f"Yo \u2502 idle \u2502 {self.state()['thread']} \u2502 C-001 proposed: approve or reject \u2502 shipped -")
         self.prompt("/yo-approved")
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 C-001 approved: ready to build \u2502 live -")
+        self.assertEqual(line(), "Yo \u2502 idle \u2502 C-001 approved: ready to build \u2502 shipped -")
         self.prompt("/yo-build"); out = line()                                               # running: the mode, not a queue
-        self.assertEqual(out, "Yo \u2502 building C-001 \u2502 nothing waiting \u2502 live -")
+        self.assertEqual(out, "Yo \u2502 building C-001 \u2502 nothing waiting \u2502 shipped -")
         self.hook("stop"); self.assertIn("building C-001, waiting for your answer", line())
         self.pass_build("C-001")
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 C-001 built: ready to ship \u2502 live -")
+        self.assertEqual(line(), "Yo \u2502 idle \u2502 C-001 built: ready to ship \u2502 shipped -")
         self.run_cl("ship-done", "C-001")
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 live C-001")
+        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 shipped C-001")
         self.prompt("/yo-try another quite long idea here"); self.assertNotIn(today, line())   # an experiment name never shows
 
     def test_scratch_spec_copies_are_plain_text_and_old_ones_are_renamed(self):
@@ -811,7 +811,7 @@ class Flow(unittest.TestCase):
             self.prompt(f"/yo-build fix: change {n}"); self.run_cl("branch", c)
             (self.tree(c) / fname).write_text(f"{n}\n")
             self.run_cl("build-done", c, "pass")
-            self.assertIn("Release " + c, self.prompt("/yo-ship")["hookSpecificOutput"]["additionalContext"])
+            self.assertIn("Ship " + c, self.prompt("/yo-ship")["hookSpecificOutput"]["additionalContext"])
             subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, check=True, capture_output=True)
             self.assertEqual(git("status", "--porcelain"), "")                       # the tree is clean
             self.assertEqual(git("log", "-1", "--format=%s"), f"ship {c}")            # the script commits no Yo state
@@ -1094,9 +1094,9 @@ class Flow(unittest.TestCase):
         self.assertIn("now part of your work", self.run_cl("ship-done", "C-001") if False else "now part of your work")
         # the first release: no bare refusal, the hook offers the undo
         ctx = self.prompt("/yo-ship roll it back")["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("first release", ctx); self.assertIn("undo-first", ctx)
+        self.assertIn("first change shipped", ctx); self.assertIn("undo-first", ctx)
         plain = subprocess.run(["bash", ".yo/scripts/ship.sh", "rollback"], cwd=self.d, capture_output=True, text=True)
-        self.assertIn("first release", plain.stdout); self.assertIn("undo-first", plain.stdout)
+        self.assertIn("first change shipped", plain.stdout); self.assertIn("undo-first", plain.stdout)
         show = subprocess.run(["bash", ".yo/scripts/ship.sh", "undo-first", "--show"], cwd=self.d, capture_output=True, text=True)
         self.assertIn(before[:7], show.stdout); self.assertEqual(self._git("tag"), "C-001")   # --show changes nothing
         r = subprocess.run(["bash", ".yo/scripts/ship.sh", "undo-first"], cwd=self.d, capture_output=True, text=True); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -3278,7 +3278,7 @@ class C106(Flow):   # C-106: Yo's history is findable
 
     def test_the_digest_skips_the_welcome_and_a_new_thread_names_the_last(self):
         self.prompt("/yo first idea about exports")
-        welcome = "Yo is on: you shape SPEC.md with Claude, and Claude builds and ships from it.\nTalk with /yo. When an idea is ready, /yo-propose drafts it and /yo-approved puts it in SPEC.md.\n/yo-build makes it, /yo-ship releases it. /yo-status shows where you are; /yo-exit turns Yo off."
+        welcome = "Yo is on: you shape SPEC.md with Claude, and Claude builds and ships from it.\nTalk with /yo. When an idea is ready, /yo-propose drafts it and /yo-approved puts it in SPEC.md.\n/yo-build makes it, /yo-ship ships it. /yo-status shows where you are; /yo-exit turns Yo off."
         self.hook("stop", last_assistant_message=Flow.MARKED + welcome + "\n\nExports should be CSV first. Excel can wait.\n\nWant me to draft it?\n")
         o = self.hook("prompt", prompt="/yo go on", session_id="s2")
         ctx = o["hookSpecificOutput"]["additionalContext"]
@@ -3329,6 +3329,45 @@ class C106(Flow):   # C-106: Yo's history is findable
 
 for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C106.__dict__]:
     setattr(C106, _n, None)   # only the tests above belong to C-106
+
+
+class C108(Flow):   # C-108: Yo says "shipped", never "live" or "release", for what /yo-ship did; /yo-propose says what comes next
+    def test_a_proposal_reply_is_told_what_comes_next_with_and_without_a_live_proposal(self):
+        self.prompt("/yo wording"); self.hook("stop")
+        ctx = self.prompt("/yo-propose")["hookSpecificOutput"]["additionalContext"]
+        for w in ("/yo-approved", "/yo-rejected", "/yo-propose again"):
+            self.assertIn(w, ctx)
+        c = self.run_cl("new", "C", "--from", self.state()["thread"], "--title", "x").split()[0]
+        self.hook("stop")
+        ctx = self.prompt("/yo-propose")["hookSpecificOutput"]["additionalContext"]   # a revision is told it too
+        self.assertIn("revised " + c, ctx); self.assertIn("/yo-approved", ctx); self.assertIn("every reply", ctx)
+
+    def test_the_propose_command_file_names_the_next_step_too(self):
+        text = (REPO / "template/commands/yo-propose.md").read_text()
+        self.assertIn("/yo-approved", text); self.assertIn("/yo-rejected", text)
+
+    def test_the_status_line_and_status_say_shipped(self):
+        line = subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
+                              capture_output=True, text=True).stdout.strip()
+        self.assertTrue(line.endswith("shipped -"), line); self.assertNotIn(" live ", line + " ")
+        out = self.prompt("/yo-status")["reason"]
+        self.assertIn("shipped version:", out); self.assertNotIn("live version", out)
+
+    def test_ship_text_does_not_call_a_ship_live_or_a_release(self):
+        files = [REPO / "template/scripts/ship.sh", REPO / "template/commands/yo-ship.md", REPO / "template/commands/yo-status.md"]
+        for f in files:
+            t = f.read_text()
+            self.assertNotRegex(t, r"nothing live|is live\b|first release|work: \$\w+ live", str(f))
+        out = self.prompt("/yo-ship")["reason"]   # nothing to ship: the refusal says what is shipped
+        self.assertIn("nothing is shipped", out); self.assertNotIn("live", out)
+
+    def test_the_readme_says_ship_and_shipped(self):
+        t = (REPO / "README.md").read_text()
+        self.assertNotRegex(t, r"(?i)\breleas(e|es|ed|ing)\b|\blive\b")
+
+
+for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C108.__dict__]:
+    setattr(C108, _n, None)   # only the tests above belong to C-108
 
 
 if __name__ == "__main__":

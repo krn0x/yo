@@ -1,6 +1,6 @@
 ---
 disable-model-invocation: true
-description: Show the open thread, proposal, what is approved, what is ready to ship, and the live version (answered by the hook)
+description: Show the open thread, proposal, what is approved, what is ready to ship, and the shipped version (answered by the hook)
 ---
 /yo-statusThe hook reads the state.
 

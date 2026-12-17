@@ -1063,7 +1063,7 @@ CMD_STARTS = {   # the states the chart of section 7 lets a command start from
     "yo-build": "an approved change (a rework included), or `fix:` with a defect",
     "yo-try": "any state; an experiment runs alongside everything else",
     "yo-do": "any state with no unfinished build or release",
-    "yo-ship": "a tested build, or a release to roll back",
+    "yo-ship": "a tested build, or a ship to roll back",
     "yo-park": "every state, with text",
     "yo-status": "every state",
     "yo-stop": "every state while Yo is on",
@@ -2630,7 +2630,7 @@ def half_release(root):
     if not release_merge(root, cid):
         return ""
     tagged = git(root, "rev-parse", "--verify", "-q", f"refs/tags/{cid}").returncode == 0
-    head = f"The release of {cid} is half done: it is merged into {mb}{' and tagged' if tagged else ''}."
+    head = f"The ship of {cid} is half done: it is merged into {mb}{' and tagged' if tagged else ''}."
     if left_machine(root):
         return head + " Something may have left this machine, so it can't be taken back: /yo-ship finishes it, then /yo-ship roll back undoes it."
     return head + " Nothing has left this machine: /yo-ship finishes it, or /yo-ship undo it takes it back."
@@ -2662,7 +2662,7 @@ def stop_all(root, st):
         elif cmd == "yo-ship":
             half = half_release(root)
             br = current_branch(root) or "no branch (detached)"
-            out.append(f"Stopped /yo-ship {i}. " + (half or "Nothing was released; the build is still ready to ship. Next: /yo-ship.")
+            out.append(f"Stopped /yo-ship {i}. " + (half or "Nothing was shipped; the build is still ready to ship. Next: /yo-ship.")
                        + f" Your folder is on {br}.")
         elif cmd == "yo-do":
             job = c.get("job")
@@ -2705,7 +2705,7 @@ def baseline_fixed(root, vid):
     """A release passed its tests, so the failures the setup run recorded are fixed: the baseline no longer lists them."""
     if baseline(root)["state"] == "failed":
         (Path(root) / WORK / "baseline.txt").write_text(
-            f"# The test baseline: it passed when {vid} was released.\nresult: passed\nran: {time.strftime('%Y-%m-%d %H:%M')} (release of {vid})\n")
+            f"# The test baseline: it passed when {vid} was shipped.\nresult: passed\nran: {time.strftime('%Y-%m-%d %H:%M')} (ship of {vid})\n")
 
 
 def ship_done(root, st, vid, rollback_of=None):
@@ -2717,7 +2717,7 @@ def ship_done(root, st, vid, rollback_of=None):
         set_meta(root, old, status="rolled back" if rollback_of == old else "retired")
         if rollback_of == old:
             with open(item_path(root, old), "a") as f:
-                f.write(f"\n## Rolled back · {stamp()}\nThe live version went back to {L(vid)}.\n")
+                f.write(f"\n## Rolled back · {stamp()}\nThe shipped version went back to {L(vid)}.\n")
     st["live"] = vid
     if not rollback_of:
         st["candidate"] = None
@@ -3056,7 +3056,7 @@ def status_text(root, st):
         f"proposal:  {desc(st['proposal']) if st['proposal'] else 'none'}" + (f" (read the whole proposed spec: {SHOW_PROPOSAL})" if st['proposal'] else ""),
         f"approved, ready to build: {', '.join(f'{b} (fix)' if read_fm(item_path(root, b))[0].get('fixes') else f'{b} (rework)' if read_fm(item_path(root, b))[0].get('rework') else f'{b} (change)' for b in st['to_build']) or 'none'}",
         f"ready to ship: {desc(st['candidate']) if st['candidate'] else 'none'}",
-        f"live version:  {st['live'] or 'none'}" + (f" ({st['live']} is live; its folder was kept: {st['kept'][st['live']]})" if (st.get("kept") or {}).get(st["live"]) else ""),
+        f"shipped version: {st['live'] or 'none'}" + (f" ({st['live']} is shipped; its folder was kept: {st['kept'][st['live']]})" if (st.get("kept") or {}).get(st["live"]) else ""),
         version_line(root),
         *([f"worktree: {legacy_trees(root)[0]} is inside .yo/: {LEGACY_SAY}"] if legacy_trees(root) else []),
         f"experiment: {desc(st['try']) if st.get('try') else 'none open'}",
@@ -3680,7 +3680,7 @@ def on_prompt_inner(root, data):
             return context(f"[yo] Human reply under /{name} {i}; read it and do what it says: go on, change course, or stop. "
                            f"To stop, run `.yo/scripts/yo stop {i}` and say what you left as it was; never undo finished work. "
                            f"Say in one line what you understood; if it is unclear, ask one question and do nothing. "
-                           f"Before a release or a rollback that the sentence asks for, ask the human to confirm. "
+                           f"Before a ship or a rollback that the sentence asks for, ask the human to confirm. "
                            f"Reply recorded in {p.relative_to(root)}. Do not print a status line.")
         if cur.get("awaiting"):
             return reject(f"/{cur['cmd']} {cur['id']} is waiting for you. Say /{cur['cmd']} again with your answer, "
@@ -3720,7 +3720,7 @@ def on_prompt_inner(root, data):
         return context(f"[yo] /yo-do: an ad-hoc job outside this project.{resume} First write the exact actions as a short list, each with "
                        f"the place it writes (a folder, a remote), then do those and nothing more, in this turn: typing /yo-do was "
                        f"the yes. Anything beyond the list: report it, do not do it. Scratch work goes in {scratch}/. Never write to "
-                       f"this project ({root}), its .git included: pushing this project is a release step for /yo-ship, and changing "
+                       f"this project ({root}), its .git included: pushing this project is part of a ship, which /yo-ship runs, and changing "
                        f"it goes through /yo-propose. Never touch a protected path. Never edit SPEC.md, the product or Yo's records. "
                        f"Do not end with a status line." + related_line(root, t, args))
 
@@ -3807,7 +3807,9 @@ def on_prompt_inner(root, data):
                        f"`status: reviewed`. Never edit SPEC.md. If the proposal changes only what SPEC.md says and needs no change "
                        f"to the product (a wording fix, a Protect entry), add `--no-build` to `yo new`, and say in the reply that it "
                        f"has nothing to build. Your reply names {SHOW_PROPOSAL} first, as the way to read the whole proposed spec, "
-                       f"and only then gives a one-line summary; never point to the change file or its diff. "
+                       f"and only then gives a one-line summary, then a line of its own saying what comes next: the human types /yo-approved to take the proposal, "
+                       f"/yo-rejected to drop it, or /yo-propose again with notes to change it (say this in every reply, a revised proposal included); "
+                       f"never point to the change file or its diff. "
                        + header_ask(t) + REPLY_ORDER + " "
                        + (SPLIT_NOTE.format(t=t) + " Then draft from the thread the message belongs to. " if args else
                           "If the human says \"same thread\" after a split, run `.yo/scripts/yo join`. ")
@@ -3932,24 +3934,24 @@ def on_prompt_inner(root, data):
         first = st["live"] if st["live"] and not r else None   # the first release: nothing earlier to go back to
         half = half_release(root)
         if not cand and not back and not first and not half:
-            return reject("Nothing to ship: no build has passed its tests, and nothing is live. "
+            return reject("Nothing to ship: no build has passed its tests, and nothing is shipped. "
                           "Type /yo-build first.")
         v = cand or st["live"]
         options = []
         if cand:
-            options.append(f"ship the candidate {cand}: run `.yo/scripts/ship.sh` after stating what ships (the spec delta since the last release tag)")
+            options.append(f"ship the candidate {cand}: run `.yo/scripts/ship.sh` after stating what ships (the spec delta since the last ship)")
             number = release_version(root)
             if number:
-                options.append(f"this is Yo itself, so the release carries a version number: {number} unless the sentence names one, such "
+                options.append(f"this is Yo itself, so this ship carries a version number: {number} unless the sentence names one, such "
                                f"as `/yo-ship 1.0`, which is also the go-ahead to ship (then run `.yo/scripts/ship.sh 1.0`). Name the "
-                               f"version before you release")
+                               f"version before you ship")
         if back:
-            options.append(f"roll back: live {back[0]} goes back to {back[1]}, by `.yo/scripts/ship.sh rollback`")
+            options.append(f"roll back: shipped {back[0]} goes back to {back[1]}, by `.yo/scripts/ship.sh rollback`")
         if first:
-            options.append(f"undo the first release (only if the sentence asks to roll back or undo): {first} is the first release, so there "
+            options.append(f"undo the first ship (only if the sentence asks to roll back or undo): {first} is the first change shipped, so there "
                            f"is no earlier version to go back to. Say that in plain words, then offer the undo. Run "
                            f"`.yo/scripts/ship.sh undo-first --show` to name the commit the main branch would go back to (the one "
-                           f"before the release merge) with its message. Because this rewrites the main branch and removes the release "
+                           f"before the ship's merge) with its message. Because this rewrites the main branch and removes its "
                            f"tag {first}, ask the human to confirm and stop; only when they say yes (by /yo-ship again) run "
                            f"`.yo/scripts/ship.sh undo-first`. No other tag is touched")
         extra = ("Read the human's sentence, if any, and do what it says. Options: " + "; or ".join(options) + ". "
@@ -3979,7 +3981,7 @@ def on_prompt_inner(root, data):
         save(root, st)
         log(root, sid, name, v, "accepted", prompt)
         also = f", {item_path(root, back[0]).relative_to(root)}" if back and cand else ""
-        return context(f"[yo] Release {v}.{resume} {extra} Steps live in .yo/RUNBOOK.md. Record the spec delta, documents and "
+        return context(f"[yo] Ship {v}.{resume} {extra} Steps live in .yo/RUNBOOK.md. Record the spec delta, documents and "
                        f"rollback notes in the Ship section of {rec.relative_to(root)}. May write: dist/ release/ reports/, "
                        f"{rec.relative_to(root)}{also}. The script marks it live; do not edit state.")
     return None
@@ -4657,7 +4659,7 @@ def judge_tool(root, data):
 
 WELCOME = ("Yo is on: you shape SPEC.md with Claude, and Claude builds and ships from it.\n"
            "Talk with /yo. When an idea is ready, /yo-propose drafts it and /yo-approved puts it in SPEC.md.\n"
-           "/yo-build makes it, /yo-ship releases it. /yo-status shows where you are; /yo-exit turns Yo off.")
+           "/yo-build makes it, /yo-ship ships it. /yo-status shows where you are; /yo-exit turns Yo off.")
 INTRO = ("Welcome the human once: put these three lines word for word as ordinary text below the yo mark, "
          "or, when your reply opens with the thread header, right after that header block:\n" + WELCOME)
 RELAY_OPEN, RELAY_CLOSE = "<<<yo-relay", "yo-relay>>>"
@@ -4883,7 +4885,7 @@ def cmd_statusline():
     cur = st["current"]
     if cur and cur["cmd"] == "yo-try":   # an experiment turn: show what it runs alongside
         cur = long_running(st)
-    # Yo │ doing now │ <thread> │ trying: <name> │ waiting for you │ live (SPEC section 8). Changes by number only.
+    # Yo │ doing now │ <thread> │ trying: <name> │ waiting for you │ shipped (SPEC section 8). Changes by number only.
     if cur:
         num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""
         doing = {"yo": "talking", "yo-propose": "proposing", "yo-rework": "proposing a rework", "yo-do": "doing a job", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
@@ -4912,7 +4914,7 @@ def cmd_statusline():
         waiting = "not set up: say /yo"
     else:
         waiting = "nothing waiting"
-    parts = ["Yo", doing] + ([st["thread"]] if st.get("thread") else []) + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"live {st['live'] or '-'}"]
+    parts = ["Yo", doing] + ([st["thread"]] if st.get("thread") else []) + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"shipped {st['live'] or '-'}"]
     n_open = sum(gap_counts(root)[0].values())
     if n_open:
         parts.append(f"{n_open} gap{'' if n_open == 1 else 's'} open")

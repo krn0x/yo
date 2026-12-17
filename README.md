@@ -62,8 +62,11 @@ Everything you discuss or do with Yo leaves a note, and Yo links the notes with 
 - **Experiments:** what was tried and what it found.
 - **Parked ideas**, and **knowledge notes** from the first audit.
 - **`SPEC.md`**, which links to every change that shaped it.
+- **Commands and paths:** a note for each command, and one for each change that lists its path from the first question to the ship.
 
-With each `/yo`, `/yo-propose` and `/yo-build`, Claude gets a short map of related notes: found by what you name and the words you use, followed two links out, each with how it ended. It opens what matters, and names its source when you ask about the past. It matches words, not meaning, so it can miss things you describe differently.
+Every command you type is also written as one plain-English line in a ledger, which you read with `yo log`. Each new thread links to the one before it, so the threads form a chain.
+
+With each `/yo`, `/yo-propose` and `/yo-build`, Claude gets a short map of related notes: found by what you name and the words you use, followed two links out, each with how it ended. When a session starts, Claude also gets a short summary of where the last thread left off. When it needs more, `yo find <words>` prints five one-line cards. None of this adds tokens to an ordinary turn. Claude opens what matters, and names its source when you ask about the past. It matches words, not meaning, so it can miss things you describe differently.
 
 Open `.yo/` as an [Obsidian](https://obsidian.md) vault to see the whole graph. It stays on your machine: `.yo/` is never committed.
 
@@ -86,12 +89,12 @@ Inside Claude Code, every message starts with one of these:
 | `/yo-ship` | Tests, merges, tags and tidies the build branch. A release that stops partway can be finished or taken back. `/yo-ship roll it back` returns to the previous version; after a first release, Yo offers to undo it. |
 | `/yo-try <text>` | Runs an experiment in its own folder beside the project (`<project>-yo-trees`), kept until you end it; results go to `<project>-yo-out`. |
 | `/yo-do <what>` | A one-off job outside the project; Claude lists the actions first. |
-| `/yo-park-it <text>` | Saves an idea for later; with no text, parks the conversation. |
+| `/yo-park <text>` | Saves an idea for later. |
 | `/yo-status` | Where things stand. |
 | `/yo-stop` | Ends whatever command is running or waiting, so you are never stuck. It undoes nothing. |
 | `/yo-exit` | Turns Yo off; `/yo` turns it back on. |
 
-In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo --version`, `yo show-proposal`, `yo gaps`, `yo history` and `yo uninstall`.
+In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo --version`, `yo show-proposal`, `yo gaps`, `yo history`, `yo log`, `yo find` and `yo uninstall`.
 
 ## Good to know
 

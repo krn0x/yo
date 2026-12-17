@@ -569,9 +569,32 @@ def related(root, item, message):
         return ""
 
 
+MAINTAINER_ORIGIN = re.compile(r"^(?:https?://(?:[^@/]+@)?|ssh://git@|git@)github\.com[:/]krn0x/yo(?:\.git)?/?$", re.I)
+
+
+def internals_shown(root):
+    """C-107: Yo's workings are shown only in the maintainer's own install: `origin` is github.com/krn0x/yo (the git user
+    does not count). No remote, or any error, means hidden. No model."""
+    try:
+        r = git(root, "remote", "get-url", "origin")
+        return r.returncode == 0 and bool(MAINTAINER_ORIGIN.match(r.stdout.strip()))
+    except Exception:
+        return False
+
+
 def related_line(root, item, message):
+    """What every `/yo`-family context ends with (SPEC section 9): the Internals word, then the see-also map. The map is
+    optional extra information and is dropped silently when there is none; nothing here may break a turn."""
+    shown = internals_shown(root)
+    word = ("\nInternals: shown." if shown else
+            "\nInternals: hidden. Say nothing about how Yo works inside (ledger, notes, index, search, hooks, files in .yo/) "
+            "unless the human asks directly how Yo works or why something just happened.")
     r = related(root, item, message)
-    return f"\nrelated:\n{r}\nOpen the ones that bear on this with `.yo/scripts/yo show <name>`." if r else ""
+    if not r:
+        return word
+    return (f"{word}\nrelated:\n{r}\nSee-also only: use it if it helps and matters, never first and never as proof; the live "
+            "files win. Name only sources the human knows (their commands and results, conversations, what was said, the "
+            "status line, dates), never this material.")
 
 
 # ---------------------------------------------------------------- gap register and thread records (SPEC section 10)

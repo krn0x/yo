@@ -2482,6 +2482,64 @@ for _n in [n for n in vars(Flow) if n.startswith("test_")]:
     setattr(RecallC092, _n, None)   # only the tests above belong to recall
 
 
+class SeeAlsoC107(Flow):   # C-107: recall material is see-also, never worse than without; Yo's workings stay hidden
+    def ctx(self, text="/yo what about sandboxes"):
+        return self.prompt(text)["hookSpecificOutput"]["additionalContext"]
+
+    def origin(self, url):
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=self.d, capture_output=True)
+        if url:
+            subprocess.run(["git", "remote", "add", "origin", url], cwd=self.d, check=True, capture_output=True)
+
+    def test_internals_shown_only_for_the_maintainers_origin_whatever_the_git_user(self):
+        for url in ("https://github.com/krn0x/yo.git", "https://github.com/krn0x/yo", "git@github.com:krn0x/yo.git",
+                    "ssh://git@github.com/krn0x/yo.git"):
+            self.origin(url)
+            self.assertIn("Internals: shown", self.ctx(), url)
+            self.close_thread()
+        for url in ("https://github.com/someone/yo.git", "https://github.com/krn0x/yo-fork.git", "https://github.com/krn0x/yo2",
+                    "https://example.com/krn0x/yo.git", "/home/x/yo", ""):
+            self.origin(url)
+            c = self.ctx()
+            self.assertIn("Internals: hidden", c, url)
+            self.assertNotIn("Internals: shown", c)
+            self.close_thread()
+        subprocess.run(["git", "config", "user.name", "krn0x"], cwd=self.d, check=True)   # the user name does not count
+        self.origin("https://github.com/other/yo.git")
+        self.assertIn("Internals: hidden", self.ctx())
+
+    def test_the_map_is_see_also_and_a_missing_or_broken_map_changes_nothing_else(self):
+        for victim in (".yo/LEDGER.txt", ".yo/INDEX.txt"):   # missing material: the turn is accepted, with no map
+            p = self.d / victim
+            if p.exists():
+                p.unlink()
+        c = self.ctx("/yo zzzz qqqq nothing like it")           # no history yet: no map, no see-also line, just the word
+        self.assertIn("Internals:", c)
+        self.assertNotIn("related:", c)
+        self.assertNotIn("See-also only", c)
+        self.assertNotIn("Open the ones that bear on this", c)
+        self.close_thread()
+        self.prompt("/yo a sandbox for trials"); self.newp("Trials run in a sandbox"); self.hook("stop")
+        self.close_thread(); self.hook("stop")
+        c = self.ctx("/yo what about the sandbox")
+        self.assertIn("related:", c)
+        self.assertIn("See-also only", c)
+        self.assertNotIn("Open the ones that bear on this", c)
+
+    def test_the_texts_claude_reads_say_see_also_with_no_order_of_recall(self):
+        root = Path(__file__).resolve().parent.parent
+        for f in ("template/rules.template.md", "template/commands/yo.md"):
+            t = (root / f).read_text()
+            self.assertIn("see-also", t.lower(), f)
+            self.assertNotIn("in this order", t, f)
+            self.assertNotIn("not in Yo's records", t, f)
+            self.assertIn("Internals", t, f)
+            self.assertIn("never name the ledger", t.lower(), f)
+
+for _n in [n for n in vars(Flow) if n.startswith("test_")]:
+    setattr(SeeAlsoC107, _n, None)
+
+
 class Docs(unittest.TestCase):   # C-074: the texts Yo installs match SPEC.md
     def cmds(self):
         import importlib.machinery, importlib.util

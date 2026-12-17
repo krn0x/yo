@@ -2,7 +2,7 @@
 
 **We humans are bad at telling AI what we want, and AI is bad at guessing it.**
 
-We ramble, and expect AI to make sense of it all and use each piece in the right place at the right time. It doesn't. It guesses, forgets and runs ahead. Soon nobody knows what was agreed, what changed or why, and tokens burn on old conversation. There are plenty of tools for this, all still evolving, but none that governs the whole journey from idea to experiment to release.
+We ramble, and expect AI to make sense of it all and use each piece in the right place at the right time. It doesn't. It guesses, forgets and runs ahead. Soon nobody knows what was agreed, what changed or why, and tokens burn on old conversation. There are plenty of tools for this, all still evolving, but none that governs the whole journey from idea to experiment to a shipped change.
 
 **Yo does.** It gives you and Claude a defined way to work together. Talk, propose, approve, experiment, build, ship: each is a command, and Claude can do only what that command allows. What you agree on lives in one file, `SPEC.md`, and Claude builds from it. A knowledge graph links what you discuss and do, so Claude can find it again and show where it came from. Yo even tells you when it's safe to `/clear`.
 
@@ -36,7 +36,7 @@ Bring any project, with or without a spec. On your first `/yo`, Claude reads the
 
 It never picks a side or restructures your spec. You answer a few short questions, and `/yo-propose` drafts the first change: a new `SPEC.md` if you had none.
 
-## From idea to release
+## From idea to a shipped change
 
 ```
 /yo let's cache the search results
@@ -52,12 +52,14 @@ It never picks a side or restructures your spec. You answer a few short question
 
 *(An illustration; the wording is Claude's.)*
 
+Ship is Yo's last step, and the status line shows its result as `shipped C-n`. Whether a shipped change then runs somewhere is your project's own step, unless its spec lists a deploy command for Yo to run.
+
 ## The knowledge graph
 
 Everything you discuss or do with Yo leaves a note, and Yo links the notes with `[[wikilinks]]`. Scripts write and link them as you work, with no model and nothing for you to maintain.
 
 - **Threads:** your messages and Claude's replies.
-- **Changes** (`C-n`): each proposal and its diff to `SPEC.md`, then its approval or rejection, build and release.
+- **Changes** (`C-n`): each proposal and its diff to `SPEC.md`, then its approval or rejection, build and ship.
 - **Jobs** (`/yo-do`): what you asked, which files were written and which commands ran. A command is kept as typed, so keep passwords out of it.
 - **Experiments:** what was tried and what it found.
 - **Parked ideas**, and **knowledge notes** from the first audit.
@@ -80,13 +82,13 @@ Inside Claude Code, every message starts with one of these:
 
 | Command | What it does |
 |---|---|
-| `/yo <message>` | Talk it through. Claude reads, but changes nothing. It is answered during a build or release too, which stays as it is. |
+| `/yo <message>` | Talk it through. Claude reads, but changes nothing. It is answered during a build or ship too, which stays as it is. |
 | `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. |
 | `/yo-rework <what and why>` | A better way to build what the spec already says, with no spec change. Claude may decline it, naming the spec line it would break. You approve it once with `/yo-approved`; the build touches only its scope and never `SPEC.md`. |
 | `/yo-approved` | Applies it to `SPEC.md` (or, for a rework, queues it). Only you can do this. |
 | `/yo-rejected [reason]` | Turns it down, and remembers why. |
 | `/yo-build` | Builds the approved change in its own folder beside your project (`<project>-yo-trees`), leaving yours untouched, and tests it; results go to `<project>-yo-out`, which Yo never removes; read it with `git diff main...build/C-n`. `/yo-build fix: <defect>` fixes something that breaks the spec. |
-| `/yo-ship` | Tests, merges, tags and tidies the build branch. A release that stops partway can be finished or taken back. `/yo-ship roll it back` returns to the previous version; after a first release, Yo offers to undo it. |
+| `/yo-ship` | Tests, merges, tags and tidies the build branch. A ship that stops partway can be finished or taken back. `/yo-ship roll it back` returns to the previous version; after the first change shipped, Yo offers to undo it. |
 | `/yo-try <text>` | Runs an experiment in its own folder beside the project (`<project>-yo-trees`), kept until you end it; results go to `<project>-yo-out`. |
 | `/yo-do <what>` | A one-off job outside the project; Claude lists the actions first. |
 | `/yo-park <text>` | Saves an idea for later. |
@@ -98,9 +100,9 @@ In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo
 
 ## Good to know
 
-- **Tests gate releases.** Yo does not ship while your tests fail.
+- **Tests gate shipping.** Yo does not ship while your tests fail.
 - **Tests run in view.** When you approve a project's setup, Claude runs your tests right then, where you can watch them. Until they end you can talk with `/yo` and check `/yo-status`, but approving, building and shipping wait, and `/yo-stop` ends the run. A long run moves to the background after a minute and a half, and the status line shows it. Failures are recorded, not blocking: Yo still refuses to ship a build that fails.
-- **Long builds and releases.** When a build or release waits on a run of hours (a back-test), Claude starts it in view, then declares it with `.yo/scripts/yo background "<what>" <pid>`. While it runs the command is not waiting for you: the status line reads `building C-n, <what> running` and `/yo-status` says what runs and since when. `/yo-stop` ends the run with the command. Yo sets no time limit.
+- **Long builds and ships.** When a build or ship waits on a run of hours (a back-test), Claude starts it in view, then declares it with `.yo/scripts/yo background "<what>" <pid>`. While it runs the command is not waiting for you: the status line reads `building C-n, <what> running` and `/yo-status` says what runs and since when. `/yo-stop` ends the run with the command. Yo sets no time limit.
 - **Stale setup notes.** When a file the setup was learned from changes, the status line says `setup notes out of date: say /yo`. If the review finds nothing to change, Claude runs `.yo/scripts/yo refresh-sources` and it is done in one step: no proposal, no approval. `yo init` allows exactly that command in Claude Code's settings; if it is refused all the same, type `! .yo/scripts/yo refresh-sources`.
 - **New topics.** You never repeat a message to start a new thread: when it is clearly about something else, Claude parks the old thread, opens a new one and says so. Say "same thread" to undo that.
 - **A build that waits to ship.** Building again before you ship puts the waiting build's work into the new one first, so replacing it loses nothing.

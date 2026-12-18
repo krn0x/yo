@@ -7,6 +7,8 @@ argument-hint: [notes]
 
 The hook confirmed an open thread; its name is in the `[yo]` context line. When the notes are clearly about something else than the thread, run `.yo/scripts/yo split <thread> <new-name>` first, say in one line which thread was parked, and draft from the new one; "same thread" means run `.yo/scripts/yo join`.
 
+**A stopped build comes first.** When the `[yo]` line says a stopped build is queued, ask its question with the AskUserQuestion tool, exactly as given, before drafting or revising anything. The hook reads the answer and drops the build itself. After a Yes, say which build was dropped, and say so too if `SPEC.md` still holds text that only the dropped change asked for. After a No, a closed question, or when the tool is not available, draft nothing: say the build stays stopped and queued, and that `/yo-build` continues it.
+
 1. Copy `SPEC.md` into the thread's `code/` as `<thread>-SPEC.txt` (plain text, so it stays out of the graph) and edit the copy. A proposal may contain any number of changes.
 2. Run `.yo/scripts/yo new C --from <thread> --title "<intent, one line>"`, then `.yo/scripts/yo diff <C> <edited copy>`. The proposal is a new change, `C-n`.
    `diff` also adds this proposal's `- [[C-n]] <intent>` line to the Approvals list in `SPEC.md`; do not add it yourself.

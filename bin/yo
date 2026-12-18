@@ -642,7 +642,7 @@ def gap_changes(root):
         if kind_of(root, i) != "C":
             continue
         m, body = read_fm(item_path(root, i))
-        if m.get("setup") == "yes" or m.get("status") in ("withdrawn", "rejected", "superseded"):
+        if m.get("setup") == "yes" or m.get("status") in ("withdrawn", "rejected", "superseded", "dropped"):
             continue
         im = re.search(r"(?m)^Intent:\s*(.*)$", body)
         out.append((i, m.get("status", ""), m.get("title", "") + " " + (im.group(1) if im else "")))
@@ -2655,6 +2655,7 @@ def stop_all(root, st):
         if cmd == "yo-build":
             if i and item_path(root, i).exists():
                 set_meta(root, i, status="failed")
+                log(root, None, "yo-build", i, "stopped", "stopped by yo-stop")
             n = len(build_files(root, i))
             left = (f" Your own folder is untouched; the build's folder {build_tree(root, i)} is kept, with {n} uncommitted file(s)."
                     if (build_tree(root, i) / ".git").exists() else " Nothing it wrote was removed.")
@@ -2699,6 +2700,105 @@ def stop_all(root, st):
         half = half_release(root)
         return "Nothing is running." + (f" {half}" if half else "")
     return "\n".join(out + ["If Claude is still working, press Esc: /yo-stop does not stop its turn or work already started in the background."])
+
+
+# ---- a stopped build is settled before a proposal is drafted (SPEC section 6, /yo-propose)
+
+DROP_HEADER = "Stopped build"
+DROP_HELD = ("Nothing is drafted while the question about the stopped build has no Yes: the build stays stopped and queued, "
+             "and /yo-build still continues it. /yo-propose asks again.")
+
+
+def stopped_builds(root, st):
+    """Queued builds whose last run was stopped (by /yo-stop or in words). A build that only failed, or waits for an answer,
+    is not one. log.tsv has the runs and the stops; a /yo-stop from before Yo had this question is read from the reply it
+    gave, which HISTORY.txt kept."""
+    def read(name):
+        try:
+            return (Path(root) / WORK / name).read_text(errors="replace")
+        except OSError:
+            return ""
+    said = {}   # minute -> the builds a /yo-stop reply named then
+    for when, head, body in re.findall(r"(?ms)^── (\d{4}-\d\d-\d\d \d\d:\d\d) · ([^\n]*)\n(.*?)(?=^── |\Z)", read("HISTORY.txt")):
+        if head == "Yo":
+            said.setdefault(when, set()).update(re.findall(r"(?m)^\W*Stopped /yo-build (C-\d+):", body))
+    stopped = {}   # build -> what happened to it last, in the order of the log
+    for l in read("log.tsv").splitlines():
+        f = l.split("\t")
+        if len(f) < 5:
+            continue
+        if f[2] == "yo-build" and f[4] in ("accepted", "continued", "stopped"):
+            stopped[f[3]] = f[4] == "stopped"
+        elif f[2] == "yo-stop":
+            try:
+                at = datetime.datetime.fromisoformat(f[0])
+            except ValueError:
+                continue
+            for later in (0, 1):   # the reply is written just after the line, maybe in the next minute
+                for i in said.get((at + datetime.timedelta(minutes=later)).strftime("%Y-%m-%d %H:%M"), ()):
+                    stopped[i] = True
+    return [b for b in st["to_build"] if stopped.get(b) and status_of(root, b) == "failed"]
+
+
+def drop_question(root, builds):
+    """The one yes/no question, word for word: the hook accepts only this one, so the human reads what a Yes does."""
+    named = " and ".join(f"{b} \"{read_fm(item_path(root, b))[0].get('title', b)}\"" for b in builds)
+    them = "it" if len(builds) == 1 else "them"
+    one = "a stopped build" if len(builds) == 1 else "stopped builds"
+    return {"question": f"There is {one}: {named}. Take {them} off the to-build queue and draft the proposal?",
+            "header": DROP_HEADER, "multiSelect": False,
+            "options": [{"label": "Yes", "description": f"Drop {them} and draft the proposal now"},
+                        {"label": "No", "description": f"Keep {them} queued; nothing is drafted"}]}
+
+
+def drop_guard(root, st, tool, ti):
+    """While the question has no Yes, only that exact question may be asked, and nothing may be drafted."""
+    ask = st.get("drop_ask")
+    if not ask or st.get("off"):
+        return None
+    if tool == "AskUserQuestion":
+        if ti.get("questions") == [ask["question"]] and not ti.get("answers"):
+            return None
+        return ("Ask exactly this one question and nothing else, with no answer filled in: "
+                + json.dumps({"questions": [ask["question"]]}, ensure_ascii=False))
+    path = ti.get("file_path") or ti.get("notebook_path")
+    if tool in WRITE_TOOLS and path and "/.yo/" in "/" + Path(path).as_posix():
+        return DROP_HELD
+    return None
+
+
+def on_posttool(root, data):
+    """The human answered Claude Code's question prompt: the hook reads the choice and drops the builds itself."""
+    st = load(root)
+    ask = st.get("drop_ask")
+    if not ask or st.get("off") or data.get("tool_name") != "AskUserQuestion":
+        return None
+    q = ask["question"]
+    if (data.get("tool_input") or {}).get("questions") != [q]:
+        return None
+    res = data.get("tool_response")
+    answer = ((res if isinstance(res, dict) else {}).get("answers") or {}).get(q["question"])
+    if answer != "Yes":
+        note = "[yo] Not a Yes: draft nothing and revise nothing. Say in one line that the build stays stopped and queued, and that /yo-build continues it."
+        thread_yo(root, st, f"Asked about the stopped build {', '.join(ask['builds'])}: not a Yes, so it stays queued and nothing is drafted.")
+        log(root, data.get("session_id"), "yo-propose", st.get("thread"), "kept", "stopped build kept")
+    else:
+        for b in ask["builds"]:
+            set_meta(root, b, status="dropped")
+            with open(item_path(root, b), "a") as f:
+                f.write(f"\n## Dropped · {stamp()}\nThe human gave this stopped build up for a new proposal (/yo-propose). "
+                        "Its folder, branch and outputs are kept.\n")
+            log(root, data.get("session_id"), "yo-propose", b, "dropped", "stopped build dropped")
+        st["to_build"] = [b for b in st["to_build"] if b not in ask["builds"]]
+        st["drop_ask"] = None
+        save(root, st)
+        make_index(root)
+        names = ", ".join(ask["builds"])
+        thread_yo(root, st, f"Yes: {names} dropped from the to-build queue.")
+        note = (f"[yo] Yes: {names} marked dropped and off the to-build queue (folder, branch and outputs kept; SPEC.md not touched). "
+                f"Now draft the proposal, in this turn. Say in your reply that {names} was dropped. When SPEC.md still holds text that "
+                "only a dropped change asked for (its diff is in its change file), say so in your reply.")
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
 
 
 def baseline_fixed(root, vid):
@@ -3581,6 +3681,9 @@ def on_prompt_inner(root, data):
         log(root, sid, name, None, "rejected", prompt)
         return block(st, f"/{name} isn't a Yo command, so I didn't run it. Try " + CMD_LIST + "." + hint())
     cur = st["current"]
+    if st.get("drop_ask"):   # a new message: an unanswered question is over, and it dropped nothing
+        st["drop_ask"] = None
+        save(root, st)
 
     def reject(msg):
         log(root, sid, name, None, "rejected", prompt)
@@ -3794,7 +3897,18 @@ def on_prompt_inner(root, data):
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
-        return context(f"[yo] Draft one proposal from open thread {t} (.yo/threads/{t}/{t}.md).{resume} Copy SPEC.md to "
+        gone = stopped_builds(root, st)
+        first = ""
+        if gone:
+            q = drop_question(root, gone)
+            st["drop_ask"] = {"builds": gone, "question": q}
+            save(root, st)
+            first = ("FIRST, before you draft, revise or write anything: a stopped build is queued. Ask the human with the "
+                     "AskUserQuestion tool, exactly this input and nothing else: " + json.dumps({"questions": [q]}, ensure_ascii=False)
+                     + ". The hook reads the answer and does the dropping itself; do what it then says. If the question is closed "
+                     "without an answer, or the tool is not available, draft nothing and say the build stays stopped and queued. "
+                     "After a Yes: ")
+        return context(f"[yo] {first}Draft one proposal from open thread {t} (.yo/threads/{t}/{t}.md).{resume} Copy SPEC.md to "
                        f".yo/threads/{t}/code/{t}-SPEC.txt, edit the copy, then run "
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'}. "
@@ -4573,6 +4687,10 @@ def on_pretool(root, data):
 
 def judge_tool(root, data):
     st = load(root)
+    why = drop_guard(root, st, data.get("tool_name") or "", data.get("tool_input") or {})
+    if why:
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": banner(f"✗ {why}")}}
     if st.get("relay"):
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": banner("✗ This turn only repeats Yo's answer: no tools.")}}
@@ -4773,7 +4891,7 @@ def cmd_hook(ev):
                     print(json.dumps(relay({"_text": st["relay"], "_plain": False}, refused_text=True)))
                     return
         was_off = bool(load(root).get("off"))
-        out = {"prompt": on_prompt, "pretool": on_pretool, "stop": on_stop}[ev](root, data)
+        out = {"prompt": on_prompt, "pretool": on_pretool, "posttool": on_posttool, "stop": on_stop}[ev](root, data)
         if ev == "prompt":
             st1 = load(root)
             if not (was_off and st1.get("off")):   # history only while Yo is on, the exit and the return included
@@ -5079,6 +5197,7 @@ def migrate(root):
 
 HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", None, "pretool"),   # every tool: file writes are path-checked, relays and self-started Yo commands refused
+         ("PostToolUse", "AskUserQuestion", "posttool"),   # the human's answer about a stopped build (SPEC section 6)
          ("Stop", None, "stop")]
 DENY = ["Edit(/.yo/state.json)", "Edit(/.yo/log.tsv)", "Edit(/.yo/INDEX.txt)", "Edit(/.yo/INDEX.md)", "Edit(/.yo/HISTORY.txt)", "Edit(/.yo/PROPOSED-SPEC.md)", "Edit(/.yo/SPEC.md)", "Edit(/.yo/config.json)",
         "Edit(/.yo/INDEX-FULL.txt)", "Edit(/.yo/LEDGER.txt)", "Edit(/.yo/flow/**)", "Edit(/.yo/sections/**)",
@@ -6513,6 +6632,8 @@ def main(argv):
             return
         if not st["current"] or st["current"]["cmd"] != "yo-propose":
             die("proposals are drafted only under /yo-propose")
+        if st.get("drop_ask"):
+            die(DROP_HELD)
         nobuild = "--no-build" in a   # a change to what SPEC.md says only: done on approval, never built (SPEC section 6)
         a = [x for x in a if x != "--no-build"]
         opts = dict(zip(a[1::2], a[2::2]))
@@ -6530,6 +6651,8 @@ def main(argv):
         save(root, st)
         print(f"{p} {item_path(root, p).relative_to(root)}" + ("  (build: none: approving it marks it done, nothing to build)" if "build" in extra else ""))
     elif c == "diff":
+        if st.get("drop_ask"):
+            die(DROP_HELD)
         new_text = Path(a[1]).read_text()
         d = write_diff(root, a[0], new_text)
         if d is None:
@@ -6567,6 +6690,8 @@ def main(argv):
     elif c == "revise":   # a live proposal is revised in place and keeps its number (SPEC section 6)
         if not st["current"] or st["current"]["cmd"] != "yo-propose":
             die("proposals are revised only under /yo-propose")
+        if st.get("drop_ask"):
+            die(DROP_HELD)
         pid = a[0] if a else ""
         if not pid or st["proposal"] != pid or read_fm(item_path(root, pid))[0].get("status") != "proposed":
             die(f"{pid or 'a change'} is not the live proposal: only a live, unapproved proposal is revised; use `yo new C` after a rejection or for a different idea")

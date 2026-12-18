@@ -3370,5 +3370,99 @@ for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C108.__dict
     setattr(C108, _n, None)   # only the tests above belong to C-108
 
 
+class C109(Flow):   # C-109: /yo-propose asks yes/no about a stopped build; yes drops it and drafts, no drafts nothing
+    def queued(self):
+        """A build in the queue, its first turn running; then a thread is opened to propose from."""
+        self.prompt("/yo-build fix: cache it")
+
+    def stopped(self, how="/yo-stop"):
+        self.queued()
+        if how == "/yo-stop":
+            self.prompt("/yo-stop")
+        else:
+            self.run_cl("stop", "C-001")
+        self.prompt("/yo something else"); self.hook("stop")
+
+    def propose(self):
+        return self.prompt("/yo-propose")["hookSpecificOutput"]["additionalContext"]
+
+    def question(self): return self.state()["drop_ask"]["question"]
+
+    def answer(self, label):
+        q = self.question()
+        data = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [q]}}
+        self.assertIsNone(self.hook("pretool", **data))
+        res = {"questions": [q], "answers": {q["question"]: label}}
+        return self.hook("posttool", tool_response=res, **data)["hookSpecificOutput"]["additionalContext"]
+
+    def refused(self):
+        r = subprocess.run([sys.executable, str(self.cl), "new", "C", "--from", self.state()["thread"], "--title", "t"],
+                           cwd=self.d, capture_output=True, text=True)
+        return r.returncode != 0 and "Nothing is drafted" in r.stderr + r.stdout
+
+    def test_nothing_is_drafted_until_the_answer_is_yes_and_yes_drops_the_build(self):
+        self.stopped()
+        spec = (self.d / "SPEC.md").read_text()
+        self.assertIn("AskUserQuestion", self.propose())
+        self.assertIn('C-001 "cache it"', self.question()["question"])
+        self.assertTrue(self.refused())
+        self.assertTrue(self.deny(f".yo/threads/{self.state()['thread']}/code/x.txt"))
+        for bad in ({"questions": [dict(self.question(), question="Go on?")]},
+                    {"questions": [self.question()], "answers": {self.question()["question"]: "Yes"}}):   # never answered for the human
+            o = self.hook("pretool", tool_name="AskUserQuestion", tool_input=bad)
+            self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.state()["to_build"], ["C-001"])
+        self.assertIn("C-001 marked dropped", self.answer("Yes"))
+        self.assertEqual(self.state()["to_build"], [])
+        self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "dropped")
+        self.assertEqual((self.d / "SPEC.md").read_text(), spec)
+        self.assertFalse(self.refused())
+        self.prompt("/yo-rejected no")                                          # it stays dropped
+        self.assertEqual(self.state()["to_build"], [])
+        self.assertNotIn("AskUserQuestion", self.propose())
+
+    def test_no_or_a_closed_question_keeps_the_build_queued(self):
+        self.stopped("in words")
+        self.propose()
+        self.assertIn("draft nothing", self.answer("No"))
+        self.assertTrue(self.refused())
+        self.assertEqual(self.state()["to_build"], ["C-001"])
+        self.hook("stop")
+        self.assertIn("AskUserQuestion", self.propose())                        # closed without an answer: asked again next time
+        self.hook("stop")
+        self.assertIn("[[C-001]]", self.prompt("/yo-build")["hookSpecificOutput"]["additionalContext"])
+        self.assertIsNone(self.state()["drop_ask"])
+
+    def test_a_build_that_failed_or_waits_is_not_asked_about(self):
+        self.queued()
+        self.hook("stop")                                                       # waiting for an answer
+        self.prompt("/yo hm"); self.assertTrue(self.blocked(self.prompt("/yo-propose")))   # as before, no question
+        self.assertIsNone(self.state().get("drop_ask"))
+        self.prompt("/yo-build go on"); self.run_cl("build-done", "C-001", "fail")
+        self.prompt("/yo-stop")                                                 # nothing was running
+        self.prompt("/yo hm"); self.assertNotIn("AskUserQuestion", self.propose())
+
+    def test_a_retry_that_fails_without_a_stop_is_not_asked_about(self):
+        self.stopped()
+        self.prompt("/yo-build"); self.run_cl("build-done", "C-001", "fail")
+        self.prompt("/yo hm"); self.assertNotIn("AskUserQuestion", self.propose())
+
+    def test_a_build_stopped_before_yo_had_the_question_counts(self):
+        self.stopped()
+        log = self.d / ".yo/log.tsv"                                            # an older Yo wrote no line for the build
+        log.write_text("".join(l for l in log.read_text().splitlines(True) if "stopped by yo-stop" not in l))
+        self.assertIn("AskUserQuestion", self.propose())
+
+    def test_the_hook_is_installed_and_the_texts_say_it(self):
+        s = json.loads((self.d / ".claude/settings.local.json").read_text())
+        self.assertEqual(s["hooks"]["PostToolUse"][0]["matcher"], "AskUserQuestion")
+        for f in ("template/commands/yo-propose.md", "template/rules.template.md"):
+            self.assertIn("AskUserQuestion", (REPO / f).read_text(), f)
+
+
+for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C109.__dict__]:
+    setattr(C109, _n, None)   # only the tests above belong to C-109
+
+
 if __name__ == "__main__":
     unittest.main()

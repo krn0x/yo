@@ -83,7 +83,7 @@ Inside Claude Code, every message starts with one of these:
 | Command | What it does |
 |---|---|
 | `/yo <message>` | Talk it through. Claude reads, but changes nothing. It is answered during a build or ship too, which stays as it is. |
-| `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. |
+| `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. If a build you stopped is still waiting, it first asks you yes or no: drop that build and draft, or keep it and draft nothing. |
 | `/yo-rework <what and why>` | A better way to build what the spec already says, with no spec change. Claude may decline it, naming the spec line it would break. You approve it once with `/yo-approved`; the build touches only its scope and never `SPEC.md`. |
 | `/yo-approved` | Applies it to `SPEC.md` (or, for a rework, queues it). Only you can do this. |
 | `/yo-rejected [reason]` | Turns it down, and remembers why. |
@@ -93,7 +93,7 @@ Inside Claude Code, every message starts with one of these:
 | `/yo-do <what>` | A one-off job outside the project; Claude lists the actions first. |
 | `/yo-park <text>` | Saves an idea for later. |
 | `/yo-status` | Where things stand. |
-| `/yo-stop` | Ends whatever command is running or waiting, so you are never stuck. It undoes nothing. |
+| `/yo-stop` | Ends whatever command is running or waiting, so you are never stuck. It undoes nothing: a stopped build stays waiting, and `/yo-build` goes on with it. |
 | `/yo-exit` | Turns Yo off; `/yo` turns it back on. |
 
 In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo --version`, `yo show-proposal`, `yo gaps`, `yo history`, `yo log`, `yo find` and `yo uninstall`.

@@ -1,11 +1,13 @@
 ---
 disable-model-invocation: true
-description: Draft one spec proposal from the open thread
-argument-hint: [notes]
+description: Draft one spec proposal from the open thread, or from the text given
+argument-hint: [what you want, or notes]
 ---
 /yo-propose $ARGUMENTS
 
-The hook confirmed an open thread; its name is in the `[yo]` context line. When the notes are clearly about something else than the thread, run `.yo/scripts/yo split <thread> <new-name>` first, say in one line which thread was parked, and draft from the new one; "same thread" means run `.yo/scripts/yo join`.
+No `/yo` is needed first. With no open thread, the hook opens one holding the text: rename it as the `[yo]` line says. When the text says what is wanted and leaves no real choice open, draft at once. When it leaves one open, draft nothing and ask about it; the thread stays open for `/yo`, then `/yo-propose` again. Text that leans on earlier talk (`propose that`) is read with the conversation in this session; when you cannot tell what it refers to, ask.
+
+The thread is open; its name is in the `[yo]` context line. When the notes are clearly about something else than the thread, run `.yo/scripts/yo split <thread> <new-name>` first, say in one line which thread was parked, and draft from the new one; "same thread" means run `.yo/scripts/yo join`.
 
 **A stopped build comes first.** When the `[yo]` line says a stopped build is queued, ask its question with the AskUserQuestion tool, exactly as given, before drafting or revising anything. The hook reads the answer and drops the build itself. After a Yes, say which build was dropped, and say so too if `SPEC.md` still holds text that only the dropped change asked for. After a No, a closed question, or when the tool is not available, draft nothing: say the build stays stopped and queued, and that `/yo-build` continues it.
 
@@ -17,4 +19,4 @@ The hook confirmed an open thread; its name is in the `[yo]` context line. When 
 3b. When the Ship part is touched, check that each outward step it names is either run by the `Deploy (outward)` command or written as the human's own step, and say which is missing.
 4. If the human corrected or confirmed a knowledge note's purpose in this thread, edit only its `Purpose:` line in `.yo/known/<name>.md` and set `status: reviewed`.
 5. Name the proposal `C-n` in your reply (the hook records the reply in the thread, with the link). Never edit `SPEC.md` itself. Never build.
-6. Reply: open with the thread header the `[yo]` line gives, then name `.yo/scripts/yo show-proposal` first, as the way to read the whole proposed spec, and only then a one-line summary of what it changes (and that it has nothing to build, if so). Then, on a line of its own, what comes next: the human types `/yo-approved` to take the proposal, `/yo-rejected` to drop it, or `/yo-propose` again with notes to change it. Say this in every reply of this command, a revised proposal included. Never point to the change file or its diff, and never give a file path.
+6. Reply: open with the thread header the `[yo]` line gives, then name `.yo/scripts/yo show-proposal` first, as the way to read the whole proposed spec, and only then a one-line summary of what it changes (and that it has nothing to build, if so). After the summary, list in a few short lines what the proposal decides that the human never discussed; when there is nothing of the kind, add nothing. Say this in every reply that drafts or revises a proposal: the human need not read the proposal to learn of it. Then, on a line of its own, what comes next: the human types `/yo-approved` to take the proposal, `/yo-rejected` to drop it, or `/yo-propose` again with notes to change it. Say this in every reply of this command, a revised proposal included. Never point to the change file or its diff, and never give a file path.

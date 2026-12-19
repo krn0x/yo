@@ -3635,5 +3635,53 @@ for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C110.__dict
     setattr(C110, _n, None)   # only the tests above belong to C-110
 
 
+class C111(Flow):   # C-111: /yo-propose <text> needs no /yo first; its reply lists what was decided that was not discussed
+    def ctx(self, text, **kw):
+        return self.hook("prompt", prompt=text, **kw)["hookSpecificOutput"]["additionalContext"]
+
+    def test_text_with_no_thread_opens_one_holding_it_and_drafts(self):
+        ctx = self.ctx("/yo-propose add a dark theme")
+        t = self.state()["thread"]
+        self.assertEqual(t, self.nm("add a dark theme"))
+        self.assertIn("add a dark theme", (self.d / f".yo/threads/{t}/{t}.md").read_text())
+        for w in (f"yo name {t}", "draft at once", "ask about it", "propose that", "yo new C"):
+            self.assertIn(w, ctx)
+        self.assertNotIn("yo split", ctx)   # there is no other thread to split from
+        self.run_cl("name", t, "dark-colour-theme")
+        c = self.run_cl("new", "C", "--from", "dark-colour-theme", "--title", "dark").split()[0]
+        self.assertEqual(self.state()["proposal"], c)
+
+    def test_asking_leaves_the_thread_open_for_yo(self):
+        self.ctx("/yo-propose make it better"); t = self.state()["thread"]; self.hook("stop")
+        self.assertIsNone(self.state()["proposal"])
+        self.ctx("/yo the search"); self.assertEqual(self.state()["thread"], t)
+
+    def test_a_new_thread_links_to_the_one_that_closed_last(self):
+        self.prompt("/yo colours"); self.hook("stop"); old = self.state()["thread"]; self.close_thread()
+        ctx = self.ctx("/yo-propose propose that", session_id="s2")
+        self.assertIn(old, ctx)
+        t = self.state()["thread"]
+        self.assertIn(old, (self.d / f".yo/threads/{t}/{t}.md").read_text())
+
+    def test_no_thread_and_no_text_is_refused_and_says_what_to_type(self):
+        o = self.prompt("/yo-propose")
+        self.assertTrue(self.blocked(o)); self.assertIn("/yo-propose <what>", o["reason"]); self.assertIsNone(self.state()["thread"])
+
+    def test_a_project_not_set_up_is_refused_and_says_to_start_with_yo(self):
+        p = self.d / "SPEC.md"; p.write_text("# A spec with nothing about building\n")
+        o = self.prompt("/yo-propose add a dark theme")
+        self.assertTrue(self.blocked(o)); self.assertIn("say /yo to start", o["reason"]); self.assertIsNone(self.state()["thread"])
+
+    def test_every_proposal_reply_is_told_to_list_what_was_not_discussed(self):
+        self.assertIn("never discussed", self.ctx("/yo-propose add a dark theme")); self.hook("stop")
+        self.assertIn("never discussed", self.ctx("/yo-propose darker"))
+        text = (REPO / "template/commands/yo-propose.md").read_text()
+        self.assertIn("never discussed", text); self.assertIn("add nothing", text)
+
+
+for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C111.__dict__]:
+    setattr(C111, _n, None)   # only the tests above belong to C-111
+
+
 if __name__ == "__main__":
     unittest.main()

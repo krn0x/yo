@@ -3464,5 +3464,176 @@ for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C109.__dict
     setattr(C109, _n, None)   # only the tests above belong to C-109
 
 
+class C110(Flow):   # C-110: /yo-rejected with no proposal waiting throws away everything not shipped, after one confirmation
+    BODY = "".join(f"\n## Part {n}\n\n{n} is off.\n" for n in ("One", "Two", "Three"))
+
+    def setUp(self):
+        super().setUp()
+        (self.d / "SPEC.md").write_text(SPEC0.replace("\n## Approvals", self.BODY + "\n## Approvals"))
+        self.git("commit", "-qm", "parts", "--", "SPEC.md")
+
+    def git(self, *a):
+        return subprocess.run(["git", *a], cwd=self.d, check=True, capture_output=True, text=True).stdout
+
+    def spec(self): return (self.d / "SPEC.md").read_text()
+
+    def draft(self, old, new, *flags):
+        """One proposal that replaces `old` with `new` in SPEC.md, as Claude drafts it."""
+        self.prompt("/yo change it"); self.hook("stop")
+        self.prompt("/yo-propose")
+        c = self.run_cl("new", "C", "--from", self.state()["thread"], "--title", f"say {new}", *flags).split()[0]
+        (self.d / ".yo/o.txt").write_text(self.spec().replace(old, new))
+        self.run_cl("diff", c, str(self.d / ".yo/o.txt")); self.hook("stop")
+        return c
+
+    def approve(self, old, new, *flags):
+        c = self.draft(old, new, *flags)
+        self.assertIn("Approved", self.prompt("/yo-approved")["reason"])
+        return c
+
+    def ask(self, text="/yo-rejected"):
+        o = self.prompt(text)
+        self.assertIn("AskUserQuestion", o["hookSpecificOutput"]["additionalContext"], o)
+        return self.state()["discard_ask"]["questions"]
+
+    def answer(self, *labels):
+        qs = self.state()["discard_ask"]["questions"]
+        data = {"tool_name": "AskUserQuestion", "tool_input": {"questions": qs}}
+        self.assertIsNone(self.hook("pretool", **data))
+        res = {"questions": qs, "answers": {q["question"]: a for q, a in zip(qs, labels)}}
+        return self.hook("posttool", tool_response=res, **data)["hookSpecificOutput"]["additionalContext"]
+
+    def status(self, c): return read_status(self.d / f".yo/changes/{c}.md")
+
+    def test_yes_throws_away_built_and_waiting_work_and_its_spec(self):
+        before = self.spec()
+        kept = self.approve("Three is off.", "Three is noted.", "--no-build")
+        with_kept = self.spec()
+        a = self.approve("One is off.", "One is on.")
+        self.prompt("/yo-build"); self.pass_build(a); self.hook("stop")
+        b = self.approve("Two is off.", "Two is on.")
+        self.assertIn("/yo-rejected", self.run_cl("status"))
+        (self.d / "notes.txt").write_text("mine\n"); self.git("add", "notes.txt")        # other work of the human's
+        qs = self.ask("/yo-rejected not worth it")
+        self.assertEqual(len(qs), 1)
+        for c in (a, b):
+            self.assertIn(f'{c} "say ', qs[0]["question"])
+        self.assertNotIn(kept, qs[0]["question"])
+        self.assertIn("Done, by the hook", self.answer("Yes"))
+        self.assertEqual(self.spec(), with_kept)
+        self.assertNotEqual(with_kept, before)
+        st = self.state()
+        self.assertEqual((st["to_build"], st["candidate"]), ([], None))
+        for c in (a, b):
+            self.assertEqual(self.status(c), "dropped")
+            self.assertIn("> not worth it", (self.d / f".yo/changes/{c}.md").read_text())
+        self.assertEqual(self.status(kept), "done")
+        log = self.git("log", "--format=%s", "-3").splitlines()
+        self.assertTrue(log[0].startswith('Revert "spec: say One is on.') and log[1].startswith('Revert "spec: say Two is on.'), log)
+        self.assertTrue(Path(self.bpath(a)).exists())                                    # folder and branch are kept
+        self.git("rev-parse", f"build/{a}")
+        self.assertEqual(self.git("status", "--porcelain"), "A  notes.txt\n")
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 2)
+        self.hook("stop")
+        self.assertFalse((self.state().get("audit")))
+        self.assertIn("no unshipped work", self.prompt("/yo-rejected")["reason"])
+
+    def test_no_or_a_closed_question_changes_nothing(self):
+        a = self.approve("One is off.", "One is on.")
+        spec, head = self.spec(), self.git("rev-parse", "HEAD")
+        qs = self.ask()
+        for bad in ({"questions": [dict(qs[0], question="Go on?")]}, {"questions": qs, "answers": {qs[0]["question"]: "Yes"}}):
+            o = self.hook("pretool", tool_name="AskUserQuestion", tool_input=bad)
+            self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertTrue(self.deny("SPEC.md"))
+        self.assertIn("Nothing was changed", self.answer("No"))
+        self.hook("stop"); self.ask(); self.hook("stop")                                 # closed without an answer
+        self.prompt("/yo hm")
+        self.assertIsNone(self.state()["discard_ask"])
+        self.assertEqual((self.spec(), self.git("rev-parse", "HEAD"), self.state()["to_build"]), (spec, head, [a]))
+
+    def test_an_uncommitted_spec_edit_is_committed_only_on_a_second_yes(self):
+        a = self.approve("One is off.", "One is on.")
+        (self.d / "SPEC.md").write_text(self.spec().replace("Three is off.", "Three is mine."))
+        edited, head = self.spec(), self.git("rev-parse", "HEAD")
+        qs = self.ask()
+        self.assertEqual(len(qs), 2)
+        self.assertIn("+Three is mine.", qs[1]["question"])
+        note = self.answer("Yes", "No")
+        self.assertIn("not to be committed", note)
+        self.assertEqual((self.spec(), self.git("rev-parse", "HEAD"), self.status(a)), (edited, head, "approved"))
+        self.hook("stop"); self.ask()
+        self.assertIn("committed on its own", self.answer("Yes", "Yes"))
+        self.assertIn("Three is mine.", self.spec()); self.assertIn("One is off.", self.spec())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.status(a), "dropped")
+
+    def test_when_git_cannot_revert_a_proposal_drops_the_work_on_approval(self):
+        a = self.approve("One is off.", "One is on.")
+        later = self.approve("One is on.", "One is on, loudly.", "--no-build")
+        spec, head = self.spec(), self.git("rev-parse", "HEAD")
+
+        def drafted():
+            self.ask("/yo-rejected too loud")
+            note = self.answer("Yes")
+            self.assertIn("cannot revert", note); self.assertIn("One is on, loudly.", note)
+            self.assertEqual((self.spec(), self.git("rev-parse", "HEAD"), self.status(a)), (spec, head, "approved"))
+            self.assertEqual(self.state()["to_build"], [a])
+            c = self.run_cl("new", "C", "--from", self.state()["thread"], "--title", "drop it").split()[0]
+            (self.d / ".yo/o.txt").write_text(spec.replace("One is on, loudly.", "One is off, loudly."))
+            self.run_cl("diff", c, str(self.d / ".yo/o.txt")); self.hook("stop")
+            text = (self.d / f".yo/changes/{c}.md").read_text()
+            self.assertIn(f"Approving this drops, unshipped: [[{a}]]", text)
+            self.assertIn("build: none", text)
+            return c
+
+        drafted()
+        self.assertIn("Rejected", self.prompt("/yo-rejected")["reason"])                 # the draft alone
+        self.assertEqual((self.spec(), self.status(a), self.state()["to_build"]), (spec, "approved", [a]))
+        c = drafted()
+        self.assertIn(f"Dropped {a}", self.prompt("/yo-approved")["reason"])
+        self.assertIn("One is off, loudly.", self.spec())
+        self.assertNotIn(f"- [[{a}]]", self.spec())
+        self.assertIn(f"- [[{later}]]", self.spec()); self.assertIn(f"- [[{c}]]", self.spec())
+        st = self.state()
+        self.assertEqual((st["to_build"], st["candidate"], self.status(a), self.status(c)), ([], None, "dropped", "done"))
+
+    def test_a_live_proposal_and_an_unfinished_build_come_first(self):
+        a = self.approve("One is off.", "One is on.")
+        p = self.draft("Two is off.", "Two is on.")
+        self.assertIn(f"Rejected {p}", self.prompt("/yo-rejected")["reason"])
+        self.assertEqual(self.status(a), "approved")
+        self.prompt("/yo-build"); self.hook("stop")
+        o = self.prompt("/yo-rejected")
+        self.assertTrue(self.blocked(o)); self.assertIn("/yo-stop", o["reason"])
+        self.prompt("/yo-stop")
+        self.ask(); self.answer("Yes")
+        self.assertEqual(self.status(a), "dropped")
+
+    def test_fixes_reworks_and_replaced_builds_go_too(self):
+        a = self.approve("One is off.", "One is on.")
+        self.prompt("/yo-build"); self.pass_build(a); self.hook("stop")
+        b = self.approve("Two is off.", "Two is on.")
+        self.prompt("/yo-build"); self.pass_build(b); self.hook("stop")
+        self.assertEqual(self.status(a), "superseded")
+        self.prompt("/yo-build fix: it leaks"); self.run_cl("build-done", "C-003", "fail"); self.hook("stop")
+        q = self.ask()[0]["question"]
+        for c in (a, b, "C-003"):
+            self.assertIn(c, q)
+        self.answer("Yes")
+        self.assertEqual([self.status(c) for c in (a, b, "C-003")], ["dropped"] * 3)
+        self.assertIn("One is off.", self.spec()); self.assertIn("Two is off.", self.spec())
+        self.assertNotIn(f"[[{a}]]", self.spec())
+
+    def test_the_texts_say_it(self):
+        for f in ("template/commands/yo-rejected.md", "template/rules.template.md"):
+            self.assertIn("AskUserQuestion", (REPO / f).read_text(), f)
+        self.assertIn("everything not shipped", (REPO / "README.md").read_text())
+
+
+for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C110.__dict__]:
+    setattr(C110, _n, None)   # only the tests above belong to C-110
+
+
 if __name__ == "__main__":
     unittest.main()

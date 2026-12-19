@@ -86,7 +86,7 @@ Inside Claude Code, every message starts with one of these:
 | `/yo-propose` | Claude drafts a change to the spec. Say it again to revise. If a build you stopped is still waiting, it first asks you yes or no: drop that build and draft, or keep it and draft nothing. |
 | `/yo-rework <what and why>` | A better way to build what the spec already says, with no spec change. Claude may decline it, naming the spec line it would break. You approve it once with `/yo-approved`; the build touches only its scope and never `SPEC.md`. |
 | `/yo-approved` | Applies it to `SPEC.md` (or, for a rework, queues it). Only you can do this. |
-| `/yo-rejected [reason]` | Turns it down, and remembers why. |
+| `/yo-rejected [reason]` | Turns it down, and remembers why. With nothing waiting to be approved, asks once, then throws away everything not shipped, build and spec. |
 | `/yo-build` | Builds the approved change in its own folder beside your project (`<project>-yo-trees`), leaving yours untouched, and tests it; results go to `<project>-yo-out`, which Yo never removes; read it with `git diff main...build/C-n`. `/yo-build fix: <defect>` fixes something that breaks the spec. |
 | `/yo-ship` | Tests, merges, tags and tidies the build branch. A ship that stops partway can be finished or taken back. `/yo-ship roll it back` returns to the previous version; after the first change shipped, Yo offers to undo it. |
 | `/yo-try <text>` | Runs an experiment in its own folder beside the project (`<project>-yo-trees`), kept until you end it; results go to `<project>-yo-out`. |

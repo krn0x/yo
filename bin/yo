@@ -1058,7 +1058,7 @@ LEDGER_SKIP = ("rejected", "failed")
 VERB = {"yo-approved": "approved", "yo-rejected": "rejected", "yo-build": "built", "yo-ship": "shipped"}
 CMD_STARTS = {   # the states the chart of section 7 lets a command start from
     "yo": "any state; while Yo is off it is the command that turns Yo back on",
-    "yo-propose": "an open thread",
+    "yo-propose": "an open thread, or text in a set-up project",
     "yo-rework": "any state, with text; it changes how the product is built, never what it does",
     "yo-rejected": "a live proposal, or unshipped work when none is waiting",
     "yo-approved": "a live proposal",
@@ -1237,6 +1237,17 @@ def link_previous(root, st, new):
         cur = read_fm(item_path(root, new))[0].get("from", "")
         if L(prev) not in cur:
             set_meta(root, new, **{"from": (cur + " " + L(prev)).strip()})
+
+
+def open_thread(root, st, cmd, text, body):
+    """A new thread for what the human typed, linked to what it names and to the thread that closed last."""
+    t = mk(root, st, "T", text, {}, body)
+    links = refs_to_links(root, t, find_refs(root, text), cmd)
+    if links:
+        set_meta(root, t, **{"from": " ".join(links)})
+    link_previous(root, st, t)   # joined to the thread that closed last, so threads form a chain (SPEC section 5)
+    st["thread"] = st["nameable"] = t
+    return t
 
 
 def thread_digest(p, limit=2000):
@@ -3237,6 +3248,18 @@ def retired_versions(root):
     return sorted(v, key=lambda i: (i[0] != "V", i))   # old versions first, then changes by number
 
 
+# what /yo-propose with no open thread is told: the text is all the thread holds (SPEC section 6)
+FROM_TEXT = ("There was no open thread: this one holds the text given with the command. Before anything else, give it a meaningful "
+             "name of two to four words: run `.yo/scripts/yo name {t} <new-name>`, once, in this turn. When the text says what is "
+             "wanted and leaves no real choice open, draft at once. When it leaves one open, draft nothing and ask about it: the "
+             "thread stays open, and the human talks it over with /yo and says /yo-propose again. Text that leans on earlier talk "
+             "(\"propose that\") is read with the conversation in this session; when you cannot tell what it refers to, ask and "
+             "draft nothing.")
+# every /yo-propose reply that drafts or revises says what Claude decided alone (SPEC section 6)
+UNDISCUSSED = ("After the summary, list in a few short lines what the proposal decides that the human never discussed; when there "
+               "is nothing of the kind, add nothing (do this in every reply that drafts or revises a proposal).")
+
+
 # ---------------------------------------------------------------- hooks
 
 MARK = ["╷ ╷╭─╮", "╰─┤╰─╯", "╰─╯   "]   # the drawn logo, a small lowercase "yo": "logo": true in config.json
@@ -4084,14 +4107,8 @@ def on_prompt_inner(root, data):
                 note += f" Where it stood: {digest}"
             note += " " + SPLIT_NOTE.format(t=t)
         else:
-            t = mk(root, st, "T", args, {}, f"## Human · {stamp()}\n{quote(args)}\n")
-            links = refs_to_links(root, t, find_refs(root, args), name)
-            if links:
-                set_meta(root, t, **{"from": " ".join(links)})
             fresh = sid and sid != st.get("seen_sid")
-            link_previous(root, st, t)   # joined to the thread that closed last, so threads form a chain (SPEC section 5)
-            st["thread"] = t
-            st["nameable"] = t
+            t = open_thread(root, st, name, args, f"## Human · {stamp()}\n{quote(args)}\n")
             opened = True
             note = ((closed_last_note(root, st).lstrip() + " ") if fresh else "") + (f"Opened thread {t}. Before anything else, give it a meaningful name of two to four words "
                     f"(what it is about, not the first words of the message): run `.yo/scripts/yo name {t} <new-name>`, once, in this turn.")
@@ -4131,13 +4148,20 @@ def on_prompt_inner(root, data):
 
     if name == "yo-propose":
         t = st["thread"]
-        if not t:
-            return reject("Nothing to propose from: no thread is open. Start one with /yo and say what you want.")
-        if args:
+        opened = not t
+        if opened:
+            if not args:
+                return reject("Nothing to propose from: no thread is open. Type /yo-propose <what>, or talk it over with /yo first.")
+            if release_state(root) == "missing":   # no Build, test and ship section: the setup conversation comes first
+                return reject(f"/yo-propose didn't run: {NOT_SET_UP}")
+            fresh = sid and sid != st.get("seen_sid")
+            t = open_thread(root, st, name, args, f"## Human · {stamp()}\n{quote(args)}\nLinks: {cmd_link(root, name)}\n")
+            st["seen_sid"] = sid
+        elif args:
             with open(item_path(root, t), "a") as f:
                 f.write(f"\n## Human · {stamp()} (notes for the proposal)\n{quote(args)}\nLinks: {cmd_link(root, name)}\n")
-        resume = resume_note(root, st, sid)
-        st["current"] = {"cmd": name, "id": t, "awaiting": False, "msg": bool(args)}
+        resume = closed_last_note(root, st) if opened and fresh else "" if opened else resume_note(root, st, sid)
+        st["current"] = {"cmd": name, "id": t, "awaiting": False, "msg": bool(args) and not opened}
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
@@ -4152,7 +4176,8 @@ def on_prompt_inner(root, data):
                      + ". The hook reads the answer and does the dropping itself; do what it then says. If the question is closed "
                      "without an answer, or the tool is not available, draft nothing and say the build stays stopped and queued. "
                      "After a Yes: ")
-        return context(f"[yo] {first}Draft one proposal from open thread {t} (.yo/threads/{t}/{t}.md).{resume} Copy SPEC.md to "
+        return context(f"[yo] {first}Draft one proposal from open thread {t} (.yo/threads/{t}/{t}.md).{resume} "
+                       + (FROM_TEXT.format(t=t) + " " if opened else "") + f"Copy SPEC.md to "
                        f".yo/threads/{t}/code/{t}-SPEC.txt, edit the copy, then run "
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
                        f"A proposal may contain any number of changes. Proposal live now: {st['proposal'] or 'none'}. "
@@ -4165,11 +4190,11 @@ def on_prompt_inner(root, data):
                        f"`status: reviewed`. Never edit SPEC.md. If the proposal changes only what SPEC.md says and needs no change "
                        f"to the product (a wording fix, a Protect entry), add `--no-build` to `yo new`, and say in the reply that it "
                        f"has nothing to build. Your reply names {SHOW_PROPOSAL} first, as the way to read the whole proposed spec, "
-                       f"and only then gives a one-line summary, then a line of its own saying what comes next: the human types /yo-approved to take the proposal, "
+                       f"and only then gives a one-line summary. {UNDISCUSSED} Then a line of its own saying what comes next: the human types /yo-approved to take the proposal, "
                        f"/yo-rejected to drop it, or /yo-propose again with notes to change it (say this in every reply, a revised proposal included); "
                        f"never point to the change file or its diff. "
                        + header_ask(t) + REPLY_ORDER + " "
-                       + (SPLIT_NOTE.format(t=t) + " Then draft from the thread the message belongs to. " if args else
+                       + ("" if opened else SPLIT_NOTE.format(t=t) + " Then draft from the thread the message belongs to. " if args else
                           "If the human says \"same thread\" after a split, run `.yo/scripts/yo join`. ")
                        + (SETUP_PROPOSE.format(why=SETUP_WHY[setup_needed(root)], title=BR_TITLE) + " " if setup_needed(root) else "")
                        + "If the proposal touches the Ship part, check that each outward step it names is either run by the Deploy (outward) "

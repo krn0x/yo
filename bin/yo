@@ -4137,7 +4137,7 @@ def on_prompt_inner(root, data):
                          "If a line is wrong, go on to /yo-propose.")
         return context(f"[yo] {note} File: .yo/threads/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
                        f"Discussion only, and read-only: read anything, write nothing (no file edits, no prototype, no command that "
-                       f"changes anything here or elsewhere; the hook records the thread)"
+                       f"changes anything here or elsewhere; the hook records the thread; your own memory is not Yo's to limit and works as it does without Yo)"
                        + (", except that during this setup scan you may write files under .yo/known/ and nowhere else" if setup_active(root, st) else "")
                        + f". Write no proposal (the human uses /yo-propose). "
                        f"If the human asks for something to be done, describe the steps and name the command: /yo-propose for this "
@@ -4641,7 +4641,7 @@ def protected(rel):
 def allowed_text(c, i, root=None):
     """What a command may write, in words, for a write denial."""
     return {"yo-rejected": "nothing may be written: the hook does the dropping itself",
-            "yo": "nothing may change: /yo only reads and talks (during the setup scan it may also write notes under .yo/known/). /yo-propose drafts a change to this project; /yo-do does a job outside it",
+            "yo": "nothing but your own memory may change: /yo reads anything and talks (during the setup scan it may also write notes under .yo/known/). /yo-propose drafts a change to this project; /yo-do does a job outside it",
             "yo-rework": "only .yo/changes/ may change: a rework writes its own change file and nothing else; the product is changed by /yo-build",
             "yo-propose": f"only .yo/threads/{i}/, .yo/changes/, the knowledge notes in .yo/known/ and .yo/init-report.md may change",
             "yo-do": "nothing in this project may change: /yo-do works only outside it (its folder under the temp folder, and the places it listed)",
@@ -4854,11 +4854,11 @@ def literal(word):
     return word.replace(LIT_TICK, "`").replace(LIT_DOLLAR, "$")
 
 
-def readonly_bash(command, scan=False):
+def readonly_bash(command, scan=False, memory=()):
     """None when a shell command only reads (what /yo may run, SPEC section 8), else the part that is not read-only.
     Every part of a pipe or list must be a known reader; redirects to files, command substitution and subshells fail.
     While the setup scan is active (`scan`), `awk` without redirects, command substitution around reads and subshells
-    are also allowed (SPEC section 6)."""
+    are also allowed (SPEC section 6). `memory` lists Claude's own memory folders, where removing a file is allowed (section 8)."""
     import shlex
     command = shell_text(command)
     if command is None:
@@ -4868,7 +4868,7 @@ def readonly_bash(command, scan=False):
         if command is None:
             return "an unparsable command"
         for sub in inner:
-            bad = readonly_bash(sub, scan=True)
+            bad = readonly_bash(sub, scan=True, memory=memory)
             if bad:
                 return bad
     try:
@@ -4920,6 +4920,8 @@ def readonly_bash(command, scan=False):
         if base == "awk" and scan:
             if AWK_UNSAFE.search(" ".join(args)):
                 return "awk (only without redirects, system(), pipes or -f)"
+        elif base == "rm" and memory_removal(args, memory):
+            continue
         elif base not in READ_CMDS:
             return w
         if base == "git":
@@ -5005,10 +5007,10 @@ def judge_tool(root, data):
         if hit:
             return deny(f"I held back a shell command that names {hit}, which SPEC.md's Protect line keeps out of reach.")
         if cur0 and cur0["cmd"] == "yo":
-            bad = readonly_bash(ti.get("command", ""), scan=setup_active(root, st))
+            bad = readonly_bash(ti.get("command", ""), scan=setup_active(root, st), memory=memory_dirs(root))
             if bad:
                 # one plain line, no mark or colour: Claude Code puts its own error heading above it (SPEC section 8)
-                why = (f"I held back a shell command ({' '.join(bad.split())}): /yo only reads. Use grep, sed -n, cat, head, ls or find to read; "
+                why = (f"I held back a shell command ({' '.join(bad.split())}): /yo reads anything and changes nothing (your own memory aside). Use grep, sed -n, cat, head, ls or find to read; "
                        "/yo-propose or /yo-do to change things.")
                 thread_yo(root, st, why)
                 return held(why)
@@ -5021,6 +5023,8 @@ def judge_tool(root, data):
     hit = protect_hits(str(p), prot, cwd, root)
     if hit:
         return deny(f"I held back a write to {p}: SPEC.md's Protect line keeps {hit} out of reach.")
+    if in_memory(memory_dirs(root), p):
+        return None   # Claude's own memory: saved, changed and used under every command as without Yo (SPEC section 8)
     if st.get("off"):
         return None  # the permission rules in settings.local.json still protect state.json, .claude/ and .yo/scripts/yo
     q = os.path.realpath(str(p))
@@ -5037,7 +5041,7 @@ def judge_tool(root, data):
     if cur0 and cur0["cmd"] == "yo" and not scan_note and not (shown and protected(shown)):   # read-only, inside the project or out (SPEC section 6)
         spec = " SPEC.md changes only when you type /yo-approved." if p.name == "SPEC.md" else ""
         shown = shown or str(p)
-        return deny(f"I held back a write to {shown}. /yo only reads and talks: nothing may change. "
+        return deny(f"I held back a write to {shown}. /yo only reads and talks, so that file may not change. "
                     f"/yo-propose drafts a change to this project; /yo-do does a job outside it.{spec}")
     try:
         rel = p.resolve().relative_to(Path(root).resolve()).as_posix()
@@ -5918,6 +5922,47 @@ SANDBOX_NOTE = ("Protect is a tripwire, not a sandbox: a script can reach these 
 def memory_dir(proj):
     """Claude Code's memory folder for this project (~/.claude/projects/<path with every other character a dash>/memory)."""
     return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(Path(proj).resolve())) / "memory"
+
+
+def memory_dirs(proj):
+    """Claude's own memory folders for this project, resolved. They are Claude's, not part of the project, and Yo never limits
+    them (SPEC section 8). Claude Code keys the folder on the repository when the project is inside one; CLAUDE_CONFIG_DIR and
+    the user's autoMemoryDirectory setting move it. A folder that would take the project in is never counted."""
+    proj = Path(proj).resolve()
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    keys = [proj] + [d for d in proj.parents if (d / ".git").exists() and not (proj / ".git").exists()][:1]
+    found = [base / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(k)) / "memory" for k in keys]
+    try:
+        own = json.loads((base / "settings.json").read_text()).get("autoMemoryDirectory")
+        if own:
+            found.append(Path(os.path.expanduser(own)))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    real = [os.path.realpath(str(d)) for d in found if d.is_absolute()]
+    return [d for d in real if not (str(proj) + os.sep).startswith(d.rstrip(os.sep) + os.sep)]
+
+
+def in_memory(dirs, path):
+    """True for a file inside one of those folders, links followed."""
+    q = os.path.realpath(str(path))
+    return any(q.startswith(d.rstrip(os.sep) + os.sep) for d in dirs)
+
+
+def memory_removal(args, dirs):
+    """True for an `rm` that only removes files inside Claude's memory folder: full paths, nothing for the shell to expand,
+    no folders. A link there is removed itself, so only the folder it sits in is resolved."""
+    flags, paths, ended = [], [], False
+    for a in args:
+        if not ended and a == "--":
+            ended = True
+        elif not ended and a.startswith("-"):
+            flags.append(a)
+        else:
+            paths.append(os.path.expanduser(a) if a.startswith("~/") else a)
+    if not paths or any(f not in ("-f", "-v", "-fv", "-vf", "--force", "--verbose") for f in flags):
+        return False
+    return all(os.path.isabs(p) and not set(p) & set("*?[{$") and os.path.basename(p) not in ("", ".", "..")
+               and in_memory(dirs, os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))) for p in paths)
 
 
 def note_slug(text):

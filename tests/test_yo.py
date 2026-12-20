@@ -185,7 +185,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(r.startswith("\u2717 I held back a write to SPEC.md")); self.assertIn("/yo", r)
         self.prompt("/yo x"); t = self.state()["thread"]
         r = why("SPEC.md")
-        self.assertIn("/yo only reads and talks: nothing may change", r); self.assertIn("/yo-approved", r); self.assertIn("/yo-do", r)
+        self.assertIn("/yo only reads and talks, so that file may not change", r); self.assertIn("/yo-approved", r); self.assertIn("/yo-do", r)
         self.assertIn("hook manages", why(".yo/state.json")); self.assertNotIn("Waiting:", r)
 
     def logo_on(self):
@@ -1646,6 +1646,43 @@ class Gate(Flow):
                            "tool_name": "Write", "tool_input": {"file_path": str(slot / "memory/m.md")}}),
                            capture_output=True, text=True, cwd=self.d, env={**os.environ, "HOME": str(home)})
         self.assertEqual(r.stdout.strip(), "")
+
+    def test_claudes_own_memory_is_not_limited(self):   # C-112
+        home = Path(tempfile.mkdtemp())
+        mem = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.d.resolve())) / "memory"; mem.mkdir(parents=True)
+        (mem / "a.md").write_text("x"); (mem / "sub").mkdir()
+        env = {**os.environ, "HOME": str(home)}; env.pop("CLAUDE_CONFIG_DIR", None)
+        def tool(name, **ti):
+            r = subprocess.run([sys.executable, str(self.cl), "hook", "pretool"], capture_output=True, text=True, cwd=self.d, env=env,
+                               input=json.dumps({"cwd": str(self.d), "session_id": "s1", "tool_name": name, "tool_input": ti}))
+            return r.stdout.strip()
+        sh = lambda c: tool("Bash", command=c)
+        for cmd in ("/yo talk", "/yo-build fix: x"):   # /yo, then an unfinished build
+            self.prompt(cmd)
+            for name in ("Write", "Edit"):
+                self.assertEqual(tool(name, file_path=str(mem / "new.md")), "", cmd)
+        self.prompt("/yo and a question")   # answered while the build is unfinished
+        self.assertEqual(tool("Write", file_path=str(mem / "new.md")), "")
+        for ok in (f"rm {mem}/a.md", f"rm -f -- {mem}/a.md", f"ls {mem} && rm {mem}/a.md"):
+            self.assertEqual(sh(ok), "", ok)
+        for bad in (f"rm -r {mem}/sub", f"rm -rf {mem}", f"rm {mem}", f"rm {mem}/*.md", f"rm {mem}/a.md README.md", "rm a.md",
+                    f"rm {mem}/../x", f"rm {mem}/$X", f"touch {mem}/b.md", f"mv {mem}/a.md {mem}/b.md", f"echo x > {mem}/a.md"):
+            self.assertIn("deny", sh(bad), bad)
+        (self.d / "keep.md").write_text("x"); (mem / "out").symlink_to(self.d)   # a link out of the folder is followed
+        self.assertIn("deny", tool("Write", file_path=str(mem / "out/keep.md")))
+        self.assertIn("deny", sh(f"rm {mem}/out/keep.md"))
+        self.assertIn("deny", tool("Write", file_path=str(self.d / "README.md")))
+
+    def test_no_instruction_reads_as_no_memory(self):   # C-112
+        t = (BIN.parent.parent / "template")
+        for f in (t / "commands/yo.md", t / "rules.template.md"):
+            self.assertIn("memory is not Yo's to limit", f.read_text(), f.name)
+        ctx = self.hook("prompt", prompt="/yo talk")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("your own memory is not Yo's to limit", ctx)
+        for text in (ctx, (t / "commands/yo.md").read_text()):   # C-113: nothing narrows what /yo reads, or muddles memory
+            self.assertNotIn("your other work", text)
+        r = self.hook("pretool", tool_name="Bash", tool_input={"command": "touch x"})["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("/yo reads anything and changes nothing (your own memory aside)", r); self.assertNotIn("reads the project", r)
 
     def test_writes_outside_the_project_are_held_back(self):
         self.prompt("/yo-build fix: x")

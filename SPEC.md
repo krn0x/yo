@@ -114,7 +114,7 @@ Every command is addressed to Claude. Built-in commands (`/clear`, `/help`, `/mo
 
 | Command                         | Precondition                          | Claude does                                                                             | Claude writes                                               | Ends in                                                                  |
 | ------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `/yo`                | None                                  | Discusses; reads only, writes nothing; when Yo is off, the hook turns it on first | Nothing (the hook records the thread)                       | Open until an approval, or until `/yo-build`, `/yo-try` or `/yo-ship` starts |
+| `/yo`                | None                                  | Discusses; reads only, writes nothing (Claude's own memory aside, section 8); when Yo is off, the hook turns it on first | Nothing (the hook records the thread)                       | Open until an approval, or until `/yo-build`, `/yo-try` or `/yo-ship` starts |
 | `/yo-propose [notes]`           | An open thread, or text in a set-up project | Drafts one proposal from the thread, or from the text when none is open; while a stopped build is queued, a yes/no choice first asks to drop it | `C-n.md`, the thread folder                                 | Live proposal; the thread stays open                                     |
 | `/yo-rework <what and why>`     | None                                  | Checks the idea against `SPEC.md`; either declines with the clause it would break, or drafts a rework: a change with no spec change | `C-n.md` (the rework), the thread folder when one is open | Live proposal (a rework); `/yo-approved` queues it |
 | `/yo-rejected [reason]`         | A live proposal                       | Nothing: the hook rejects it and stores the reason                                      | The change's status                                         | Proposal slot empty; the thread stays open                               |
@@ -342,7 +342,7 @@ Write allowlist per command:
 
 | Command | May write |
 |---|---|
-| `/yo` | Nothing (read-only; the hook records the thread) |
+| `/yo` | Nothing (read-only; the hook records the thread). Claude's own memory is not Yo's to limit (below) |
 | `/yo-propose` | The thread folder, `.yo/changes/C-n.md`, and the purpose line and status of a knowledge note in `.yo/known/` the human corrected or confirmed |
 | `/yo-approved` | `SPEC.md`, the change's status |
 | `/yo-build` | Product in the build's folder `<project>-yo-trees/build/C-n` (not `SPEC.md` or `.yo/` there), that build's outputs folder `<project>-yo-out/build-C-n`, `.yo/changes/C-n.md` |
@@ -363,6 +363,8 @@ Relayed replies. `relay` in `.yo/config.json` chooses how hook results reach the
 Write denials (the tool hook refusing a write) follow the same rules instead of the bare `yo: …` line. They name the file, say what the active command may write, and say which command could write it, or that the file is hook-managed. Example: `✗ I held back a write to SPEC.md. While you're in /yo, only .yo/talk-to-me/commit/ may change. SPEC.md changes only when you type /yo-approved.` One shared function builds every refusal and denial message. A held-back shell command names what `/yo` allows ("use `grep`, `sed -n`, `cat`, `head` or `ls`"), so the next try succeeds without another turn.
 
 Hook failures. The hook catches its own errors. It logs each to `log.tsv` as `hook-error` with the event and the message, and `/yo-status` shows the last one. A hook that runs longer than 20 seconds stops itself and counts as an error, so a hook can never spin on unseen; a naming search that finds no free name in 1,000 tries is an error too. An error in the prompt hook blocks the message with a `✗` that says Yo hit an error and where the log is, instead of letting it through unenforced. The hook cannot report that it did not run at all (not loaded, not trusted, no `python3`), so Claude checks for it: when a message starts with a Yo command and Claude's context holds no `[yo]` line, the hook did not run; Claude says so in one plain sentence, without the banner, and does nothing else.
+
+**Claude's own memory.** Yo does not touch Claude's memory: it works while the human uses Yo exactly as it does without Yo. Claude Code's memory folder for this project is Claude's, not part of the project, and under every Yo command, `/yo` included and while a command is unfinished, Claude saves, changes and deletes memories there when and as it normally would. This is the one exception wherever this spec says a command reads only or writes nothing: the tool hook allows those writes, and in `/yo`'s read-only shell it allows removing a file inside that folder and nothing else new. The same holds for using it: Claude reads, recalls and applies its memories as it would without Yo. No instruction Yo gives Claude may tell it not to save or use memory, or be worded so that it reads that way. Yo also adds no rule of its own about what Claude remembers, or when it saves or uses it. A turn that only repeats Yo's own answer still has no tools.
 
 ## 9. Reading and cost
 
@@ -534,6 +536,7 @@ Every approved proposal adds one line to this list, so `SPEC.md` links to the ch
 - [[C-109]] /yo-propose asks yes/no about a stopped build: yes takes it off the queue and drafts, no drafts nothing
 - [[C-110]] /yo-rejected with no proposal waiting throws away everything not shipped, build and spec, after one confirmation
 - [[C-111]] /yo-propose with text works without /yo first, and every proposal reply lists what Claude decided that was not discussed
+- [[C-112]] Yo leaves Claude's own memory as it is: under every command, /yo included, Claude saves and uses memories as it would without Yo
 
 ## 15. Build, test and ship
 

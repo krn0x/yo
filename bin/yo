@@ -4136,7 +4136,7 @@ def on_prompt_inner(root, data):
                          "human the line `! .yo/scripts/yo refresh-sources` to run it; never only report that the hashes are old. "
                          "If a line is wrong, go on to /yo-propose.")
         return context(f"[yo] {note} File: .yo/threads/{t}/{t}.md. Proposal live: {st['proposal'] or 'none'}. "
-                       f"Discussion only, and read-only: read anything, write nothing to this project or your other work (no file edits, no prototype, no command that "
+                       f"Discussion only, and read-only: read anything, write nothing (no file edits, no prototype, no command that "
                        f"changes anything here or elsewhere; the hook records the thread; your own memory is not Yo's to limit and works as it does without Yo)"
                        + (", except that during this setup scan you may write files under .yo/known/ and nowhere else" if setup_active(root, st) else "")
                        + f". Write no proposal (the human uses /yo-propose). "
@@ -4641,7 +4641,7 @@ def protected(rel):
 def allowed_text(c, i, root=None):
     """What a command may write, in words, for a write denial."""
     return {"yo-rejected": "nothing may be written: the hook does the dropping itself",
-            "yo": "no file in the project or elsewhere may change: /yo only reads and talks (during the setup scan it may also write notes under .yo/known/). /yo-propose drafts a change to this project; /yo-do does a job outside it",
+            "yo": "nothing but your own memory may change: /yo reads anything and talks (during the setup scan it may also write notes under .yo/known/). /yo-propose drafts a change to this project; /yo-do does a job outside it",
             "yo-rework": "only .yo/changes/ may change: a rework writes its own change file and nothing else; the product is changed by /yo-build",
             "yo-propose": f"only .yo/threads/{i}/, .yo/changes/, the knowledge notes in .yo/known/ and .yo/init-report.md may change",
             "yo-do": "nothing in this project may change: /yo-do works only outside it (its folder under the temp folder, and the places it listed)",
@@ -5010,7 +5010,7 @@ def judge_tool(root, data):
             bad = readonly_bash(ti.get("command", ""), scan=setup_active(root, st), memory=memory_dirs(root))
             if bad:
                 # one plain line, no mark or colour: Claude Code puts its own error heading above it (SPEC section 8)
-                why = (f"I held back a shell command ({' '.join(bad.split())}): /yo only reads the project. Use grep, sed -n, cat, head, ls or find to read; "
+                why = (f"I held back a shell command ({' '.join(bad.split())}): /yo reads anything and changes nothing (your own memory aside). Use grep, sed -n, cat, head, ls or find to read; "
                        "/yo-propose or /yo-do to change things.")
                 thread_yo(root, st, why)
                 return held(why)

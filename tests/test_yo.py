@@ -1679,6 +1679,10 @@ class Gate(Flow):
             self.assertIn("memory is not Yo's to limit", f.read_text(), f.name)
         ctx = self.hook("prompt", prompt="/yo talk")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("your own memory is not Yo's to limit", ctx)
+        for text in (ctx, (t / "commands/yo.md").read_text()):   # C-113: nothing narrows what /yo reads, or muddles memory
+            self.assertNotIn("your other work", text)
+        r = self.hook("pretool", tool_name="Bash", tool_input={"command": "touch x"})["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("/yo reads anything and changes nothing (your own memory aside)", r); self.assertNotIn("reads the project", r)
 
     def test_writes_outside_the_project_are_held_back(self):
         self.prompt("/yo-build fix: x")

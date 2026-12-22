@@ -15,7 +15,7 @@ Ramble all you like. Nothing changes until you say so. Yo is built using Yo.
 
 ## Install
 
-You need Claude Code, git and Python 3.
+You need Claude Code, git and Python 3. Git is required: `yo init` stops, before it changes anything, until the folder is inside a git repository, and says what to run (install git, or `git init`; Yo does neither for you), then run `yo init` again. A project inside a larger repository uses that repository.
 
 ```
 git clone https://github.com/krn0x/yo.git && yo/install.sh   # once: puts `yo` on your PATH

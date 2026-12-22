@@ -2298,6 +2298,7 @@ class VersionC085(unittest.TestCase):
         self.sh(self.yo, "git", "config", "user.email", "t@t"); self.sh(self.yo, "git", "config", "user.name", "t")
         self.sh(self.yo, "git", "add", "-A"); self.sh(self.yo, "git", "commit", "-qm", "yo")
         self.proj = self.d / "proj"; self.proj.mkdir()
+        self.sh(self.proj, "git", "init", "-q", "-b", "main")   # Yo needs git (C-114)
 
     def tearDown(self):
         shutil.rmtree(self.d, ignore_errors=True)
@@ -3718,6 +3719,54 @@ class C111(Flow):   # C-111: /yo-propose <text> needs no /yo first; its reply li
 
 for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C111.__dict__]:
     setattr(C111, _n, None)   # only the tests above belong to C-111
+
+
+class C114(Flow):   # C-114: Yo init stops until git exists, and the hook restores git protection if it is lost
+    def exclude(self): return self.d / ".git" / "info" / "exclude"
+    def precommit(self): return self.d / ".git" / "hooks" / "pre-commit"
+    def ctx(self, text, **kw): return self.hook("prompt", prompt=text, **kw)["hookSpecificOutput"]["additionalContext"]
+
+    def test_init_stops_without_git_before_changing_anything(self):
+        d = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, d, True)
+        (d / "a.txt").write_text("x")
+        r = subprocess.run([sys.executable, str(BIN), "init", str(d), "--no-analyse"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        for w in ("git init", "Install git", "yo init"): self.assertIn(w, r.stderr)
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["a.txt"])
+
+    def test_init_in_a_folder_of_a_larger_repository_uses_that_repository(self):
+        sub = self.d / "sub"; sub.mkdir()
+        r = subprocess.run([sys.executable, str(BIN), "init", str(sub), "--no-analyse"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_hook_sets_lost_protection_again_and_says_so_once(self):
+        self.exclude().write_text(""); self.precommit().unlink()
+        c = self.ctx("/yo hello")
+        self.assertIn("git protection again", c)
+        self.assertIn("/.yo/", self.exclude().read_text()); self.assertIn("# yo pre-commit", self.precommit().read_text())
+        self.assertNotIn("git protection again", self.ctx("/yo hello", session_id="s2"))   # nothing when the lines are there
+
+    def test_hook_with_no_repository_stops_and_does_nothing_else(self):
+        shutil.rmtree(self.d / ".git")
+        before = (self.d / ".yo" / "state.json").read_text()
+        o = self.prompt("/yo hello")
+        self.assertTrue(self.blocked(o)); self.assertIn("git init", o["reason"]); self.assertIn("yo init", o["reason"])
+        self.assertEqual((self.d / ".yo" / "state.json").read_text(), before)
+        self.assertFalse((self.d / ".git").exists())
+
+    def test_hook_never_untracks_and_names_the_count(self):
+        self.exclude().write_text(""); subprocess.run(["git", "add", "-f", ".yo/state.json"], cwd=self.d, check=True, capture_output=True)
+        c = self.ctx("/yo hello")
+        self.assertIn("1 Yo file(s) are tracked", c); self.assertIn("yo init --update", c)
+        self.assertIn(".yo/state.json", subprocess.run(["git", "ls-files"], cwd=self.d, capture_output=True, text=True).stdout)
+
+    def test_readme_says_git_is_required(self):
+        t = (REPO / "README.md").read_text()
+        self.assertIn("Git is required", t); self.assertIn("git init", t)
+
+
+for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C114.__dict__]:
+    setattr(C114, _n, None)   # only the tests above belong to C-114
 
 
 if __name__ == "__main__":

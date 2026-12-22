@@ -5164,6 +5164,10 @@ def cmd_hook(ev):
     try:
         if os.environ.get("YO_TEST_SLOW"):   # tests only: stands in for a hook that hangs
             time.sleep(float(os.environ["YO_TEST_SLOW"]))
+        gg = git_guard(root) if ev == "prompt" else None
+        if gg and gg[0] == "stop" and not load(root).get("off"):   # no repository: stop, and do nothing else
+            print(json.dumps({k: v for k, v in block(load(root), gg[1]).items() if not k.startswith("_")}))
+            return
         if ev == "prompt":
             sync_rules(root)
             st0 = load(root)
@@ -5250,6 +5254,12 @@ def cmd_hook(ev):
     finally:
         if hasattr(signal, "SIGALRM"):
             signal.alarm(0)
+    if out and gg and gg[0] == "note" and not load(root).get("off"):   # the one line Yo's next reply carries (SPEC section 4)
+        h = out.get("hookSpecificOutput") or {}
+        if h.get("additionalContext") is not None:
+            h["additionalContext"] += "\nSay this one line in your reply, as ordinary text under the mark: " + gg[1]
+        elif out.get("decision") == "block":
+            out["reason"] = out.get("reason", "") + "\n" + gg[1]
     if out:
         print(json.dumps(out))
 
@@ -6099,7 +6109,7 @@ fi
 EXCLUDES = ["/.yo/", "/.claude/commands/yo*.md", "/.claude/agents/yo-*.md", "/.claude/settings.local.json"]
 
 
-def protect_git(proj):
+def protect_git(proj, untrack=True):
     """Keep Yo's files out of git on this machine only: exclude lines, a pre-commit guard, and untrack what is tracked. Returns notes."""
     notes = []
     g = git(proj, "rev-parse", "--git-dir")
@@ -6120,14 +6130,55 @@ def protect_git(proj):
     if f"{GIT_MARK} pre-commit" not in cur:
         pc.write_text((cur.rstrip("\n") + "\n\n" if cur.strip() else "#!/bin/sh\n") + PRE_COMMIT)
         pc.chmod(0o755)
-    tracked = git(proj, "ls-files", ".yo", "yo-work", "work/state.json", ".claude/commands", ".claude/agents", ".claude/settings.local.json").stdout.split()
-    tracked = [t for t in tracked if t.startswith((".yo/", "yo-work/", "work/")) or re.match(r"\.claude/(commands/yo[^/]*|agents/yo-[^/]*)\.md$", t) or t.endswith("settings.local.json")]
-    if tracked:
+    tracked = tracked_yo_files(proj)
+    if tracked and untrack:
         git(proj, "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", *tracked)
         notes.append(f"stopped tracking {len(tracked)} Yo file(s); they stay on disk and in old commits. When this commit reaches"
                      " another checkout (a merge, a pull in another clone) git deletes Yo's command files there;"
                      " the next prompt there, or `yo init --update`, restores them")
     return notes
+
+
+def tracked_yo_files(proj):
+    tracked = git(proj, "ls-files", ".yo", "yo-work", "work/state.json", ".claude/commands", ".claude/agents", ".claude/settings.local.json").stdout.split()
+    return [t for t in tracked if t.startswith((".yo/", "yo-work/", "work/")) or re.match(r"\.claude/(commands/yo[^/]*|agents/yo-[^/]*)\.md$", t) or t.endswith("settings.local.json")]
+
+
+NO_GIT = ("Yo needs git, and this folder is not inside a git repository (or git is not installed). "
+          "Install git (Yo never installs it for you), or run `git init` here (Yo never runs it for you), then run `yo init` again.")
+
+
+def has_git(proj):
+    return bool(shutil.which("git")) and git(proj, "rev-parse", "--git-dir").returncode == 0
+
+
+def git_lines_present(proj):
+    """One file read for each of the two places: Yo's exclude lines and its pre-commit guard."""
+    g = git(proj, "rev-parse", "--git-dir", "--git-path", "hooks").stdout.split("\n")
+    gd = (Path(proj) / g[0]).resolve()
+    hp = Path(g[1]) if len(g) > 1 and g[1] else gd / "hooks"
+    hp = hp if hp.is_absolute() else Path(proj) / hp
+    try:
+        have = (gd / "info" / "exclude").read_text().splitlines()
+        pc = (hp / "pre-commit").read_text()
+    except OSError:
+        return False
+    return all(l in have for l in EXCLUDES) and f"{GIT_MARK} pre-commit" in pc
+
+
+def git_guard(root):
+    """The prompt hook's check (SPEC section 4): ("stop", text) with no repository; ("note", text) after the exclude
+    lines or the pre-commit guard were set again; None when all is in place."""
+    if not has_git(root):
+        return "stop", NO_GIT
+    if git_lines_present(root):
+        return None
+    protect_git(root, untrack=False)
+    n = len(tracked_yo_files(root))
+    line = "Yo set its git protection again (the exclude lines and the pre-commit guard were missing)."
+    if n:
+        line += f" {n} Yo file(s) are tracked by git; `yo init --update` stops tracking them, in a commit of your own."
+    return "note", line
 
 
 def session_fingerprint(proj):
@@ -6327,6 +6378,8 @@ def cmd_init(args):
         die("template/ not found: run init from the yo repo (yo/bin/yo init DIR)")
     if not proj.is_dir():
         die(f"{proj} is not a directory")
+    if not has_git(proj):   # before anything in the folder changes: Yo is never installed unprotected (SPEC section 4)
+        die(NO_GIT)
     # An update commits what it changed, but only from a clean tree, so the human's own work is never swept in.
     in_git = (proj / ".git").exists() or git(proj, "rev-parse", "--git-dir").returncode == 0
     was_clean = in_git and git(proj, "status", "--porcelain").stdout.strip() == ""

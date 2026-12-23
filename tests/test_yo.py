@@ -886,6 +886,35 @@ class Flow(unittest.TestCase):
             if p.poll() is None:
                 p.kill()
 
+    def test_a_yo_answer_never_moves_a_background_build_to_waiting(self):   # C-115
+        self.prompt("/yo-build fix: a defect"); self.hook("stop")
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            self.run_cl("background", "the back-test", str(p.pid))
+            ctx = self.prompt("/yo how is it going")["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("never slows it", ctx)
+            self.hook("stop")
+            self.assertEqual(self.state()["current"]["cmd"], "yo-build"); self.assertFalse(self.state()["current"]["awaiting"])
+            line = self.statusline()
+            self.assertIn("building C-001, the back-test running", line); self.assertNotIn("waiting for your answer", line)
+        finally:
+            p.kill(); p.wait()
+
+    def test_a_workers_writes_follow_its_own_command_not_the_yo_turn(self):   # C-115
+        self.prompt("/yo-build fix: a defect"); self.hook("stop")
+        self.prompt("/yo how is it going")
+        path = str(self.d / "src" / "x.py")
+        talk = self.hook("pretool", tool_name="Write", tool_input={"file_path": path})
+        self.assertEqual(talk["hookSpecificOutput"]["permissionDecision"], "deny")        # the talk stays read-only
+        spec = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / "SPEC.md")}, agent_id="a1")
+        self.assertEqual(spec["hookSpecificOutput"]["permissionDecision"], "deny")        # a worker still may not write SPEC.md
+        change = self.hook("pretool", tool_name="Write", tool_input={"file_path": str(self.d / ".yo/changes/C-001.md")}, agent_id="a1")
+        self.assertFalse(change and change["hookSpecificOutput"]["permissionDecision"] == "deny")   # its own change file is allowed
+        sh = self.hook("pretool", tool_name="Bash", tool_input={"command": "touch x"}, agent_id="a1")
+        self.assertFalse(sh and sh["hookSpecificOutput"]["permissionDecision"] == "deny")   # no read-only shell rule for the worker
+        sh = self.hook("pretool", tool_name="Bash", tool_input={"command": "touch x"})
+        self.assertEqual(sh["hookSpecificOutput"]["permissionDecision"], "deny")           # but the talk's own shell is read-only
+
     def test_a_declared_run_that_is_gone_or_done_waits_for_you_again(self):   # C-101
         self.prompt("/yo-build fix: a defect"); self.hook("stop")
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)

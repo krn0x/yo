@@ -397,8 +397,32 @@ def take_back(st):
     held = st.get("held") or []
     c = held.pop() if held else None
     if c and c["cmd"] in LONG:
-        c["awaiting"] = True
+        c["awaiting"] = not bg_running(st)   # a talk never moves work that goes on in the background to waiting (C-115)
     st["current"], st["held"] = c, held
+
+
+def bg_running(st):
+    """True while the declared background run of a build or release has a live process (no clearing, no saving)."""
+    b = st.get("bg")
+    if not b:
+        return False
+    try:
+        os.kill(b["pid"], 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def work_owner(st, data):
+    """The unfinished command whose own work a tool call belongs to, while a `/yo` turn is the current one: a call that
+    carries an agent id is made by a worker, not by the talk, and is judged by that command's allowlist (C-115).
+    None when the call is the talk's own."""
+    cur = st.get("current")
+    if not (cur and cur["cmd"] == "yo" and data.get("agent_id")):
+        return None
+    return next((c for c in reversed(st.get("held") or []) if c["cmd"] in LONG + ("yo-try", "yo-do")), None)
 
 
 def finished(st, cmd, ident=None):
@@ -4117,7 +4141,9 @@ def on_prompt_inner(root, data):
         if under:
             what = f"/{under['cmd']} {under['id']}" if under["cmd"] in LONG else f"/{under['cmd']}"
             note += (f" {what} is unfinished: answer only. Do not go on with it, change it or stop it, whatever this message says; it "
-                     f"stays as it is after your answer. If the human wants it changed, name the command: /{under['cmd']} <a sentence>, or /yo-stop.")
+                     f"stays as it is after your answer, and this answer never slows it, blocks it or moves it to waiting for the human: "
+                     f"if its worker or background run goes on, leave it running. If the human wants it changed, name the command: "
+                     f"/{under['cmd']} <a sentence>, or /yo-stop.")
         st["current"] = {"cmd": name, "id": t, "awaiting": False, "msg": not opened}
         st["seen_sid"] = sid
         begin_turn(root, st)
@@ -5002,6 +5028,9 @@ def judge_tool(root, data):
     prot = config(root).get("protect", [])
     # protect: the one rule that also holds while Yo is off (SPEC section 8); a tripwire, not a sandbox
     cur0 = None if st.get("off") else st["current"]
+    owner = None if st.get("off") else work_owner(st, data)
+    if owner:
+        cur0 = owner   # a worker's call is judged as its own command's, never by the read-only rule of a /yo turn (C-115)
     if tool == "Bash":
         hit = protect_hits(ti.get("command", ""), prot, cwd, root)
         if hit:
@@ -5055,7 +5084,7 @@ def judge_tool(root, data):
     if protected(rel):
         extra = " It changes only when you type /yo-approved." if rel == "SPEC.md" else ""
         return deny(f"I held back a write to {rel}: the hook manages that file.{extra}")
-    cur = st["current"]
+    cur = owner or st["current"]
     if any(rel == f".yo/changes/{i}.md" for i in st.get("record_open") or []):
         return None   # the record of the change just shipped or rolled back (SPEC section 6)
     if not cur:

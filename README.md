@@ -52,7 +52,7 @@ It never picks a side or restructures your spec. You answer a few short question
 
 *(An illustration; the wording is Claude's.)*
 
-Ship is Yo's last step, and the status line shows its result as `shipped C-n`. Whether a shipped change then runs somewhere is your project's own step, unless its spec lists a deploy command for Yo to run.
+Ship is Yo's last step, and the status line shows its result as `Shipped C-n`. Whether a shipped change then runs somewhere is your project's own step, unless its spec lists a deploy command for Yo to run.
 
 ## The knowledge graph
 
@@ -92,7 +92,7 @@ Inside Claude Code, every message starts with one of these:
 | `/yo-try <text>` | Runs an experiment in its own folder beside the project (`<project>-yo-trees`), kept until you end it; results go to `<project>-yo-out`. |
 | `/yo-do <what>` | A one-off job outside the project; Claude lists the actions first. |
 | `/yo-park <text>` | Saves an idea for later. |
-| `/yo-status` | Where things stand. |
+| `/yo-status` | Where things stand, as a table: what is going on, what waits for you, and the commands you can type for each. |
 | `/yo-stop` | Ends whatever command is running or waiting, so you are never stuck. It undoes nothing: a stopped build stays waiting, and `/yo-build` goes on with it. |
 | `/yo-exit` | Turns Yo off; `/yo` turns it back on. |
 
@@ -102,8 +102,8 @@ In a terminal: `yo init` (`--update` refreshes a project), `yo self-update`, `yo
 
 - **Tests gate shipping.** Yo does not ship while your tests fail.
 - **Tests run in view.** When you approve a project's setup, Claude runs your tests right then, where you can watch them. Until they end you can talk with `/yo` and check `/yo-status`, but approving, building and shipping wait, and `/yo-stop` ends the run. A long run moves to the background after a minute and a half, and the status line shows it. Failures are recorded, not blocking: Yo still refuses to ship a build that fails.
-- **Long builds and ships.** When a build or ship waits on a run of hours (a back-test), Claude starts it in view, then declares it with `.yo/scripts/yo background "<what>" <pid>`. While it runs the command is not waiting for you: the status line reads `building C-n, <what> running` and `/yo-status` says what runs and since when. `/yo-stop` ends the run with the command. Yo sets no time limit.
-- **Stale setup notes.** When a file the setup was learned from changes, the status line says `setup notes out of date: say /yo`. If the review finds nothing to change, Claude runs `.yo/scripts/yo refresh-sources` and it is done in one step: no proposal, no approval. `yo init` allows exactly that command in Claude Code's settings; if it is refused all the same, type `! .yo/scripts/yo refresh-sources`.
+- **Long builds and ships.** When a build or ship waits on a run of hours (a back-test), Claude starts it in view, then declares it with `.yo/scripts/yo background "<label>" "<what it is>" <process id>`; the label is one or two words, at most 24 characters. While it runs the command is not waiting for you: the status line reads `Building C-n: <label>` and `/yo-status` says what runs, in full, and since when. `/yo-stop` ends the run with the command. Yo sets no time limit. The same holds while a background worker of Claude does the build: the line reads `Building C-n` until the worker ends, and says `needs you` only when it ended with the build unfinished, or was lost with its session.
+- **Stale setup notes.** When a file the setup was learned from changes, the status line says `Setup out of date`: say `/yo`. If the review finds nothing to change, Claude runs `.yo/scripts/yo refresh-sources` and it is done in one step: no proposal, no approval. `yo init` allows exactly that command in Claude Code's settings; if it is refused all the same, type `! .yo/scripts/yo refresh-sources`.
 - **New topics.** You never repeat a message to start a new thread: when it is clearly about something else, Claude parks the old thread, opens a new one and says so. Say "same thread" to undo that.
 - **A build that waits to ship.** Building again before you ship puts the waiting build's work into the new one first, so replacing it loses nothing.
 - **Protect.** A `- Protect:` line in the spec lists what Yo must never touch. It is a tripwire, not a sandbox.

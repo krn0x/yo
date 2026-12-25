@@ -20,6 +20,7 @@ import sys
 import shlex
 import time
 import tempfile
+import unicodedata
 from pathlib import Path
 
 # One number per change (C-n); threads, questions, experiments and parked items are named by date and title.
@@ -80,7 +81,7 @@ DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
                  "try": None, "held": None, "try_msg": None, "relinked": False, "kept": None, "transcript": None, "scan": None, "seen_sid": None,
-                 "tests": None, "bg": None, "last_thread": None}   # a declared background run of a build or release: {"change","cmd","what","pid","since"} (SPEC section 6)
+                 "tests": None, "bg": None, "last_thread": None}   # a declared background run of a build or release: {"change","cmd","label","what","pid","since"} (SPEC section 6)
 
 
 HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may run (SPEC section 9)
@@ -1908,6 +1909,41 @@ def main_branch(root):
     return config(root).get("main") or "main"
 
 
+def approval_problem(root, st, pid):
+    """(why this proposal can't be applied as SPEC.md is now, or "", its diff). Changes nothing; a rework has no diff."""
+    meta, body = read_fm(item_path(root, pid))
+    if meta.get("rework"):
+        return "", ""
+    m = DIFF_RE.search(body)
+    if not m or not m.group(1).strip():
+        return f"{pid} has no diff block. Ask in /yo to add one.", ""
+    since = [i for i in meta.get("drops", "").split() if i not in unshipped(root, st)]
+    if since:
+        return (f"{pid} was not applied: it drops {', '.join(since)}, which {'is' if len(since) == 1 else 'are'} no longer unshipped. "
+                "/yo-rejected rejects this draft."), ""
+    diff = m.group(1)
+    diff += "" if diff.endswith("\n") else "\n"
+    targets = set(re.findall(r"^\+\+\+ (?:b/)?(\S+)", diff, re.M))
+    if targets != {"SPEC.md"}:
+        return f"{pid} diff must touch only SPEC.md (touches: {sorted(targets)}).", ""
+    with tempfile.TemporaryDirectory() as d:   # read the section as it would be, before touching SPEC.md
+        (Path(d) / "SPEC.md").write_text((Path(root) / "SPEC.md").read_text())
+        r = subprocess.run(["patch", "-p1", "-s", "--no-backup-if-mismatch", "-d", d], input=diff, capture_output=True, text=True)
+        if r.returncode:
+            return f"{pid} diff does not apply to SPEC.md as it is now:\n{r.stdout}{r.stderr}".strip(), ""
+        after = (Path(d) / "SPEC.md").read_text()
+    probs = release_plan(after, root)["problems"]
+    if probs:
+        return f"{pid} was not applied: the {BR_TITLE} section it leaves has a problem: {'; '.join(probs)}. Fix it in /yo, then /yo-propose.", ""
+    if is_setup(root, pid):
+        unknown = unknown_parts(after)
+        if unknown:
+            return (f"{pid} was not applied: it is Yo's setup proposal and its {', '.join(unknown)} part"
+                    f"{'s still say' if len(unknown) > 1 else ' still says'} `Unknown.`. Answer in /yo, one question per part "
+                    f"(\"none\" is an answer, for example `Test: none`), then /yo-propose to revise it."), ""
+    return "", diff
+
+
 def do_approve(root, st, pid):
     p = item_path(root, pid)
     meta, body = read_fm(p)
@@ -1920,41 +1956,13 @@ def do_approve(root, st, pid):
         save(root, st)
         write_mirror(root)
         return True, "SPEC.md is unchanged. The rework is queued for one build of its scope."
-    m = DIFF_RE.search(body)
-    if not m or not m.group(1).strip():
-        return False, f"{pid} has no diff block. Ask in /yo to add one."
+    problem, diff = approval_problem(root, st, pid)
+    if problem:
+        return False, problem
     drops = meta.get("drops", "").split()
-    since = [i for i in drops if i not in unshipped(root, st)]
-    if since:
-        return False, (f"{pid} was not applied: it drops {', '.join(since)}, which {'is' if len(since) == 1 else 'are'} no longer unshipped. "
-                       "/yo-rejected rejects this draft.")
-    diff = m.group(1)
-    diff += "" if diff.endswith("\n") else "\n"
-    targets = set(re.findall(r"^\+\+\+ (?:b/)?(\S+)", diff, re.M))
-    if targets != {"SPEC.md"}:
-        return False, f"{pid} diff must touch only SPEC.md (touches: {sorted(targets)})."
     with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as f:
         f.write(diff)
     base = ["patch", "-p1", "-s", "--no-backup-if-mismatch", "-d", str(root), "-i", f.name]
-    dry = subprocess.run(base + ["--dry-run"], capture_output=True, text=True)
-    if dry.returncode:
-        os.unlink(f.name)
-        return False, f"{pid} diff does not apply to SPEC.md as it is now:\n{dry.stdout}{dry.stderr}".strip()
-    with tempfile.TemporaryDirectory() as d:   # read the section as it would be, before touching SPEC.md
-        (Path(d) / "SPEC.md").write_text((Path(root) / "SPEC.md").read_text())
-        subprocess.run(["patch", "-p1", "-s", "--no-backup-if-mismatch", "-d", d, "-i", f.name], capture_output=True)
-        after = (Path(d) / "SPEC.md").read_text()
-    probs = release_plan(after, root)["problems"]
-    if probs:
-        os.unlink(f.name)
-        return False, f"{pid} was not applied: the {BR_TITLE} section it leaves has a problem: {'; '.join(probs)}. Fix it in /yo, then /yo-propose."
-    if is_setup(root, pid):
-        unknown = unknown_parts(after)
-        if unknown:
-            os.unlink(f.name)
-            return False, (f"{pid} was not applied: it is Yo's setup proposal and its {', '.join(unknown)} part"
-                           f"{'s still say' if len(unknown) > 1 else ' still says'} `Unknown.`. Answer in /yo, one question per part "
-                           f"(\"none\" is an answer, for example `Test: none`), then /yo-propose to revise it.")
     subprocess.run(base, check=True)
     os.unlink(f.name)
     write_release_scripts(root)
@@ -2881,9 +2889,9 @@ def stopped_builds(root, st):
 def waiting_text(root, cur):
     got = pending_answers(root, cur["id"]) if cur["cmd"] == "yo-build" else []
     if got:
-        return f" ({', '.join(got)} answers it and is approved: /yo-build goes on)"
-    return (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop"
-            + ("; an answer that changes SPEC.md goes through /yo-propose)" if cur["cmd"] == "yo-build" else ")"))
+        return f"{', '.join(got)} answers it and is approved: /yo-build goes on."
+    return (f"Waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop."
+            + (" An answer that changes SPEC.md goes through /yo-propose." if cur["cmd"] == "yo-build" else ""))
 
 
 def drop_question(root, builds):
@@ -3518,10 +3526,10 @@ def clear_line(st):
     return f"\n{c}" if c else ""
 
 
-def block(st, msg, ok=False, plain=False):
+def block(st, msg, ok=False, plain=False, warn=True):
     """A reply the hook gives without a model call: a done or refused mark, then plain sentences.
     `plain` leaves the banner off: the /yo-exit confirmation, because Yo is off from that moment."""
-    w = warn_line(st)
+    w = warn_line(st) if warn else ""
     if "OFF" in msg:
         w = ""   # the message itself already says so
     text = f"{'✓' if ok else '✗'} {msg}" + (f"\n{w}" if w else "")
@@ -3536,27 +3544,310 @@ def context(msg):
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": msg}}
 
 
-def status_text(root, st):
-    """The full state, for /yo-status (answered by the hook, no model call)."""
-    def desc(i):
-        p = item_path(root, i) if i else None
-        m = read_fm(p)[0] if p and p.exists() else {}
-        return f"{i} ({m.get('status', '?')}) {m.get('title', '')}".strip()
-    cur, audit = long_running(st) or st["current"], st.get("audit")
-    return "\n".join([
-        "Yo is " + ("OFF" if st.get("off") else "on"),
-        f"thread:    {desc(st['thread']) if st['thread'] else 'none'}",
-        f"proposal:  {desc(st['proposal']) if st['proposal'] else 'none'}" + (f" (read the whole proposed spec: {SHOW_PROPOSAL})" if st['proposal'] else ""),
-        f"approved, ready to build: {', '.join(f'{b} (fix)' if read_fm(item_path(root, b))[0].get('fixes') else f'{b} (rework)' if read_fm(item_path(root, b))[0].get('rework') else f'{b} (change)' for b in st['to_build']) or 'none'}",
-        f"ready to ship: {desc(st['candidate']) if st['candidate'] else 'none'}",
-        f"shipped version: {st['live'] or 'none'}" + (f" ({st['live']} is shipped; its folder was kept: {st['kept'][st['live']]})" if (st.get("kept") or {}).get(st["live"]) else ""),
-        version_line(root),
-        *([f"worktree: {legacy_trees(root)[0]} is inside .yo/: {LEGACY_SAY}"] if legacy_trees(root) else []),
-        f"experiment: {desc(st['try']) if st.get('try') else 'none open'}",
-        "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (waiting_text(root, cur) if cur.get("awaiting") and not bg_alive(root, st) else "") + "; /yo-stop ends it" if cur else "nothing"),
-        "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
-        "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
-    ] + ([half_release(root)] if half_release(root) else []) + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"background: {bg_alive(root, st)['what']} runs for {bg_alive(root, st)['cmd'][3:]} {bg_alive(root, st)['change']} since {bg_alive(root, st)['since']}; /yo-stop ends it"] if bg_alive(root, st) else []) + ([f"tests:     {tests_text(root, st)}; /yo-stop ends them"] if tests_text(root, st) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
+# ---------------------------------------------------------------- where things stand: the status line and /yo-status (SPEC section 6)
+
+LABEL_MAX = 24
+
+
+def label_problem(label):
+    """Why this can't be the label of a declared run, or "" when it can: one or two words, at most 24 characters."""
+    n = len(label.split())
+    if n == 0:
+        return "it is empty"
+    if n > 2:
+        return f"it has {n} words"
+    return f"it has {len(label)} characters" if len(label) > LABEL_MAX else ""
+
+
+def run_label(b):
+    """The label of a declared run; "" for one declared before there were labels, with a longer text."""
+    l = b.get("label") or b.get("what") or ""
+    return "" if label_problem(l) else l
+
+
+def standing(root, st):
+    """What applies now, in the order of the status line: (part, name or change, detail). The status line and the table of
+    /yo-status are both made from this, so they never disagree."""
+    out, busy = [], set()   # busy: a change shows once, so one that is worked on, failed or was stopped is not also ready
+    long, bg = long_running(st), bg_alive(root, st)   # bg_alive first: a run that is gone leaves its command waiting
+    if long:
+        busy.add(long["id"])
+        run = bg if bg and bg.get("change") == long["id"] else None
+        how = "run" if run else "working" if not long.get("awaiting") else (
+            "answered" if long["cmd"] == "yo-build" and pending_answers(root, long["id"]) else "waiting")
+        out.append(("build" if long["cmd"] == "yo-build" else "ship", long["id"], how))
+    cmds = {c["cmd"]: c for c in [st.get("current"), *(st.get("held") or [])] if c}
+    if "yo-propose" in cmds or "yo-rework" in cmds:
+        out.append(("proposing", None, "yo-propose" if "yo-propose" in cmds else "yo-rework"))
+    if "yo-do" in cmds:
+        out.append(("job", cmds["yo-do"].get("job"), None))
+    if tests_alive(root, st):
+        out.append(("testing", None, None))
+    if st.get("proposal"):
+        out.append(("proposal", st["proposal"], None))
+    half = half_release(root)
+    if half:
+        rel = releasing(root)
+        cid = rel[1] if rel[0] == "rollback" else rel[0]
+        if not (long and long["cmd"] == "yo-ship"):
+            out.append(("half", cid, half))
+        busy.add(cid)
+    failed = [c for c in st["to_build"] if c not in busy and status_of(root, c) == "failed"]
+    stopped = [c for c in stopped_builds(root, st) if c in failed] if failed else []
+    out += [("failed", c, None) for c in failed if c not in stopped] + [("stopped", c, None) for c in stopped]
+    busy.update(failed)
+    rs = release_state(root)
+    if rs != "ok":   # neither a build nor a ship would be accepted, so nothing is called ready
+        out.append(("stale" if rs == "stale" else "missing", None, None))
+    else:
+        cand = st.get("candidate")
+        if cand and cand not in busy and status_of(root, cand) == "built":
+            out.append(("to-ship", cand, None))
+        ready = [c for c in st["to_build"] if c not in busy]
+        if ready:
+            out.append(("to-build", ready, None))
+    if st.get("thread"):
+        out.append(("thread", st["thread"], None))
+    if st.get("try"):
+        out.append(("trying", st["try"], None))
+    if st.get("live"):
+        out.append(("shipped", st["live"], None))
+    return out
+
+
+def status_line(root, st):
+    """The line above the input: only what applies, in plain words, and never which command to type (SPEC section 6)."""
+    if st.get("off"):
+        return " │ ".join(["Yo", "OFF"] + ([st["thread"]] if st.get("thread") else []))
+    parts = ["Yo"]
+    for what, i, how in standing(root, st):
+        if what in ("build", "ship"):
+            verb = what.capitalize()
+            label = run_label(st["bg"]) if how == "run" else ""
+            parts.append(f"{verb} {i} needs you" if how == "waiting" else f"Ready to continue {i}" if how == "answered"
+                         else f"{'Building' if what == 'build' else 'Shipping'} {i}" + (f": {label}" if label else ""))
+        else:
+            parts.append({"proposing": "Proposing", "job": "Doing a job", "testing": "Testing setup",
+                          "proposal": f"Proposal {i} waiting", "half": f"Ship {i} half done", "failed": f"Build {i} failed",
+                          "stopped": f"Build {i} stopped", "missing": "Not set up", "stale": "Setup out of date",
+                          "to-ship": f"Ready to ship {i}", "to-build": f"Ready to build {', '.join(i or [])}" if what == "to-build" else "",
+                          "thread": i, "trying": f"Trying {i}", "shipped": f"Shipped {i}"}[what])
+    n = sum(gap_counts(root)[0].values())
+    if n:
+        parts.append(f"{n} spec gap{'' if n == 1 else 's'}")
+    b = baseline(root)
+    if b["state"] == "failed":
+        n = len(b["failing"])
+        parts.append(f"{n or 'Some'} known test failure{'' if n == 1 else 's'}")
+    return " │ ".join(parts)
+
+
+def accepts(root, st, name, args=""):
+    """Whether the prompt hook would take this command now (the rules of on_prompt_inner, without doing anything): the table
+    of /yo-status lists no command that would be refused. A test sends every listed command to the hook."""
+    st = json.loads(json.dumps(st))   # worked out on a copy
+    if name in ("yo", "yo-status", "yo-stop", "yo-exit"):
+        return True
+    t = tests_alive(root, st)
+    if t and name in TESTS_REFUSE[t["mode"]]:
+        return False
+    if name in ("yo-try", "yo-park"):
+        return bool(args)
+    if st["current"] and st["current"]["cmd"] == "yo" and not st["current"].get("paused"):
+        take_back(st)
+    while st["current"] and st["current"]["cmd"] in ONE_TURN:
+        take_back(st)
+    cur = st["current"]
+    half = half_release(root)
+    going_on = bool(cur and cur["cmd"] == name)
+    if name in LONG and not going_on and not (name == "yo-ship" and (not st["candidate"] or half)) and release_state(root) != "ok":
+        return False
+    if cur and not (waiting_for_human(st) and (name in ("yo-propose", "yo-approved") or (name == "yo-rejected" and st["proposal"]))):
+        return going_on and bool(args or (name == "yo-build" and pending_answers(root, cur["id"])))
+    if name == "yo-propose":
+        return bool(st["thread"] or (args and release_state(root) != "missing"))
+    if name == "yo-approved":
+        return bool(st["proposal"]) and not args and not approval_problem(root, st, st["proposal"])[0]
+    if name == "yo-rejected":
+        return bool(st["proposal"] or (not half and unshipped(root, st)))
+    if name == "yo-build":
+        return bool(re.match(r"fix\s*:\s*.", args) if args else st["to_build"])
+    if name == "yo-ship":
+        return bool((st["candidate"] and status_of(root, st["candidate"]) == "built") or st["live"] or half)
+    return bool(args)   # /yo-do and /yo-rework
+
+
+class OneLine(str):
+    """A change with its title: cut to one line in the table. Everything else in a cell wraps and is never cut."""
+
+
+def status_rows(root, st):
+    """The rows of the /yo-status table: (what it is about, [lines of Now], [commands the hook would accept])."""
+    def change(i):
+        t = title_of(root, i)
+        return OneLine(f"{i} {t}".strip())
+
+    def can(*cmds):   # "/yo-build fix: <defect>" is accepted or not as typed, with something in place of <...>
+        return [c for c in cmds if accepts(root, st, c.split()[0][1:], " ".join(c.split()[1:]))]
+    rows, first = [], st["to_build"][0] if st["to_build"] else None
+    free = not long_running(st)   # while a build or ship is unfinished, /yo-build and /yo-ship speak to that one, not to another row
+    for what, i, how in standing(root, st):
+        if what in ("build", "ship"):
+            cmd, b = f"/yo-{what}", st.get("bg")
+            say = ("A long run is going on." if how == "run" else ("Being built." if what == "build" else "Being shipped.")
+                   if how == "working" else waiting_text(root, long_running(st)))
+            rows.append((what.capitalize(), [change(i), say],
+                         can(*{"answered": [cmd], "waiting": [f"{cmd} <answer>"]}.get(how, [f"{cmd} <message>"]), "/yo-stop")))
+            if how == "run":
+                label = run_label(b)
+                rows.append(("Long run", [f"{label}, since {b['since']}" if label else f"Since {b['since']}"]
+                             + ([b["what"]] if b["what"] != label else []), can("/yo-stop")))
+        elif what == "proposing":
+            rows.append(("Proposing", ["A proposal is being drafted." if how == "yo-propose" else "A rework is being drafted."], can("/yo-stop")))
+        elif what == "job":
+            rows.append(("Job", [i or "A job outside this project."], can("/yo-stop")))
+        elif what == "testing":
+            rows.append(("Setup tests", [tests_text(root, st)], can("/yo-stop")))
+        elif what == "proposal":
+            rows.append(("Proposal", [change(i), "Waiting for your yes or no. To read it whole:", SHOW_PROPOSAL], can("/yo-approved", "/yo-rejected")))
+        elif what == "half":
+            rows.append(("Ship", [change(i), how], can("/yo-ship")))
+        elif what in ("failed", "stopped", "to-build"):
+            ids = i if what == "to-build" else [i]
+            say = {"failed": ["The last build failed."], "stopped": ["You stopped the build."]}.get(what, [])
+            mine = first in ids   # a bare /yo-build takes the oldest one: it is no command for the others
+            if not mine and free:
+                say.append(f"Its turn comes after {first}." if len(ids) == 1 else f"Their turn comes after {first}.")
+            rows.append(("Build" if what != "to-build" else "Ready to build",
+                         [OneLine(f"{c}{kind_note(root, c)} {title_of(root, c)}") for c in ids] + say, can("/yo-build") if mine else []))
+        elif what == "missing":
+            rows.append(("Setup", ["Not set up."], can("/yo")))
+        elif what == "stale":
+            rows.append(("Setup", ["Out of date: a file it was learned from has changed."], can("/yo")))
+        elif what == "to-ship":
+            rows.append(("Ready to ship", [change(i)], can("/yo-ship")))
+        elif what == "thread":
+            rows.append(("Thread", [i], can("/yo", "/yo-propose")))
+        elif what == "trying":
+            rows.append(("Experiment", [i, OneLine(title_of(root, i))], can("/yo-try <text>")))
+        elif what == "shipped":
+            rows.append(("Shipped", [change(i)], can("/yo-ship roll back") if free and not half_release(root) else []))
+    kept = st.get("kept") or {}
+    for i in sorted(kept):
+        rows.append(("Folder kept", [f"{i} is shipped; its folder was kept: {kept[i]}"], can("/yo-ship tidy up") if free else []))
+    if legacy_trees(root):
+        rows.append(("Old folder", [f"{legacy_trees(root)[0]}: {LEGACY_SAY}"], []))
+    a = st.get("audit")
+    if a:
+        rows.append(("Files changed", [f"{len(a['files'])} file(s) changed that the last command may not change:", *a["files"]], []))
+    if st.get("hook_error"):
+        rows.append(("Last error", [st["hook_error"]], []))
+    if gaps_line(root):
+        rows.append(("Gaps", [gaps_line(root), gaps_age(root)], can("/yo")))
+    b = baseline(root)
+    if b["state"] == "failed":
+        n = len(b["failing"])
+        rows.append(("Known failures", [f"{n or 'Some'} failure{'' if n == 1 else 's'}, " + (f"made by the approval of {b['caused']}:" if b.get("caused") else "known from the start:"),
+                                        *(b["failing"] or ["see .yo/baseline.log"])], can("/yo-build fix: <defect>") if free else []))
+    elif baseline_line(root) and not tests_alive(root, st):
+        rows.append(("Tests", [baseline_line(root)], can("/yo")))
+    return rows
+
+
+def kind_note(root, i):
+    m = read_fm(item_path(root, i))[0] if item_path(root, i) and item_path(root, i).exists() else {}
+    return " (fix)" if m.get("fixes") else " (rework)" if m.get("rework") else ""
+
+
+HEADS = ("About", "Now", "You can")
+COLS = (14, 36, 20)   # with borders and one space on each side of a cell, 80 characters
+
+
+def wide(text):
+    """How many columns a terminal gives this text."""
+    return sum(0 if unicodedata.category(c) in ("Mn", "Me", "Cf") else 2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def split_at(text, w):
+    """The longest start of the text that fits in w columns, and the rest."""
+    n = used = 0
+    for c in text:
+        if used + wide(c) > w:
+            break
+        used, n = used + wide(c), n + 1
+    return text[:n], text[n:]
+
+
+def cell_lines(paras, w):
+    """The lines of one cell: a title is cut with …, everything else wraps, and a word longer than the cell goes on below."""
+    out = []
+    for p in paras:
+        text = " ".join(p.split())
+        if isinstance(p, OneLine):
+            out.append(text if wide(text) <= w else split_at(text, w - 1)[0].rstrip() + "…")
+            continue
+        line = ""
+        for word in text.split():
+            if line and wide(line) + 1 + wide(word) <= w:
+                line += " " + word
+                continue
+            if line:
+                out.append(line)
+            while wide(word) > w:
+                head, word = split_at(word, w)
+                out.append(head)
+            line = word
+        if line:
+            out.append(line)
+    return out or [""]
+
+
+def box_table(rows):
+    """The table with lines around every cell and between rows; every line is 80 characters wide."""
+    rule = lambda l, m, r: l + m.join("─" * (w + 2) for w in COLS) + r
+    out = [rule("┌", "┬", "┐")]
+    for n, row in enumerate([tuple([h] for h in HEADS)] + [([a], now, can) for a, now, can in rows]):
+        if n:
+            out.append(rule("├", "┼", "┤"))
+        cells = [cell_lines(c, w) for c, w in zip(row, COLS)]
+        for k in range(max(map(len, cells))):
+            got = [c[k] if k < len(c) else "" for c in cells]
+            out.append("│" + "│".join(f" {g}{' ' * (w - wide(g))} " for g, w in zip(got, COLS)) + "│")
+    return "\n".join(out + [rule("└", "┴", "┘")])
+
+
+def md_text(text):
+    """Text for a cell of a Markdown table: what is not in backticks keeps its own *, _, < and |."""
+    bits = re.split(r"(`[^`]*`)", " ".join(text.split()))
+    return "".join((b if n % 2 else re.sub(r"([*<\\]|(?<!\w)_|_(?!\w))", r"\\\1", b)).replace("|", "\\|") for n, b in enumerate(bits))
+
+
+def md_table(rows):
+    """The same rows as a Markdown table, for the phone, where Claude repeats the answer (SPEC section 8)."""
+    out = ["| " + " | ".join(HEADS) + " |", "|" + "---|" * len(HEADS)]
+    for a, now, can in rows:
+        now = [cell_lines([p], COLS[1])[0] if isinstance(p, OneLine) else p for p in now]
+        out.append(f"| {a} | {'<br>'.join(md_text(p) for p in now if p)} | {'<br>'.join(f'`{c}`' for c in can)} |")
+    return "\n".join(out)
+
+
+def status_head(root, st):
+    return f"Yo is {'OFF' if st.get('off') else 'on'}, {version_line(root).replace('Yo version: ', 'version ', 1)}"
+
+
+def status_text(root, st, markdown=False):
+    """The full state, for /yo-status (answered by the hook, no model call): one line, then the table."""
+    rows = status_rows(root, st)
+    table = (md_table if markdown else box_table)(rows) if rows else "Nothing is running and nothing waits."
+    lines = [status_head(root, st), "", table]
+    if release_state(root) == "missing" and not is_setup(root, st["proposal"]):
+        lines += ["", NOT_SET_UP]
+    return "\n".join(lines)
+
+
+def status_record(root, st):
+    """The same answer as sentences, for the thread's record."""
+    return status_head(root, st) + ". " + " ".join(f"{a}: {' '.join(now)}{'' if ' '.join(now).endswith('.') else '.'}" for a, now, _ in status_rows(root, st))
 
 
 SETUP_TITLES = ("Yo's first SPEC for this project", "Yo adds Build and release", "Yo updates Build and release",
@@ -3782,16 +4073,21 @@ def bg_alive(root, st):
 
 
 def cmd_background(root, a):
-    """`yo background "<what>" <pid>`: Claude declares a long run of the unfinished build or release (SPEC section 6)."""
+    """`yo background "<label>" "<what it is>" <pid>`: Claude declares a long run of the unfinished build or release (SPEC section 6)."""
     st = load(root)
     c = long_running(st)
     if not c:
         print("No build or release is unfinished: there is nothing to declare a background run for.")
         return
-    if len(a) < 2 or not a[-1].isdigit() or int(a[-1]) < 2:
-        print('Say what runs and its process id: .yo/scripts/yo background "<what it is>" <process id>')
+    if len(a) != 3 or not a[2].isdigit() or int(a[2]) < 2 or not a[1].strip():
+        print('Not declared. Give a label, what runs and its process id: .yo/scripts/yo background "<label>" "<what it is>" <process id>')
         return
-    pid, what = int(a[-1]), " ".join(a[:-1])
+    label, what, pid = " ".join(a[0].split()), " ".join(a[1].split()), int(a[2])
+    why = label_problem(label)
+    if why:
+        print(f"Not declared: the label \"{label}\" can't be used, because {why}. It is one or two words, at most {LABEL_MAX} characters "
+              "(for example \"carry-over check\"): the status line shows it. The full description goes after it, and /yo-status shows that.")
+        return
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -3799,7 +4095,7 @@ def cmd_background(root, a):
         return
     except PermissionError:
         pass
-    st["bg"] = {"change": c["id"], "cmd": c["cmd"], "what": what, "pid": pid, "since": time.strftime("%H:%M")}
+    st["bg"] = {"change": c["id"], "cmd": c["cmd"], "label": label, "what": what, "pid": pid, "since": time.strftime("%H:%M")}
     c["awaiting"] = False
     save(root, st)
     print(f"Declared: {what} runs in the background since {st['bg']['since']}. /yo-status shows it, /yo-stop ends it. "
@@ -3843,15 +4139,17 @@ def cmd_refresh_sources(root):
     print(f"Refreshed the recorded sources in SPEC.md{info}: /yo-build and /yo-ship work again.")
 
 
+TESTS_REFUSE = {"view": ("yo-propose", "yo-approved", "yo-rejected", "yo-build", "yo-ship", "yo-do"),
+                "background": ("yo-approved", "yo-build", "yo-ship")}
+
+
 def tests_gate(root, st, name):
     """A refusal while the setup tests run (SPEC section 7), or ''. In view nothing that changes the project goes on; in the
     background only approving, building and shipping wait, because they change what the tests read or need their result."""
     t = tests_alive(root, st)
     if not t:
         return ""
-    refused = {"view": ("yo-propose", "yo-approved", "yo-rejected", "yo-build", "yo-ship", "yo-do"),
-               "background": ("yo-approved", "yo-build", "yo-ship")}[t["mode"]]
-    if name not in refused:
+    if name not in TESTS_REFUSE[t["mode"]]:
         return ""
     where = "in view, with Claude running them" if t["mode"] == "view" else "in the background"
     why = {"yo-approved": "approving would change the SPEC.md the tests read",
@@ -4084,7 +4382,8 @@ def on_prompt_inner(root, data):
 
     if name == "yo-status":  # read-only, so always legal, even while a command runs
         log(root, sid, name, None, "accepted", prompt)
-        return block(st, status_text(root, st), ok=True)
+        out = block(st, status_text(root, st, markdown=config(root).get("relay") is True), ok=True, warn=False)   # the table has the warnings
+        return {**out, "_record": status_record(root, load(root))}
 
     if name == "yo-stop":   # always a way out, carried out by the hook alone
         log(root, sid, name, (cur or {}).get("id"), "stopped" if cur else "accepted", prompt)
@@ -5365,7 +5664,7 @@ def cmd_hook(ev):
             prompt = (data.get("prompt") or "").strip()
             if out.get("decision") == "block":
                 if prompt.startswith("/yo") and not st.get("off") or prompt.startswith("/yo-exit"):
-                    record(root, st, prompt, out["_text"])
+                    record(root, st, prompt, out.get("_record") or out["_text"])
                 if config(root).get("relay") is True:   # phone mode: Claude repeats the result as an ordinary reply
                     st = load(root)
                     st["relay"] = out["_text"]
@@ -5454,50 +5753,7 @@ def cmd_statusline():
     if not root:
         print("")
         return
-    st = load(root)
-    if st.get("off"):
-        print(f"Yo │ OFF │ {st.get('thread') or '/yo to return'}")   # the thread the next /yo continues (C-094)
-        return
-    cur = st["current"]
-    if cur and cur["cmd"] == "yo-try":   # an experiment turn: show what it runs alongside
-        cur = long_running(st)
-    # Yo │ doing now │ <thread> │ trying: <name> │ waiting for you │ shipped (SPEC section 8). Changes by number only.
-    if cur:
-        num = f" {cur['id']}" if cur.get("id") and ID_RE.fullmatch(cur["id"]) else ""
-        doing = {"yo": "talking", "yo-propose": "proposing", "yo-rework": "proposing a rework", "yo-do": "doing a job", "yo-build": f"building{num}", "yo-ship": f"shipping{num}"}.get(
-            cur["cmd"], cur["cmd"])
-        bg = bg_alive(root, st) if cur["cmd"] in LONG else None
-        if bg and bg.get("change") == cur.get("id"):
-            doing += f", {bg['what']} running"
-        elif cur.get("awaiting"):
-            doing += ", answered: say /yo-build" if cur["cmd"] == "yo-build" and pending_answers(root, cur["id"]) else ", waiting for your answer"
-    else:
-        doing = "idle"
-    tt = tests_alive(root, st)   # the setup tests: what they are doing now (SPEC section 8)
-    if tt and not cur:
-        doing = f"setup tests {tt['change']}" if tt["mode"] == "view" and tt.get("change") else (
-            "setup tests" if tt["mode"] == "view" else f"tests running since {tt['since']}")
-    queued = [c for c in st["to_build"] if not (cur and cur.get("id") == c)]   # the one being built is "doing", not waiting
-    if st["proposal"]:
-        waiting = f"{st['proposal']} proposed: approve or reject"
-    elif st["candidate"]:
-        waiting = f"{st['candidate']} built: ready to ship"
-    elif queued:
-        waiting = (f"{queued[0]} approved" if len(queued) == 1 else f"{len(queued)} changes approved") + ": ready to build"
-    elif release_state(root) == "stale":
-        waiting = "setup notes out of date: say /yo"
-    elif release_state(root) != "ok":   # the old Build and release form still works: it is set up (SPEC section 10)
-        waiting = "not set up: say /yo"
-    else:
-        waiting = "nothing waiting"
-    parts = ["Yo", doing] + ([st["thread"]] if st.get("thread") else []) + ([f"trying: {st['try']}"] if st.get("try") else []) + [waiting, f"shipped {st['live'] or '-'}"]
-    n_open = sum(gap_counts(root)[0].values())
-    if n_open:
-        parts.append(f"{n_open} gap{'' if n_open == 1 else 's'} open")
-    bl = baseline(root)
-    if bl["state"] == "failed" and bl["failing"]:   # the failing tests of the setup run, until a change fixes them
-        parts.append(f"{len(bl['failing'])} test{'' if len(bl['failing']) == 1 else 's'} failing")
-    print(" │ ".join(parts))
+    print(status_line(root, load(root)))
 
 
 # ---------------------------------------------------------------- migrate

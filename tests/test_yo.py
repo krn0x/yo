@@ -39,6 +39,28 @@ def read_status(p):
     m = re.search(r"(?m)^status: (.+)$", Path(p).read_text()); return m.group(1).strip('"') if m else None
 
 
+def table(text):
+    """The rows of a /yo-status table as (about, now, [commands]), each cell's lines joined again."""
+    rows, cur = [], None
+    for l in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
+        if l[:1] in "\u250c\u251c\u2514" and l:   # a rule between rows
+            cur = None
+        elif l.startswith("\u2502"):
+            cells = [c.strip() for c in l.strip("\u2502").split("\u2502")]
+            if cur is None:
+                cur = [[], [], []]; rows.append(cur)
+            for have, c in zip(cur, cells):
+                have += [c] if c else []
+    return [(" ".join(a), " ".join(now), re.split(r"\s+(?=/yo)", " ".join(can)) if can else []) for a, now, can in rows[1:]]
+
+
+def unfold(text):
+    """A /yo-status answer as sentences, so a test need not know where a cell wraps."""
+    lines = text.splitlines()
+    out = [l for l in lines if not re.match(r"(\x1b\[[0-9;]*m)*[\u250c\u251c\u2514\u2502]", l)]
+    return "\n".join(out + [f"{a}: {now} => {', '.join(can)}" for a, now, can in table(text)]) if len(out) < len(lines) else text
+
+
 class Flow(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
@@ -68,7 +90,7 @@ class Flow(unittest.TestCase):
     def unbanner(o):
         """Tests read the message itself: take the text right of the banner's `\u2502`, rejoined on one line."""
         def plain(t):
-            t = re.sub(r"\x1b\[[0-9;]*m", "", t)
+            t = unfold(re.sub(r"\x1b\[[0-9;]*m", "", t))
             marks = {"\u2577 \u2577\u256d\u2500\u256e", "\u2570\u2500\u2524\u2570\u2500\u256f", "\u2570\u2500\u256f", "Yo"}
             return " ".join(l.strip() for l in t.splitlines() if l.strip() and l.strip() not in marks and not l.strip().startswith("```")).strip()
         ctx = ((o or {}).get("hookSpecificOutput") or {}).get("additionalContext") or ""
@@ -167,7 +189,7 @@ class Flow(unittest.TestCase):
 
     def test_relay_turn_allows_no_tools_and_checks_the_reply(self):
         tp = self.d / "t.jsonl"; self.relay_on()
-        o = self.prompt("/yo-status"); self.assertTrue(o["relayed"]); self.assertIn("thread:", o["reason"])
+        o = self.prompt("/yo-status"); self.assertTrue(o["relayed"]); self.assertIn("Yo is on", o["raw"])
         self.assertTrue(self.deny("src/anything.py"))                       # no tools while relaying
         self.assertEqual(self.hook("pretool", tool_name="Bash", tool_input={"command": "ls"})["hookSpecificOutput"]["permissionDecision"], "deny")
         wrapped = "```\n" + "\n".join("       \u2502 " + l for l in o["raw"].splitlines()) + "\n```"
@@ -266,7 +288,7 @@ class Flow(unittest.TestCase):
         self.assertRegex(f, r"## Claude · \d{4}-\d{2}-\d{2} \d{2}:\d{2}\nThe plan is C-999 and plan-talk\.")            # no mark, no Thread line, no self-link
         self.prompt("/yo-status")
         x = h.read_text()
-        for s in ("/yo what-is-the-plan", "/yo-status plan-talk", "what is the plan", "The plan is C-999", "Yo", "thread:"):
+        for s in ("/yo what-is-the-plan", "/yo-status plan-talk", "what is the plan", "The plan is C-999", "Yo", "Yo is on"):
             self.assertIn(s, x)
         self.assertNotIn("\u2577 \u2577", x)                                          # the mark is not copied
         self.assertTrue(self.deny(".yo/HISTORY.txt")); self.assertIn("HISTORY.txt", (self.d / ".yo/.gitignore").read_text())
@@ -642,32 +664,26 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.run_cl("check").strip(), "ok")
 
     def test_statusline_shows_only_what_is_waiting(self):
-        line = lambda: subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
-                                      capture_output=True, text=True).stdout.strip()
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 shipped -")
-        today = datetime.date.today().isoformat()
-        self.prompt("/yo a rather long topic about many things")
-        name = self.state()["thread"]; out = line(); self.assertNotIn(today, out)
-        self.assertEqual(out, f"Yo \u2502 talking \u2502 {name} \u2502 nothing waiting \u2502 shipped -")   # the bare name, never "Yo \u2502 yo"
-        self.hook("stop"); self.assertEqual(line(), f"Yo \u2502 idle \u2502 {name} \u2502 nothing waiting \u2502 shipped -")
+        line = lambda: self.statusline().strip()
+        self.assertEqual(line(), "Yo")                                                        # nothing applies: nothing is said
+        self.prompt("/yo a rather long topic about many things"); name = self.state()["thread"]
+        self.assertEqual(line(), f"Yo \u2502 {name}")                                          # a talk has no part of its own
+        self.hook("stop"); self.assertEqual(line(), f"Yo \u2502 {name}")
         self.prompt("/yo-exit"); self.assertEqual(line(), f"Yo \u2502 OFF \u2502 {name}")          # seen before the next /yo
-        self.prompt("/yo back"); self.hook("stop"); self.close_thread()
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 shipped -")
-        self.prompt("/yo-exit"); self.assertEqual(line(), "Yo \u2502 OFF \u2502 /yo to return")
+        self.prompt("/yo back"); self.hook("stop"); self.close_thread(); self.assertEqual(line(), "Yo")
+        self.prompt("/yo-exit"); self.assertEqual(line(), "Yo \u2502 OFF")
         self.prompt("/yo again"); self.hook("stop"); name = self.state()["thread"]
+        self.prompt("/yo-propose"); self.assertEqual(line(), f"Yo \u2502 Proposing \u2502 {name}")
         self.newp("a change"); new = self.d / "n.md"; new.write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(new)); self.hook("stop")
-        self.assertEqual(line(), f"Yo \u2502 idle \u2502 {self.state()['thread']} \u2502 C-001 proposed: approve or reject \u2502 shipped -")
-        self.prompt("/yo-approved")
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 C-001 approved: ready to build \u2502 shipped -")
-        self.prompt("/yo-build"); out = line()                                               # running: the mode, not a queue
-        self.assertEqual(out, "Yo \u2502 building C-001 \u2502 nothing waiting \u2502 shipped -")
-        self.hook("stop"); self.assertIn("building C-001, waiting for your answer", line())
-        self.pass_build("C-001")
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 C-001 built: ready to ship \u2502 shipped -")
-        self.run_cl("ship-done", "C-001")
-        self.assertEqual(line(), "Yo \u2502 idle \u2502 nothing waiting \u2502 shipped C-001")
-        self.prompt("/yo-try another quite long idea here"); self.assertNotIn(today, line())   # an experiment name never shows
+        self.assertEqual(line(), f"Yo \u2502 Proposal C-001 waiting \u2502 {name}")
+        self.prompt("/yo-approved"); self.assertEqual(line(), "Yo \u2502 Ready to build C-001")
+        self.prompt("/yo-build"); self.assertEqual(line(), "Yo \u2502 Building C-001")          # once: not ready to build as well
+        self.hook("stop"); self.assertEqual(line(), "Yo \u2502 Build C-001 needs you")
+        self.pass_build("C-001"); self.assertEqual(line(), "Yo \u2502 Ready to ship C-001")
+        self.prompt("/yo-ship"); self.assertEqual(line(), "Yo \u2502 Shipping C-001")
+        self.hook("stop"); self.assertEqual(line(), "Yo \u2502 Ship C-001 needs you")
+        self.run_cl("ship-done", "C-001"); self.assertEqual(line(), "Yo \u2502 Shipped C-001")
 
     def test_scratch_spec_copies_are_plain_text_and_old_ones_are_renamed(self):
         o = self.prompt("/yo a change"); T = self.state()["thread"]
@@ -870,15 +886,15 @@ class Flow(unittest.TestCase):
 
     def test_a_declared_background_run_is_not_waiting_for_you(self):   # C-101
         self.prompt("/yo-build fix: a defect"); self.hook("stop")
-        self.assertIn("waiting for your answer", self.statusline())
+        self.assertIn("Build C-001 needs you", self.statusline())
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
         try:
-            out = self.run_cl("background", "the back-test", str(p.pid))
+            out = self.run_cl("background", "back-test", "the back-test of six sessions", str(p.pid))
             self.assertIn("Declared", out)
             line = self.statusline()
-            self.assertIn("building C-001, the back-test running", line); self.assertNotIn("waiting for your answer", line)
+            self.assertIn("Building C-001: back-test", line); self.assertNotIn("needs you", line)
             st = self.prompt("/yo-status")["reason"]
-            self.assertIn("the back-test", st); self.assertNotIn("waiting for you", st)
+            self.assertIn("the back-test of six sessions", st); self.assertNotIn("Waiting for you", st)
             self.assertIn("Stopped the background run", self.prompt("/yo-stop")["reason"])
             self.assertIsNone(self.state()["bg"])
             p.wait(timeout=5)
@@ -890,13 +906,13 @@ class Flow(unittest.TestCase):
         self.prompt("/yo-build fix: a defect"); self.hook("stop")
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
         try:
-            self.run_cl("background", "the back-test", str(p.pid))
+            self.run_cl("background", "back-test", "the back-test of six sessions", str(p.pid))
             ctx = self.prompt("/yo how is it going")["hookSpecificOutput"]["additionalContext"]
             self.assertIn("never slows it", ctx)
             self.hook("stop")
             self.assertEqual(self.state()["current"]["cmd"], "yo-build"); self.assertFalse(self.state()["current"]["awaiting"])
             line = self.statusline()
-            self.assertIn("building C-001, the back-test running", line); self.assertNotIn("waiting for your answer", line)
+            self.assertIn("Building C-001: back-test", line); self.assertNotIn("needs you", line)
         finally:
             p.kill(); p.wait()
 
@@ -918,29 +934,29 @@ class Flow(unittest.TestCase):
     def test_a_declared_run_that_is_gone_or_done_waits_for_you_again(self):   # C-101
         self.prompt("/yo-build fix: a defect"); self.hook("stop")
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
-        self.run_cl("background", "the back-test", str(p.pid))
+        self.run_cl("background", "back-test", "the back-test of six sessions", str(p.pid))
         p.kill(); p.wait()
         line = self.statusline()
-        self.assertNotIn("running", line); self.assertIn("waiting for your answer", line); self.assertIsNone(self.state()["bg"])
+        self.assertNotIn("back-test", line); self.assertIn("Build C-001 needs you", line); self.assertIsNone(self.state()["bg"])
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
         try:
-            self.run_cl("background", "again", str(p.pid))
+            self.run_cl("background", "again", "the same run", str(p.pid))
             self.assertIn("is over", self.run_cl("background-done"))
-            self.assertIn("waiting for your answer", self.statusline())
+            self.assertIn("Build C-001 needs you", self.statusline())
         finally:
             p.kill()
 
     def test_background_needs_an_unfinished_build_and_a_live_process(self):   # C-101
-        self.assertIn("No build or release", self.run_cl("background", "x", "99999"))
+        self.assertIn("No build or release", self.run_cl("background", "x", "a run", "99999"))
         self.prompt("/yo-build fix: a defect")
-        self.assertIn("No process", self.run_cl("background", "x", "999999"))
+        self.assertIn("No process", self.run_cl("background", "x", "a run", "999999"))
         self.assertIsNone(self.state()["bg"])
 
     def test_stale_setup_refreshes_in_one_step(self):   # C-101
         (self.d / "package.json").write_text('{"scripts": {"test": "x"}}')
         (self.d / "SPEC.md").write_text("# Spec\n\n## Build, test and ship\n\n<!-- yo-sources: package.json=0000000000 -->\n\n"
                                         "### Build\nUnknown.\n\n### Test\n- Test: `true`\n\n### Ship\n- Main branch: main\n")
-        self.assertIn("setup notes out of date: say /yo", self.statusline())
+        self.assertIn("Setup out of date", self.statusline())
         self.assertTrue(self.blocked(self.prompt("/yo-build fix: x")))
         before = (self.d / "SPEC.md").read_text()
         self.prompt("/yo")   # the review is a /yo turn: refresh-sources is allowed there
@@ -1001,7 +1017,7 @@ class Flow(unittest.TestCase):
         self.prompt("/yo a topic"); self.hook("stop")
         self.prompt("/yo-propose"); self.prompt("/yo a question")                # sent while drafting
         self.assertEqual(self.stack(), ["yo-propose", "yo"]); self.hook("stop")
-        self.assertEqual(self.stack(), ["yo-propose"]); self.assertIn("running:   /yo-propose", self.prompt("/yo-status")["reason"])
+        self.assertEqual(self.stack(), ["yo-propose"]); self.assertIn("Proposing: A proposal is being drafted.", self.prompt("/yo-status")["reason"])
         self.prompt("/yo-do fetch a thing"); job = self.state()["current"]["job"]
         self.prompt("/yo how is it going?"); self.hook("stop")
         self.assertEqual(self.state()["current"]["job"], job)
@@ -1177,7 +1193,7 @@ class Flow(unittest.TestCase):
         for extra in ({}, {"CLAUDE_PROJECT_DIR": str(self.d)}):
             r = subprocess.run(["bash", "-c", cmd], cwd=sub, env={**env, **extra}, capture_output=True, text=True,
                                input=json.dumps({"workspace": {"current_dir": str(sub)}}))
-            self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("Yo \u2502 idle", r.stdout)
+            self.assertEqual(r.returncode, 0, r.stderr); self.assertEqual(r.stdout.strip(), "Yo")
         outside = Path(tempfile.mkdtemp())   # not a Yo project: prints nothing, no error
         r = subprocess.run(["bash", "-c", cmd], cwd=outside, env=env, capture_output=True, text=True, input="{}")
         self.assertEqual((r.stdout, r.stderr), ("", ""))
@@ -1230,9 +1246,9 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.prompt("/yo-rejected")["reason"].startswith("\u2717 "))
 
     def test_status_is_answered_by_the_hook_even_while_a_command_runs(self):
-        o = self.prompt("/yo-status"); self.assertTrue(o["reason"].startswith("\u2713 ")); self.assertIn("thread:    none", o["reason"])
+        o = self.prompt("/yo-status"); self.assertTrue(o["reason"].startswith("\u2713 ")); self.assertNotIn("Thread:", o["reason"])
         self.start_try("an idea", "idea-trial")
-        o = self.prompt("/yo-status"); self.assertTrue(o["reason"].startswith("\u2713 ")); self.assertIn("experiment: idea-trial", o["reason"])
+        o = self.prompt("/yo-status"); self.assertTrue(o["reason"].startswith("\u2713 ")); self.assertIn("Experiment: idea-trial", o["reason"])
         self.assertTrue(self.blocked(self.prompt("/yo-build")))  # still owned by the running command
 
     def test_update_migrates_a_project_that_uses_the_old_name(self):
@@ -1277,7 +1293,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.blocked(o)); self.assertIn("with what you want", o["reason"])
         o = self.prompt("/yo-ship now"); self.assertTrue(self.blocked(o)); self.assertIn("is waiting for you", o["reason"])
         self.assertNotIn("abort", o["reason"]); self.assertNotIn("reply:", o["reason"])
-        self.assertIn("waiting for you: say /yo-build again", self.prompt("/yo-status")["reason"])
+        self.assertIn("Waiting for you: say /yo-build again", self.prompt("/yo-status")["reason"])
         o = self.prompt("/yo-build use postgres, not sqlite")
         self.assertIn("use postgres, not sqlite", (self.d / ".yo/changes/C-001.md").read_text())
         self.assertFalse(self.state()["current"]["awaiting"])
@@ -1787,7 +1803,7 @@ class Gate(Flow):
         o = self.prompt("/yo-approved"); self.assertIn("SPEC.md is unchanged", o["reason"])
         self.assertEqual((self.d / "SPEC.md").read_text(), spec)
         self.assertEqual(self.state()["to_build"], ["C-001"]); self.assertEqual(self.state()["proposal"], None)
-        self.assertIn("C-001 (rework)", self.prompt("/yo-status")["reason"])
+        self.assertIn("Ready to build: C-001 (rework)", self.prompt("/yo-status")["reason"])
         ctx = self.prompt("/yo-build")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("the approved rework [[C-001]]", ctx); self.assertIn("never weaken a test", ctx)
 
@@ -1951,7 +1967,7 @@ class Learn(unittest.TestCase):
         self.init(); self.hook("prompt", prompt="/yo first")       # the first /yo turns Yo on (C-080)
         line = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                               capture_output=True, text=True).stdout
-        self.assertIn("not set up: say /yo", line)
+        self.assertIn("Not set up", line)
         self.assertIn("Yo isn't set up for this project yet: say /yo to start.", self.hook("prompt", prompt="/yo-status")["reason"])
         o = self.hook("prompt", prompt="/yo-build fix: x")
         self.assertEqual(o["decision"], "block"); self.assertIn("isn't set up for this project yet", o["reason"])
@@ -1999,7 +2015,7 @@ class Learn(unittest.TestCase):
         self.assertIn("+- Test: `npm test`", body)
         line = subprocess.run([sys.executable, str(self.d / ".yo/scripts/yo"), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                               capture_output=True, text=True).stdout
-        self.assertIn(f"{c} proposed: approve or reject", line)
+        self.assertIn(f"Proposal {c} waiting", line)
     def test_approving_unlocks_build_and_update_notices_changes(self):
         self.init()
         self.propose_setup()
@@ -2166,7 +2182,7 @@ class GapsC081(Flow):
         self.assertIn("not a fresh comparison", out)
         self.assertIn("gaps: 1 spec ahead", self.prompt("/yo-status")["reason"])
         line = subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}), capture_output=True, text=True).stdout
-        self.assertIn("2 gaps open", line)
+        self.assertIn("2 spec gaps", line)
 
     def test_an_entry_is_queued_by_a_proposal_that_cites_it_and_done_when_shipped(self):
         self.register()
@@ -2363,7 +2379,7 @@ class VersionC085(unittest.TestCase):
                                check=True, input=json.dumps({"prompt": "/yo-status", "cwd": str(self.proj), "session_id": "s1"}))
             return json.loads(r.stdout)["reason"]
         first = status()
-        self.assertIn("Yo version: 0.1", first); self.assertNotIn("your yo command", first)
+        self.assertIn("Yo is on, version 0.1", first); self.assertNotIn("your yo command", first)
         (self.yo / "VERSION").write_text("0.2\n")
         self.assertIn("your yo command has 0.2", status())
 
@@ -2688,7 +2704,7 @@ class SetupTestsInViewC100(unittest.TestCase):
         self.assertIn("yo run-tests", ctx); self.assertIn("yo wait-tests", ctx); self.assertNotIn("Use no tools", ctx)
         self.assertIsNone(self.state()["relay"])                                   # no relay: Claude's tools are not denied
         self.assertEqual(self.state()["tests"]["mode"], "view")
-        self.assertIn("setup tests", self.line())
+        self.assertIn("Testing setup", self.line())
 
     def test_in_view_only_talk_status_stop_and_experiments_go_on(self):
         self.approve()
@@ -2712,7 +2728,7 @@ class SetupTestsInViewC100(unittest.TestCase):
         r = self.yo("run-tests", "1").stdout
         self.assertIn("Still running after 1 seconds", r); self.assertIn("background", r)
         t = self.state()["tests"]; self.assertEqual(t["mode"], "background"); self.assertTrue(t["pid"])
-        self.assertIn("tests running since", self.line())
+        self.assertIn("Testing setup", self.line())
         self.assertIn("setup tests", self.hook("prompt", prompt="/yo-build")["reason"])
         self.assertIn("running in the background", self.hook("prompt", prompt="/yo-status")["reason"])
         self.assertIn("hookSpecificOutput", self.hook("prompt", prompt="/yo hello")); self.hook("stop")
@@ -2747,12 +2763,12 @@ class SetupTestsInViewC100(unittest.TestCase):
         self.approve("echo 'FAILED tests/test_a.py::test_x - boom'\nexit 1\n")
         out = self.yo("run-tests", "20").stdout
         self.assertIn("test_a.py::test_x", out)
-        self.assertIn("1 test failing", self.line())
+        self.assertIn("1 known test failure", self.line())
         import importlib.machinery, importlib.util
         loader = importlib.machinery.SourceFileLoader("yo_mod", str(BIN)); spec = importlib.util.spec_from_loader("yo_mod", loader)
         mod = importlib.util.module_from_spec(spec); loader.exec_module(mod)
         mod.baseline_fixed(self.d, "V-001")
-        self.assertNotIn("failing", self.line())
+        self.assertNotIn("failure", self.line())
 
 
 
@@ -3416,9 +3432,12 @@ class C108(Flow):   # C-108: Yo says "shipped", never "live" or "release", for w
     def test_the_status_line_and_status_say_shipped(self):
         line = subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d)}),
                               capture_output=True, text=True).stdout.strip()
-        self.assertTrue(line.endswith("shipped -"), line); self.assertNotIn(" live ", line + " ")
+        self.assertEqual(line, "Yo")
         out = self.prompt("/yo-status")["reason"]
-        self.assertIn("shipped version:", out); self.assertNotIn("live version", out)
+        self.assertNotIn("Shipped", out); self.assertNotIn("live", out)
+        self.prompt("/yo-build fix: x"); self.pass_build("C-001"); self.run_cl("ship-done", "C-001"); self.hook("stop")
+        self.assertIn("Shipped C-001", self.statusline()); out = self.prompt("/yo-status")["reason"]
+        self.assertIn("Shipped: C-001", out); self.assertNotIn("live", out)
 
     def test_ship_text_does_not_call_a_ship_live_or_a_release(self):
         files = [REPO / "template/scripts/ship.sh", REPO / "template/commands/yo-ship.md", REPO / "template/commands/yo-status.md"]
@@ -3823,7 +3842,7 @@ class C116(WorktreesC102):   # C-116: a build that waits for the human is answer
         self.assertEqual(self.meta("C-001")["status"], "approved")
         said = self.prompt("/yo-approved")["reason"]
         self.assertIn("/yo-build goes on with C-001", said); self.assertEqual(self.state()["to_build"], ["C-001"])
-        self.assertIn("answered: say /yo-build", self.statusline())
+        self.assertEqual(self.statusline().strip(), "Yo \u2502 Ready to continue C-001")
         self.assertNotIn("six sessions", (t / "SPEC.md").read_text())
         ctx = self.ctx("/yo-build")
         self.assertIn("+Replay six sessions.", ctx); self.assertIn("Build C-001 goes on", ctx)
@@ -3854,7 +3873,7 @@ class C116(WorktreesC102):   # C-116: a build that waits for the human is answer
         self.assertEqual(self.prompt("/yo-propose x")["decision"], "block"); self.hook("stop")
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
         try:
-            self.run_cl("background", "the back-test", str(p.pid))
+            self.run_cl("background", "back-test", "the back-test of six sessions", str(p.pid))
             for x in ("/yo-propose x", "/yo-approved", "/yo-rejected"):
                 self.assertEqual(self.prompt(x)["decision"], "block", x)
         finally:
@@ -3894,6 +3913,229 @@ class C116(WorktreesC102):   # C-116: a build that waits for the human is answer
 
 for _n in [n for n in dir(C116) if n.startswith("test_") and n not in C116.__dict__]:
     setattr(C116, _n, None)   # only the tests above belong to C-116
+
+
+class C117(WorktreesC102):
+    """C-117: the status line in plain words, the label of a declared run, and /yo-status as a table."""
+    half_done_release = Flow.half_done_release
+    register = GapsC081.register
+
+    def mod(self):
+        import importlib.machinery, importlib.util
+        l = importlib.machinery.SourceFileLoader("yo_mod117", str(self.cl)); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("yo_mod117", l))
+        l.exec_module(m); return m
+
+    def line(self): return self.statusline().strip()
+    def edit(self, **kv):
+        j = self.state(); j.update(kv); (self.d / ".yo/state.json").write_text(json.dumps(j))
+    def raw(self): return re.sub(r"\x1b\[[0-9;]*m", "", self.prompt("/yo-status")["raw"])
+    def rows(self): return table(self.raw())
+    def row(self, about):
+        got = [r for r in self.rows() if r[0] == about]; self.assertEqual(len(got), 1, about); return got[0]
+    def propose(self, title="Another line"):
+        self.prompt("/yo-propose " + title)
+        c = self.run_cl("new", "C", "--from", self.state()["thread"], "--title", title).split()[0]
+        n = self.d.parent / f"{self.d.name}-{c}.md"; n.write_text((self.d / "SPEC.md").read_text() + f"\n{title}\n"); self.addCleanup(n.unlink, missing_ok=True)
+        self.run_cl("diff", c, str(n)); self.hook("stop"); return c
+    def queue(self, title):
+        c = self.propose(title); self.prompt("/yo-approved"); return c
+    def sleeper(self):
+        p = subprocess.Popen(["sleep", "60"], start_new_session=True); self.addCleanup(p.wait); self.addCleanup(p.kill); return p
+
+    # ---- the status line
+
+    def test_a_talk_or_an_experiment_over_a_build_leaves_it_as_doing_now(self):
+        self.prompt("/yo-build fix: a defect")
+        self.prompt("/yo how is it going"); t = self.state()["thread"]
+        self.assertEqual(self.line(), f"Yo \u2502 Building C-001 \u2502 {t}")
+        self.hook("stop"); self.start_try("an idea", "idea-trial")
+        self.assertEqual(self.line(), f"Yo \u2502 Build C-001 needs you \u2502 Trying idea-trial")   # starting it closed the thread
+
+    def test_a_job_a_rework_and_a_proposal_under_a_talk(self):
+        self.prompt("/yo-do fetch a thing"); self.assertEqual(self.line(), "Yo \u2502 Doing a job"); self.hook("stop")
+        self.prompt("/yo-rework tidy the loader"); self.assertEqual(self.line(), "Yo \u2502 Proposing"); self.hook("stop")
+        self.assertEqual(self.line(), "Yo")
+
+    def test_a_declared_run_shows_its_label_for_a_build_and_a_ship(self):
+        self.prompt("/yo-build fix: a defect"); self.hook("stop"); p = self.sleeper()
+        self.run_cl("background", "carry-over check", "the carry-over back-test over six sessions", str(p.pid))
+        self.assertEqual(self.line(), "Yo \u2502 Building C-001: carry-over check")
+        self.run_cl("background-done"); self.pass_build("C-001"); self.prompt("/yo-ship")
+        self.run_cl("background", "upload", "the upload of the package", str(p.pid))
+        self.assertEqual(self.line(), "Yo \u2502 Shipping C-001: upload")
+
+    def test_a_label_is_one_or_two_words_of_at_most_24_characters(self):
+        self.prompt("/yo-build fix: a defect"); p = str(self.sleeper().pid)
+        for bad, why in (("the long back-test", "3 words"), ("a" * 25, "25 characters"), ("", "empty")):
+            out = self.run_cl("background", bad, "a run", p)
+            self.assertIn("Not declared", out); self.assertIn(why, out); self.assertIsNone(self.state()["bg"])
+        for bad in (("back-test of six sessions", p), ("back-test", " ", p), ("back-test", "a", "run", p)):   # the old form, no description, no quotes
+            out = self.run_cl("background", *bad); self.assertIn("Not declared", out); self.assertIsNone(self.state()["bg"])
+        self.assertIn("Declared", self.run_cl("background", "a" * 24, "a run", p)); self.assertEqual(self.state()["bg"]["label"], "a" * 24)
+
+    def test_a_run_declared_before_labels_shows_none(self):
+        self.prompt("/yo-build fix: a defect"); p = self.sleeper(); old = "back-test of the carry-over rule, six sessions"
+        self.edit(bg={"change": "C-001", "cmd": "yo-build", "what": old, "pid": p.pid, "since": "09:12"})
+        self.assertEqual(self.line(), "Yo \u2502 Building C-001")
+        self.assertEqual(self.row("Long run")[1], f"Since 09:12 {old}")
+
+    def test_everything_that_waits_is_shown_and_a_change_only_once(self):
+        a, b, c = self.queue("One"), self.queue("Two"), self.queue("Three")
+        self.assertEqual(self.line(), f"Yo \u2502 Ready to build {a}, {b}, {c}")
+        self.prompt("/yo-build"); self.assertEqual(self.line(), f"Yo \u2502 Building {a} \u2502 Ready to build {b}, {c}")
+        self.run_cl("branch", a); self.run_cl("build-done", a, "fail"); self.hook("stop")
+        self.assertEqual(self.line(), f"Yo \u2502 Build {a} failed \u2502 Ready to build {b}, {c}")
+        self.prompt("/yo-build"); self.prompt("/yo-stop")
+        self.assertEqual(self.line(), f"Yo \u2502 Build {a} stopped \u2502 Ready to build {b}, {c}")
+        self.prompt("/yo-build"); self.pass_build(a); self.hook("stop"); d = self.propose("Four")
+        self.assertEqual(self.line(), f"Yo \u2502 Proposal {d} waiting \u2502 Ready to ship {a} \u2502 Ready to build {b}, {c} \u2502 {self.state()['thread']}")
+
+    def test_a_ship_that_broke_off(self):
+        self.half_done_release(); self.assertEqual(self.line(), "Yo \u2502 Shipping C-001")
+        self.prompt("/yo-stop"); self.assertEqual(self.line(), "Yo \u2502 Ship C-001 half done")   # and not ready to ship as well
+        about, now, can = self.row("Ship"); self.assertIn("half done", now); self.assertEqual(can, ["/yo-ship"])
+
+    def test_nothing_is_ready_while_the_setup_is_missing_or_stale(self):
+        a = self.queue("One"); self.prompt("/yo-build"); self.pass_build(a); self.hook("stop"); self.queue("Two")
+        spec = (self.d / "SPEC.md").read_text()
+        (self.d / "SPEC.md").write_text("# Spec\n"); self.assertEqual(self.line(), "Yo \u2502 Not set up")
+        self.assertEqual(self.row("Setup")[2], ["/yo"])
+        (self.d / "pkg.txt").write_text("x")
+        (self.d / "SPEC.md").write_text(spec.replace("## Build and release\n", "## Build, test and ship\n\n<!-- yo-sources: pkg.txt=0000000000 -->\n"))
+        self.assertEqual(self.line(), "Yo \u2502 Setup out of date")
+        self.assertIn("a file it was learned from has changed", self.row("Setup")[1]); self.assertNotIn("isn't set up", self.raw())
+
+    def test_shipped_gaps_and_failures_come_last(self):
+        self.register(); (self.d / ".yo/baseline.log").write_text("FAIL: test_a (t.T)\nERROR: test_b (t.T)\n"); self.prompt("/yo-build fix: x"); self.run_cl("ship-done", "C-001")
+        self.edit(current=None, to_build=[]); self.run_cl("baseline-record", "1", "2026-12-11 10:00")
+        self.assertEqual(self.line(), "Yo \u2502 Shipped C-001 \u2502 2 spec gaps \u2502 2 known test failures")
+        g = self.d / ".yo/known/gaps.md"; g.write_text(g.read_text().replace("built in live. \u00b7 open", "built in live. \u00b7 dropped"))
+        self.assertIn("\u2502 1 spec gap \u2502", self.line())
+        rows = self.rows(); self.assertEqual([r[0] for r in rows], ["Shipped", "Gaps", "Known failures"])
+        self.assertIn("test_a (t.T) test_b (t.T)", rows[2][1]); self.assertEqual([r[2] for r in rows], [["/yo-ship roll back"], ["/yo"], ["/yo-build fix: <defect>"]])
+        self.prompt("/yo-build fix: y"); rows = {r[0]: r[2] for r in self.rows()}   # those would now speak to this build
+        self.assertEqual((rows["Shipped"], rows["Known failures"]), ([], []))
+
+    def test_the_line_names_no_command(self):
+        self.queue("One"); self.prompt("/yo-build"); self.hook("stop"); self.start_try("an idea", "idea-trial")
+        self.assertNotIn("/yo", self.line())
+
+    def test_yo_status_in_the_terminal_stays_one_line(self):
+        self.queue("One"); self.start_try("an idea", "idea-trial")
+        out = self.run_cl("status"); self.assertEqual(len(out.splitlines()), 1); self.assertIn("trying: idea-trial", out)
+
+    # ---- the table
+
+    def test_every_line_of_the_table_is_80_wide_and_only_titles_are_cut(self):
+        m = self.mod(); title = "A title that goes on and on, far past the end of its cell, with \u6f22\u5b57 in it"; self.queue(title)
+        self.queue("\u6f22\u5b57" * 30)
+        self.prompt("/yo-build"); self.hook("stop"); p = self.sleeper()
+        what = "the back-test of the carry-over rule over six sessions and every instrument, " + "x" * 90
+        self.run_cl("background", "back-test", what, str(p.pid)); names = [f"tests/test_number_{n}.py::TestSomethingLong::test_the_case_{n}" for n in range(9)]
+        (self.d / ".yo/baseline.log").write_text("".join(f"FAILED {n}\n" for n in names)); self.run_cl("baseline-record", "1", "2026-12-11 10:00")
+        self.edit(audit={"cmd": "yo", "id": None, "files": [f"src/a/rather/long/path/to/file_{n}.py" for n in range(8)]}, hook_error="stop: ValueError:\n\ttoo\tbad " + "y" * 60)
+        text = self.raw(); lines = [l for l in text.splitlines() if l[:1] in "\u250c\u251c\u2514\u2502" and l]
+        self.assertGreater(len(lines), 40); self.assertEqual({m.wide(l) for l in lines}, {80})
+        bars = [[k for k in range(len(l)) if l[k] in "\u250c\u252c\u2510"] for l in lines[:1]][0]; self.assertEqual(len(bars), 4)
+        tight = lambda t: "".join(t.split())
+        rows = {a: tight(now) for a, now, _ in self.rows()}
+        self.assertIn(tight(what), rows["Long run"])                                    # wrapped, never cut
+        for n in names: self.assertIn(tight(n), rows["Known failures"])
+        for n in range(8): self.assertIn(f"src/a/rather/long/path/to/file_{n}.py", rows["Files changed"])
+        self.assertIn("y" * 60, rows["Last error"])
+        build = next(l for l in lines if "C-001" in l); self.assertRegex(build, "\u2026 +\u2502"); self.assertEqual(sum("A title that" in l for l in lines), 1)
+        self.assertEqual(sum("\u6f22" in l for l in lines), 1)
+
+    def test_only_rows_that_apply_in_the_order_of_the_line(self):
+        self.assertIn("Nothing is running and nothing waits.", self.raw()); self.assertEqual(self.rows(), [])
+        a, b = self.queue("One"), self.queue("Two"); self.prompt("/yo-build"); self.hook("stop"); self.start_try("an idea", "idea-trial")
+        self.hook("stop"); self.propose("Three"); self.edit(kept={"C-000": "it holds scratch.csv"}, live="C-000", hook_error="x")
+        self.assertEqual([r[0] for r in self.rows()], ["Build", "Proposal", "Ready to build", "Thread", "Experiment", "Shipped", "Folder kept", "Last error"])
+        text = self.raw()
+        for w in ("none", "no errors", "clean"): self.assertNotIn(w, text)
+        self.assertRegex(text.split("\n\n")[1].splitlines()[0], r"^\u2713 Yo is on, version \S+")
+
+    def test_the_commands_are_the_ones_the_spec_names(self):
+        self.propose("One"); self.assertEqual(self.row("Proposal")[2], ["/yo-approved", "/yo-rejected"]); self.prompt("/yo-approved")
+        self.queue("Two"); self.assertEqual(self.row("Ready to build")[2], ["/yo-build"])
+        self.prompt("/yo-build"); self.hook("stop"); self.assertEqual(self.row("Build")[2], ["/yo-build <answer>", "/yo-stop"])
+        self.prompt("/yo-stop"); self.assertEqual(self.row("Build")[2], ["/yo-build"])
+        self.assertEqual(self.row("Ready to build")[1:], ("C-002 Two Its turn comes after C-001.", []))   # /yo-build would build the other one
+        self.prompt("/yo-build"); self.pass_build("C-001"); self.hook("stop"); self.assertEqual(self.row("Ready to ship")[2], ["/yo-ship"])
+
+    def accepted(self, cmd):
+        """What the hook really does with a command, tried on the project and then put back."""
+        keep = Path(tempfile.mkdtemp()) / "yo"; shutil.copytree(self.d / ".yo", keep); spec = (self.d / "SPEC.md").read_text(); head = self.sh("git", "rev-parse", "HEAD")
+        try:
+            o = self.prompt(cmd); return not (self.blocked(o) and o["reason"].startswith("\u2717"))
+        finally:
+            shutil.rmtree(self.d / ".yo"); shutil.copytree(keep, self.d / ".yo"); self.sh("git", "reset", "-q", "--soft", head)
+            (self.d / "SPEC.md").write_text(spec); self.sh("git", "add", "SPEC.md"); shutil.rmtree(keep.parent)
+
+    TRY = ["/yo hi", "/yo-propose", "/yo-propose x", "/yo-approved", "/yo-rejected", "/yo-build", "/yo-build go on", "/yo-build fix: x",
+           "/yo-ship", "/yo-ship go on", "/yo-try x", "/yo-do x"]
+
+    def agrees(self, where):
+        """Every command in the table is accepted by the hook, and Yo's own answer about any command is the hook's."""
+        m = self.mod()
+        rows = self.rows()
+        for c in self.TRY:
+            name, _, args = c[1:].partition(" ")
+            self.assertEqual(m.accepts(self.d, m.load(self.d), name, args), self.accepted(c), (where, c))
+        for about, _, can in rows:   # last, because /yo-stop really ends a declared run
+            for c in can:
+                self.assertTrue(self.accepted(re.sub(r"<[^>]*>", "something", c)), (where, about, c))
+
+    def test_you_can_lists_only_what_the_hook_accepts(self):
+        self.agrees("empty")
+        self.prompt("/yo a topic"); self.agrees("a talk"); self.hook("stop"); self.agrees("a thread")
+        self.prompt("/yo-propose"); self.agrees("drafting"); self.hook("stop")
+        c = self.propose("One"); self.agrees("a proposal")
+        p = self.d / f".yo/changes/{c}.md"; good = p.read_text(); p.write_text(good.replace(" # Spec", " # Other"))
+        self.agrees("a proposal that no longer applies"); p.write_text(good)
+        self.prompt("/yo-approved"); self.agrees("approved")
+        self.prompt("/yo-build"); self.agrees("building"); self.prompt("/yo hello"); self.agrees("a talk over a build"); self.hook("stop"); self.agrees("a build that waits")
+        self.run_cl("background", "check", "a check", str(self.sleeper().pid)); self.agrees("a declared run"); self.run_cl("background-done")
+        d = self.propose("Two"); self.agrees("a build that waits, and a proposal"); self.prompt("/yo-rejected")
+        self.start_try("an idea", "idea-trial"); self.agrees("an experiment over a build"); self.hook("stop")
+        self.prompt("/yo-stop"); self.agrees("stopped")
+
+    def test_you_can_agrees_with_the_hook_around_a_ship_and_the_setup(self):
+        self.prompt("/yo-build fix: x"); self.pass_build("C-001"); self.hook("stop"); self.agrees("ready to ship")
+        spec = (self.d / "SPEC.md").read_text(); (self.d / "SPEC.md").write_text("# Spec\n"); self.agrees("not set up"); (self.d / "SPEC.md").write_text(spec)
+        self.prompt("/yo-ship"); self.agrees("shipping"); self.hook("stop"); self.agrees("a ship that waits")
+        self.run_cl("ship-done", "C-001"); self.agrees("shipped")
+        p = subprocess.Popen(["sleep", "120"]); self.addCleanup(p.wait); self.addCleanup(p.kill)   # no group of its own: /yo-stop's killpg finds none
+        for mode in ("view", "background"):
+            self.edit(tests={"mode": mode, "change": "C-001", "command": "true", "since": "10:00", "pid": p.pid}); self.agrees(f"setup tests, {mode}")
+
+    def test_you_can_agrees_with_the_hook_after_a_ship_that_broke_off(self):
+        self.half_done_release(); self.agrees("a broken ship"); self.prompt("/yo-stop"); self.agrees("half done")
+
+    # ---- phone mode and the record
+
+    def test_phone_mode_gives_the_same_rows_as_a_markdown_table(self):
+        self.queue("Use `a|b` and <this> * or __init__"); self.queue("Two"); self.prompt("/yo-build"); self.hook("stop"); boxed = self.rows()
+        self.relay_on(); o = self.prompt("/yo-status"); self.assertTrue(o["relayed"]); self.assertNotIn("\u2502", o["raw"]); self.assertNotIn("\u250c", o["raw"])
+        md = [l for l in o["raw"].splitlines() if l.startswith("|")]
+        self.assertEqual(md[:2], ["| About | Now | You can |", "|---|---|---|"]); self.assertEqual(len(md) - 2, len(boxed))
+        cells = [re.split(r"(?<!\\)\|", l)[1:-1] for l in md]; self.assertEqual({len(c) for c in cells}, {3})
+        self.assertEqual([c[0].strip() for c in cells[2:]], [r[0] for r in boxed])
+        self.assertIn("`/yo-build <answer>`<br>`/yo-stop`", md[2]); self.assertIn("\\<this>", md[2])
+
+    def test_the_thread_records_the_answer_as_sentences(self):
+        self.prompt("/yo a topic"); self.hook("stop"); self.prompt("/yo-status"); t = self.state()["thread"]
+        text = (self.d / f".yo/threads/{t}/{t}.md").read_text()
+        self.assertIn(f"Thread: {t}.", text); self.assertNotIn("\u250c", text)
+
+    def test_the_texts_teach_the_label(self):
+        for f in ("template/rules.template.md", "README.md"):
+            self.assertIn('yo background "<label>" "<what it is>"', (REPO / f).read_text(), f)
+        self.assertIn('yo background "<label>"', (REPO / "template/commands/yo-build.md").read_text())
+
+
+for _n in [n for n in dir(C117) if n.startswith("test_") and n not in C117.__dict__]:
+    setattr(C117, _n, None)   # only the tests above belong to C-117
 
 
 if __name__ == "__main__":

@@ -3503,7 +3503,7 @@ class C109(Flow):   # C-109: /yo-propose asks yes/no about a stopped build; yes 
     def test_a_build_that_failed_or_waits_is_not_asked_about(self):
         self.queued()
         self.hook("stop")                                                       # waiting for an answer
-        self.prompt("/yo hm"); self.assertTrue(self.blocked(self.prompt("/yo-propose")))   # as before, no question
+        self.prompt("/yo hm"); self.assertNotIn("AskUserQuestion", self.propose())   # accepted since C-116, with no question
         self.assertIsNone(self.state().get("drop_ask"))
         self.prompt("/yo-build go on"); self.run_cl("build-done", "C-001", "fail")
         self.prompt("/yo-stop")                                                 # nothing was running
@@ -3796,6 +3796,104 @@ class C114(Flow):   # C-114: Yo init stops until git exists, and the hook restor
 
 for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C114.__dict__]:
     setattr(C114, _n, None)   # only the tests above belong to C-114
+
+
+class C116(WorktreesC102):   # C-116: a build that waits for the human is answered by a proposal and goes on
+    def ctx(self, text): return self.prompt(text)["hookSpecificOutput"]["additionalContext"]
+    def meta(self, c): return dict(l.split(": ", 1) for l in (self.d / f".yo/changes/{c}.md").read_text().split("---")[1].strip().splitlines() if ": " in l)
+    def waiting(self):
+        """C-001 with uncommitted work, some of it staged, whose turn ended on a question."""
+        self.run_cl("release-scripts"); self.prompt("/yo-build fix: carry it over"); t = self.tree("C-001")
+        (t / "new.py").write_text("half done\n"); (t / "app.py").write_text("print(2)\n"); self.sh("git", "add", "app.py", cwd=t)
+        self.hook("stop"); return t
+    def draft(self, line="Replay six sessions.", *flags):
+        ctx = self.ctx("/yo-propose " + line)
+        c = self.run_cl("new", "C", "--from", self.state()["thread"], "--title", line, *flags).split()[0]
+        n = self.d.parent / f"{self.d.name}-n.md"; head, rest = (self.d / "SPEC.md").read_text().split("\n", 1)
+        n.write_text(f"{head}\n\n{line}\n{rest}"); self.addCleanup(n.unlink, missing_ok=True)   # outside Build, test and ship
+        self.run_cl("diff", c, str(n)); self.hook("stop"); return c, ctx
+    def answered(self):
+        t = self.waiting(); c, _ = self.draft("Replay six sessions.", "--answers", "C-001")
+        return t, c, self.prompt("/yo-approved")["reason"]
+
+    def test_the_answer_goes_into_the_waiting_build_which_keeps_its_work(self):
+        t = self.waiting(); c, ctx = self.draft("Replay six sessions.", "--answers", "C-001")
+        self.assertIn("--answers C-001", ctx); self.assertNotIn("AskUserQuestion", ctx)
+        cur = self.state()["current"]; self.assertEqual((cur["cmd"], cur["id"], cur["awaiting"]), ("yo-build", "C-001", True))
+        self.assertEqual(self.meta("C-001")["status"], "approved")
+        said = self.prompt("/yo-approved")["reason"]
+        self.assertIn("/yo-build goes on with C-001", said); self.assertEqual(self.state()["to_build"], ["C-001"])
+        self.assertIn("answered: say /yo-build", self.statusline())
+        self.assertNotIn("six sessions", (t / "SPEC.md").read_text())
+        ctx = self.ctx("/yo-build")
+        self.assertIn("+Replay six sessions.", ctx); self.assertIn("Build C-001 goes on", ctx)
+        self.assertIn("Replay six sessions.", (t / "SPEC.md").read_text())
+        self.assertEqual((t / "new.py").read_text(), "half done\n"); self.assertEqual((t / "app.py").read_text(), "print(2)\n")
+        self.hook("stop"); self.assertEqual(self.prompt("/yo-build")["decision"], "block")   # given once: bare is refused again
+        self.run_cl("build-done", "C-001", "pass")
+        self.assertEqual((self.meta(c)["status"], self.state()["to_build"], self.state()["candidate"]), ("built", [], "C-001"))
+        self.prompt("/yo-ship"); r = self.release(); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.meta(c)["status"], "live"); self.assertEqual((self.d / "app.py").read_text(), "print(2)\n")
+
+    def test_an_answer_is_never_a_version_to_roll_back_to(self):
+        t, c, _ = self.answered(); self.prompt("/yo-build"); self.run_cl("build-done", "C-001", "pass")
+        self.prompt("/yo-ship"); self.assertEqual(self.release().returncode, 0); self.hook("stop")
+        self.ship("C-003"); self.assertEqual(self.meta(c)["status"], "retired")
+        self.assertEqual(self.run_cl("get", "rollback-target").strip(), "C-001")
+
+    def test_rejecting_keeps_it_waiting_and_another_subject_gets_its_own_build(self):
+        self.waiting(); c, _ = self.draft("Replay six sessions.", "--answers", "C-001")
+        self.prompt("/yo-rejected no"); self.assertEqual(self.meta(c)["status"], "rejected")
+        self.assertTrue(self.state()["current"]["awaiting"]); self.assertEqual(self.prompt("/yo-build")["decision"], "block")
+        o = self.prompt("/yo-rejected"); self.assertEqual(o["decision"], "block"); self.assertIn("waiting for you", o["reason"])
+        c, _ = self.draft("Something else."); self.prompt("/yo-approved")
+        self.assertEqual(self.state()["to_build"], ["C-001", c]); self.assertEqual(self.prompt("/yo-build")["decision"], "block")
+
+    def test_refused_while_claude_works_or_a_declared_run_goes_on(self):
+        self.prompt("/yo-build fix: a defect")
+        self.assertEqual(self.prompt("/yo-propose x")["decision"], "block"); self.hook("stop")
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            self.run_cl("background", "the back-test", str(p.pid))
+            for x in ("/yo-propose x", "/yo-approved", "/yo-rejected"):
+                self.assertEqual(self.prompt(x)["decision"], "block", x)
+        finally:
+            p.kill(); p.wait()
+
+    def test_a_spec_that_cannot_be_brought_in_leaves_everything_as_it_was(self):
+        t, _, _ = self.answered(); (self.d / "app.py").write_text("print(3)\n"); self.sh("git", "commit", "-qam", "mine")
+        o = self.prompt("/yo-build"); self.assertEqual(o["decision"], "block"); self.assertIn("could not be brought", o["reason"])
+        self.assertEqual((t / "app.py").read_text(), "print(2)\n"); self.assertNotIn("six sessions", (t / "SPEC.md").read_text())
+        self.assertTrue(self.state()["current"]["awaiting"])
+        self.assertIn("could not be brought", self.ctx("/yo-build commit yours first"))
+        self.sh("git", "add", "-A", cwd=t); self.sh("git", "commit", "-qm", "wip", "--", "new.py", "app.py", cwd=t)
+        bad = subprocess.run([sys.executable, str(self.cl), "branch", "C-001"], cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0); self.assertEqual((t / "app.py").read_text(), "print(2)\n")   # a conflict is taken back
+        self.assertFalse(subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=t, capture_output=True).stdout)
+
+    def test_stopped_after_the_answer_it_goes_on_and_a_dropped_or_passed_build_takes_none(self):
+        t, c, _ = self.answered(); self.prompt("/yo-stop"); self.assertEqual(self.meta(c)["status"], "failed")
+        self.assertIn("+Replay six sessions.", self.ctx("/yo-build")); self.assertIn("six sessions", (t / "SPEC.md").read_text())
+        self.hook("stop"); d, _ = self.draft("One more.", "--answers", "C-001")
+        self.prompt("/yo-build go on"); self.run_cl("build-done", "C-001", "pass"); self.hook("stop")
+        self.prompt("/yo-approved"); self.assertEqual(self.state()["to_build"], [d]); self.assertNotIn("answers", self.meta(d))
+
+    def test_thrown_away_with_its_build(self):
+        t, c, _ = self.answered(); self.prompt("/yo-stop"); self.prompt("/yo-rejected changed my mind")
+        ask = self.state()["discard_ask"]; self.assertEqual(ask["ids"], ["C-001", c])
+        self.hook("posttool", tool_name="AskUserQuestion", tool_input={"questions": ask["questions"]},
+                  tool_response={"answers": {ask["questions"][0]["question"]: "Yes"}})
+        self.assertEqual((self.meta("C-001")["status"], self.meta(c)["status"]), ("dropped", "dropped"))
+        self.assertNotIn("six sessions", (self.d / "SPEC.md").read_text())
+
+    def test_the_installed_texts_say_so(self):
+        for f in ("rules.template.md", "commands/yo-propose.md"):
+            self.assertIn("--answers", (REPO / "template" / f).read_text(), f)
+        self.assertIn("never tell the human to stop or fail", (REPO / "template/commands/yo-build.md").read_text())
+
+
+for _n in [n for n in dir(C116) if n.startswith("test_") and n not in C116.__dict__]:
+    setattr(C116, _n, None)   # only the tests above belong to C-116
 
 
 if __name__ == "__main__":

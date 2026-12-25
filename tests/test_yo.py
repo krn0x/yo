@@ -4138,5 +4138,110 @@ for _n in [n for n in dir(C117) if n.startswith("test_") and n not in C117.__dic
     setattr(C117, _n, None)   # only the tests above belong to C-117
 
 
+class C118(C117):
+    """C-118: a build or ship whose background worker goes on is running, and does not say it needs the human."""
+    def setUp(self):
+        super().setUp(); self.claude = self.window()
+
+    def window(self):
+        """A process that stands in for a Claude Code window; the hooks run under the one in YO_TEST_CLAUDE."""
+        p = self.sleeper(); self.use(p); return p
+    def use(self, p):
+        old = os.environ.get("YO_TEST_CLAUDE"); os.environ["YO_TEST_CLAUDE"] = str(p.pid)
+        self.addCleanup(lambda: os.environ.pop("YO_TEST_CLAUDE", None) if old is None else os.environ.update(YO_TEST_CLAUDE=old))
+    def end(self, *ids, sid="s1", kind="subagent", **kw):
+        """A turn ends, with these tasks still going, in the form Claude Code documents for the Stop hook."""
+        self.hook("stop", session_id=sid, background_tasks=[{"id": i, "type": kind, "status": "running", "description": "Build", "agent_type": "fork"} for i in ids], session_crons=[], **kw)
+    def line(self, sid="s1"):
+        return subprocess.run([sys.executable, str(self.cl), "statusline"], input=json.dumps({"cwd": str(self.d), "session_id": sid}), capture_output=True, text=True).stdout.strip()
+    def note(self, i): return self.prompt(f"<task-notification>\n<task-id>{i}</task-id>\n<status>completed</status>\n</task-notification>")
+    def running(self, line="Yo \u2502 Building C-001", **kw):
+        self.assertEqual(self.line(**kw), line)
+        self.assertEqual(self.run_cl("status").count("<a message, or tell it to stop>"), 1)
+    def waits(self, line="Yo \u2502 Build C-001 needs you", **kw):
+        self.assertEqual(self.line(**kw), line); self.assertTrue(self.state()["current"]["awaiting"])
+        self.assertIn("<your answer, or tell it to stop>", self.run_cl("status"))
+    def building(self): self.prompt("/yo-build fix: a defect"); self.end("a1")
+
+    def test_a_build_runs_while_its_worker_does_and_waits_when_it_ended_unfinished(self):
+        self.building(); self.running()
+        about, now, can = self.row("Build"); self.assertIn("Being built.", now); self.assertEqual(can, ["/yo-build <message>", "/yo-stop"])
+        self.agrees("a worker goes on"); self.assertIn("still working", self.prompt("/yo-propose x")["reason"])
+        self.assertIsNone(self.note("a1")); self.assertEqual(self.line(), "Yo \u2502 Building C-001")   # Claude's turn about the result
+        self.end(); self.waits(); self.agrees("its worker ended")
+
+    def test_a_worker_that_finishes_the_build_leaves_nothing_running(self):
+        self.building(); self.pass_build("C-001"); self.assertIsNone(self.state()["worker"])
+        self.assertEqual(self.line(), "Yo \u2502 Ready to ship C-001"); self.note("a1"); self.end()
+        self.assertEqual(self.line(), "Yo \u2502 Ready to ship C-001")
+
+    def test_a_ship_too(self):
+        self.prompt("/yo-build fix: x"); self.pass_build("C-001"); self.end(); self.prompt("/yo-ship"); self.end("a1")
+        self.running("Yo \u2502 Shipping C-001"); self.note("a1"); self.end(); self.waits("Yo \u2502 Ship C-001 needs you")
+
+    def test_two_workers_and_the_last_one_counts(self):
+        self.prompt("/yo-build fix: x"); self.end("a1", "a2"); self.note("a1"); self.end("a2"); self.running(); self.note("a2"); self.end(); self.waits()
+
+    def test_a_talk_meanwhile_changes_nothing(self):
+        self.building(); self.prompt("/yo how is it going"); t = self.state()["thread"]
+        self.assertEqual(self.line(), f"Yo \u2502 Building C-001 \u2502 {t}"); self.end("a1", "talk"); self.running(f"Yo \u2502 Building C-001 \u2502 {t}")
+        self.assertEqual(self.state()["worker"]["ids"], ["a1"])
+        self.prompt("/yo and now"); self.end("talk"); self.waits(f"Yo \u2502 Build C-001 needs you \u2502 {t}")   # it went away during the talk
+
+    def test_a_talks_own_subagent_is_not_the_builds_worker(self):
+        self.prompt("/yo-build fix: x"); self.end(); self.waits(); self.prompt("/yo look it up"); self.end("talk"); self.assertIn("needs you", self.line())
+
+    def test_only_a_subagent_is_a_worker_and_an_older_claude_code_changes_nothing(self):
+        self.prompt("/yo-build fix: x"); self.end("b1", kind="shell"); self.waits()   # an undeclared shell command, as before
+        self.prompt("/yo-build go on"); self.hook("stop"); self.waits()               # no list at all
+
+    def test_a_worker_lost_with_its_session_does_not_stay_running(self):
+        self.building(); self.running(); self.claude.kill(); self.claude.wait()
+        self.waits(); self.assertIsNone(self.state()["worker"])
+        self.window(); self.prompt("/yo-build go on"); self.assertEqual(self.line(), "Yo \u2502 Building C-001"); self.end("a9"); self.running()
+
+    def test_a_number_used_again_is_another_process(self):
+        self.building(); j = self.state(); j["worker"]["session"][1] = "1"; self.edit(worker=j["worker"]); self.waits()
+
+    def test_after_clear_it_waits_unless_the_worker_is_still_listed(self):
+        self.building(); self.waits(sid="s2")
+        self.hook("prompt", prompt="/yo still there?", session_id="s2"); t = self.state()["thread"]
+        self.end("a1", sid="s2"); self.running(f"Yo \u2502 Building C-001 \u2502 {t}", sid="s2")
+        self.waits(f"Yo \u2502 Build C-001 needs you \u2502 {t}", sid="s3")
+        self.hook("prompt", prompt="/yo and now?", session_id="s3"); self.end(sid="s3"); self.waits(f"Yo \u2502 Build C-001 needs you \u2502 {t}", sid="s3")
+
+    def test_another_window_does_not_end_it(self):
+        self.building(); self.window(); self.assertEqual(self.line("s2"), "Yo \u2502 Building C-001")
+        self.hook("prompt", prompt="/yo hello", session_id="s2"); self.end(sid="s2"); self.assertIn("Building C-001", self.line("s2"))
+        self.use(self.claude); self.assertIn("Building C-001", self.line())
+
+    def test_a_sentence_and_yo_stop_work_while_it_goes_on(self):
+        self.building(); self.assertIn("is unfinished", self.prompt("/yo-build")["reason"])
+        ctx = self.prompt("/yo-build use the other file")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("never start a second one", ctx); self.end("a1"); self.running()
+        said = self.prompt("/yo-stop")["reason"]; self.assertIn("marked failed", said); self.assertIn("worker may still be going", said)
+        self.assertEqual(self.line(), "Yo \u2502 Build C-001 stopped"); self.assertIsNone(self.state()["worker"])
+        self.note("a1"); self.end(); self.assertEqual(self.line(), "Yo \u2502 Build C-001 stopped")
+
+    def test_a_declared_run_shows_its_label_and_hands_back_to_the_worker(self):
+        self.building(); p = self.sleeper(); self.run_cl("background", "back-test", "a back-test", str(p.pid))
+        self.running("Yo \u2502 Building C-001: back-test"); self.run_cl("background-done"); self.running()
+        self.run_cl("background", "again", "a back-test", str(p.pid)); p.kill(); p.wait(); self.running()
+        q = self.sleeper(); self.run_cl("background", "third", "a back-test", str(q.pid)); self.note("a1"); self.end()
+        self.running("Yo \u2502 Building C-001: third"); self.run_cl("background-done"); self.waits()   # a run with no worker, as before
+
+    def test_the_process_is_found_above_the_shells(self):
+        env = {k: v for k, v in os.environ.items() if k != "YO_TEST_CLAUDE"}
+        exe = self.d.parent / f"{self.d.name}-claude"; shutil.copy(shutil.which("perl") or self.skipTest("no perl"), exe); self.addCleanup(exe.unlink)
+        code = f"import importlib.machinery as i;m=i.SourceFileLoader('y',{str(self.cl)!r}).load_module();print(m.claude_process()[0])"
+        perl = r'$| = 1; print "$$\n"; system("sh", "-c", "\"\$0\" -W ignore -c \"\$C\"; true", $ARGV[0]);'
+        out = subprocess.run([str(exe), "-e", perl, sys.executable], env={**env, "C": code}, capture_output=True, text=True)
+        a, b = out.stdout.split(); self.assertEqual(a, b, out.stderr)
+
+
+for _n in [n for n in dir(C118) if n.startswith("test_") and n not in C118.__dict__]:
+    setattr(C118, _n, None)   # only the tests above belong to C-118
+
+
 if __name__ == "__main__":
     unittest.main()

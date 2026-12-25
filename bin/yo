@@ -81,6 +81,7 @@ DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
                  "try": None, "held": None, "try_msg": None, "relinked": False, "kept": None, "transcript": None, "scan": None, "seen_sid": None,
+                 "worker": None,   # Claude's background workers on the unfinished build or release: {"cmd","change","ids","sid","session"} (C-118)
                  "tests": None, "bg": None, "last_thread": None}   # a declared background run of a build or release: {"change","cmd","label","what","pid","since"} (SPEC section 6)
 
 
@@ -404,7 +405,7 @@ def long_running(st):
 def waiting_for_human(st):
     """The unfinished build that waits for the human, with no declared run going, or None: a proposal may answer it (C-116)."""
     c = long_running(st)
-    return c if c and c["cmd"] == "yo-build" and c.get("awaiting") and not bg_running(st) else None
+    return c if c and c["cmd"] == "yo-build" and c.get("awaiting") and not bg_running(st) and not worker_running(st) else None
 
 
 def put_aside(st):
@@ -418,9 +419,9 @@ def take_back(st):
     """The command on top is over: what was under it is current again. A build or release then waits for the human."""
     held = st.get("held") or []
     c = held.pop() if held else None
-    if c and c["cmd"] in LONG:
-        c["awaiting"] = not bg_running(st)   # a talk never moves work that goes on in the background to waiting (C-115)
     st["current"], st["held"] = c, held
+    if c and c["cmd"] in LONG:
+        c["awaiting"] = not (bg_running(st) or worker_running(st))   # a talk never moves work that goes on in the background to waiting (C-115)
 
 
 def bg_running(st):
@@ -435,6 +436,88 @@ def bg_running(st):
     except PermissionError:
         pass
     return True
+
+
+def process_mark(pid):
+    """What tells a process from a later one with the same number: when it started. None when it is gone or cannot be read."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        pass
+    try:   # no /proc (macOS)
+        return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.split()) or None
+    except OSError:
+        return None
+
+
+def claude_process():
+    """The Claude Code process this hook runs under, as [pid, start], or None: the nearest parent that is not a shell or Python."""
+    pid = int(os.environ.get("YO_TEST_CLAUDE") or 0)   # tests only: stands in for Claude Code
+    if not pid:
+        pid = os.getppid()
+        for _ in range(12):
+            try:
+                ppid, _, comm = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip().partition(" ")
+            except OSError:
+                return None
+            if pid <= 1 or not ppid.isdigit():
+                return None
+            if not re.fullmatch(r"-?(ba|z|da|k|fi|c|tc)?sh|env|timeout|python[\d.]*", os.path.basename(comm.strip()), re.I):
+                break
+            pid = int(ppid)
+        else:
+            return None
+    mark = process_mark(pid)
+    return [pid, mark] if mark else None
+
+
+def worker_running(st):
+    """True while a background worker of the unfinished build or release is going, as far as Yo can know: Claude Code listed it
+    when the last turn ended, and that same Claude Code process still lives (no clearing, no saving)."""
+    w, c = st.get("worker"), long_running(st)
+    return bool(w and c and not w.get("lost") and (w["cmd"], w["change"]) == (c["cmd"], c["id"]) and process_mark(w["session"][0]) == w["session"][1])
+
+
+def settle_worker(root, st, sid=None):
+    """Clear a worker that is gone with its session (closed, crashed), so that its command waits for the human instead of running
+    for ever. `sid`: the session asking. After /clear the same Claude Code goes on under a new session, and whether the worker
+    lived through it is not known: it counts as lost until the end of a turn lists it again."""
+    w = st.get("worker")
+    if not w or w.get("lost"):
+        return
+    if worker_running(st):
+        if not sid or sid == w["sid"] or claude_process() != w["session"]:   # another window's talk says nothing about it
+            return
+        w["lost"] = True
+    else:
+        st["worker"] = None
+    c = long_running(st)
+    if c and (c["cmd"], c["id"]) == (w["cmd"], w["change"]):
+        c["awaiting"] = not bg_running(st)
+    save(root, st)
+
+
+def note_workers(st, data):
+    """A turn ended. Claude Code gives the Stop hook every task that still goes on in the background (`background_tasks`); the
+    subagents among them are the command's workers. Only the end of the command's own turn adds one: a subagent that a talk
+    started is not the build's. Older versions of Claude Code give no list, and then nothing is known."""
+    c, cur, w = long_running(st), st.get("current"), st.get("worker")
+    tasks = data.get("background_tasks")
+    if not c or not isinstance(tasks, list):
+        st["worker"] = w if c and w else None
+        return
+    going = [t["id"] for t in tasks if isinstance(t, dict) and t.get("id") and t.get("type") == "subagent"
+             and t.get("status") not in ("completed", "failed", "killed", "stopped")]
+    own = cur is c and not cur.get("paused")
+    if not own and not w:
+        return
+    me = claude_process()
+    if w and w["session"] != me and worker_running(st):
+        return   # the worker of another window that is still open: this list is not about it
+    ids = going if own else [i for i in going if i in w["ids"]]
+    had, st["worker"] = w, ({"cmd": c["cmd"], "change": c["id"], "ids": ids, "sid": data.get("session_id"), "session": me} if ids and me else None)
+    if had and not own:
+        c["awaiting"] = not (st["worker"] or bg_running(st))
 
 
 def work_owner(st, data):
@@ -456,6 +539,9 @@ def finished(st, cmd, ident=None):
     st["held"] = [c for c in st.get("held") or [] if not match(c)]
     if st.get("bg") and st["bg"].get("cmd") == cmd and ident in (None, st["bg"].get("change")):
         st["bg"] = None   # a declared run ends with its command
+    w = st.get("worker")
+    if w and w["cmd"] == cmd and ident in (None, w["change"]):
+        st["worker"] = None
 
 
 # ---------------------------------------------------------------- status footer
@@ -466,7 +552,8 @@ def legal(st, root):
         more = (["/yo-propose"] + (["/yo-approved", "/yo-rejected"] if st["proposal"] else [])) if waiting_for_human(st) else []
         if cur["cmd"] == "yo-build" and pending_answers(root, cur["id"]):
             more.append("/yo-build")
-        return ["/yo", *more, "/yo-try", "/yo-park", "/yo-status", "/yo-stop", f"/{cur['cmd']} <your answer, or tell it to stop>"]
+        say = "a message" if worker_running(st) or bg_running(st) else "your answer"
+        return ["/yo", *more, "/yo-try", "/yo-park", "/yo-status", "/yo-stop", f"/{cur['cmd']} <{say}, or tell it to stop>"]
     n = ["/yo", "/yo-try", "/yo-park", "/yo-status"]
     if st["thread"]:
         n.append("/yo-propose")
@@ -2839,7 +2926,9 @@ def stop_all(root, st):
         out.append(f"Stopped the setup tests (since {since}). No result was recorded and nothing else was changed; "
                    "the first build or release still runs your tests.")
         ran = ran or [{"cmd": "setup-tests"}]
-    st["current"] = st["try_msg"] = None
+    if worker_running(st):
+        out.append("Its background worker may still be going: /tasks in Claude Code shows it and can stop it.")
+    st["current"] = st["try_msg"] = st["worker"] = None
     st["held"] = []
     save(root, st)
     if not ran:
@@ -4064,7 +4153,7 @@ def bg_alive(root, st):
         st["bg"] = None
         c = long_running(st)
         if c:
-            c["awaiting"] = True
+            c["awaiting"] = not worker_running(st)
         save(root, st)
         return None
     except PermissionError:
@@ -4108,7 +4197,7 @@ def cmd_background_done(root):
     st["bg"] = None
     c = long_running(st)
     if c:
-        c["awaiting"] = True
+        c["awaiting"] = not worker_running(st)
     save(root, st)
     print(f"The background run ({b['what']}) is over: the command is unfinished again." if b else "No background run was declared.")
 
@@ -4274,10 +4363,15 @@ def record_baseline(root, rc, started):
 PERMISSION_GRANTED = "Permission granted for this exact command only"   # what Claude Code sends on "allow once"
 
 
+WORKER_GOES_ON = (" Its background worker is still going: pass on to it what the human says, or stop it when the human wants that; "
+                  "never start a second one beside it.")
+
+
 def on_prompt_inner(root, data):
     prompt = (data.get("prompt") or "").strip()
     sid = data.get("session_id")
     st = load(root)
+    settle_worker(root, st, sid)
     m = re.match(r"/(?:yo:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
     name = m.group(1) if m else None
     esc = name if name == "yo-exit" else None
@@ -4305,6 +4399,12 @@ def on_prompt_inner(root, data):
     if prompt.startswith(("<task-notification>", "<agent-message", "<cross-session-message", "[SYSTEM NOTIFICATION")):
         # Not a human message: Claude Code reports a finished background task (a sub-agent). Let it through.
         # If it arrives after a turn-scoped command ended, reopen that command so its final answer is the one kept.
+        over = re.search(r"<task-id>\s*([^<\s]+)\s*</task-id>", prompt)
+        w = st.get("worker")
+        if over and w and over.group(1) in w["ids"]:   # that worker is over; the turn that starts now says what follows
+            w["ids"].remove(over.group(1))
+            st["worker"] = w if w["ids"] else None
+            save(root, st)
         lt = st.get("last_turn")
         cur = st["current"]
         if cur and cur["cmd"] in LONG and cur.pop("paused", None):
@@ -4342,7 +4442,7 @@ def on_prompt_inner(root, data):
         stack = [c for c in [st["current"], *reversed(st.get("held") or [])] if c and c["cmd"] != "yo-try"]   # an experiment stays open
         cur = long_running(st) or (stack[0] if stack else None)
         cleared = ""
-        st["held"] = []
+        st["held"], st["worker"] = [], None
         if st["current"] and st["current"]["cmd"] == "yo-try":
             st["current"] = None
         if cur:   # a command left as running (a crashed session) must not trap the project: exit clears it
@@ -4477,6 +4577,8 @@ def on_prompt_inner(root, data):
                     f.write(f"\n## Human · {stamp()} (reply)\n{quote(args)}\n")
             cur["awaiting"] = False
             cur.pop("paused", None)
+            if worker_running(st):
+                told += WORKER_GOES_ON
             begin_turn(root, st)
             save(root, st)
             log(root, sid, name, i, "accepted", prompt)
@@ -5056,6 +5158,7 @@ def on_stop(root, data):
     lt = st.get("last_turn")
     resent = lt if not cur and data.get("stop_hook_active") and lt and lt["cmd"] in ("yo", "yo-propose", "yo-do") else None
     ran = cur or resent
+    note_workers(st, data)
     job = ran.get("job") if ran and ran["cmd"] == "yo-do" else None
     talk = cur and cur["cmd"] in ("yo", "yo-propose") and st.get("thread")
     talk_thread = st.get("thread") if ran and ran["cmd"] in ("yo", "yo-propose", "yo-do") else None
@@ -5067,7 +5170,7 @@ def on_stop(root, data):
             st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")} if cur["cmd"] != "yo-try" or cur["id"] else None
             take_back(st)
         else:
-            cur["awaiting"] = True
+            cur["awaiting"] = not worker_running(st)   # a worker that goes on needs nothing from the human (C-118)
         save(root, st)
     # Every reply carries the banner while Yo is on. A miss is only logged: the human has already seen the reply (C-093).
     text = None
@@ -5753,7 +5856,9 @@ def cmd_statusline():
     if not root:
         print("")
         return
-    print(status_line(root, load(root)))
+    st = load(root)
+    settle_worker(root, st, data.get("session_id"))
+    print(status_line(root, st))
 
 
 # ---------------------------------------------------------------- migrate
@@ -7376,6 +7481,7 @@ def main(argv):
     root = need_root()
     st = load(root)
     if c == "status":
+        settle_worker(root, st)
         print(footer(st, root))
     elif c == "index":
         make_index(root)

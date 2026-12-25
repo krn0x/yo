@@ -365,6 +365,21 @@ def set_meta(root, i, **kv):
     meta, body = read_fm(p)
     meta.update({k.replace("_", " "): v for k, v in kv.items()})
     write_fm(p, meta, body)
+    if "status" in kv:   # an approved answer has the status of the build it belongs to (SPEC section 4)
+        for a in answers_in(meta):
+            if a != i and item_path(root, a) and item_path(root, a).exists():
+                set_meta(root, a, status=kv["status"])
+
+
+def answers_in(meta):
+    """The approved proposals that answered this build's question and belong to it (C-116)."""
+    return meta.get("answered by", "").split()
+
+
+def pending_answers(root, bid):
+    """The approved answers a build has not been given yet: a bare /yo-build then goes on with it (C-116)."""
+    p = item_path(root, bid) if bid else None
+    return read_fm(p)[0].get("answers waiting", "").split() if p and p.exists() else []
 
 
 def status_of(root, i):
@@ -383,6 +398,12 @@ ONE_TURN = ("yo", "yo-propose", "yo-rework", "yo-rejected", "yo-do", "yo-try")
 def long_running(st):
     """The unfinished build or release, wherever it is in the stack, or None."""
     return next((c for c in [st.get("current"), *reversed(st.get("held") or [])] if c and c["cmd"] in LONG), None)
+
+
+def waiting_for_human(st):
+    """The unfinished build that waits for the human, with no declared run going, or None: a proposal may answer it (C-116)."""
+    c = long_running(st)
+    return c if c and c["cmd"] == "yo-build" and c.get("awaiting") and not bg_running(st) else None
 
 
 def put_aside(st):
@@ -416,11 +437,11 @@ def bg_running(st):
 
 
 def work_owner(st, data):
-    """The unfinished command whose own work a tool call belongs to, while a `/yo` turn is the current one: a call that
+    """The unfinished command whose own work a tool call belongs to, while a `/yo` or `/yo-propose` turn is the current one: a call that
     carries an agent id is made by a worker, not by the talk, and is judged by that command's allowlist (C-115).
     None when the call is the talk's own."""
     cur = st.get("current")
-    if not (cur and cur["cmd"] == "yo" and data.get("agent_id")):
+    if not (cur and cur["cmd"] in ("yo", "yo-propose") and data.get("agent_id")):
         return None
     return next((c for c in reversed(st.get("held") or []) if c["cmd"] in LONG + ("yo-try", "yo-do")), None)
 
@@ -441,7 +462,10 @@ def finished(st, cmd, ident=None):
 def legal(st, root):
     cur = long_running(st)
     if cur:
-        return ["/yo", "/yo-try", "/yo-park", "/yo-status", "/yo-stop", f"/{cur['cmd']} <your answer, or tell it to stop>"]
+        more = (["/yo-propose"] + (["/yo-approved", "/yo-rejected"] if st["proposal"] else [])) if waiting_for_human(st) else []
+        if cur["cmd"] == "yo-build" and pending_answers(root, cur["id"]):
+            more.append("/yo-build")
+        return ["/yo", *more, "/yo-try", "/yo-park", "/yo-status", "/yo-stop", f"/{cur['cmd']} <your answer, or tell it to stop>"]
     n = ["/yo", "/yo-try", "/yo-park", "/yo-status"]
     if st["thread"]:
         n.append("/yo-propose")
@@ -1940,8 +1964,18 @@ def do_approve(root, st, pid):
         pass
     nothing = meta.get("build") == "none"   # nothing to build: done on approval, never queued (SPEC section 6)
     meta["status"] = "done" if nothing else "approved"
+    target = "" if nothing else meta.pop("answers", "")
+    if target and target in st["to_build"]:   # it answers that build: built, shipped or thrown away with it (C-116)
+        tp = item_path(root, target)
+        tm, tb = read_fm(tp)
+        meta["answers"], meta["status"] = target, tm.get("status", "approved")
+        tm["answered by"] = " ".join([*answers_in(tm), pid])
+        tm["answers waiting"] = " ".join([*tm.get("answers waiting", "").split(), pid])
+        write_fm(tp, tm, tb.rstrip("\n") + f"\n\n## Answer · {stamp()}\n{L(pid)} is approved and answers this build: {meta.get('title', pid)}\n")
+    else:
+        target = ""   # none, or a build already passed or dropped: a build of its own
     write_fm(p, meta, body)
-    if not nothing:
+    if not nothing and not target:
         st["to_build"].append(pid)
     if st["proposal"] == pid:
         st["proposal"] = None
@@ -1975,6 +2009,8 @@ def do_approve(root, st, pid):
     setup_done = is_setup(root, pid)
     if drops:
         info += f" Dropped {', '.join(drops)}: nothing of theirs is left to build or ready to ship."
+    if target:
+        info += f" It answers {target}, which builds it: no second build is queued."
     if nothing:
         info += " Nothing to build: the spec and the code agree, so it is done." if setup_done else " Nothing to build: it is done."
     if setup_done:
@@ -2401,6 +2437,54 @@ def make_tree(root, bid):
     return None
 
 
+def bring_spec(root, bid):
+    """Bring the approved SPEC.md into the build's folder before the build goes on with an answer (C-116), by merging the main
+    branch, which the ship needs too. Uncommitted work stays as it is: git refuses before touching anything it would
+    overwrite, and a conflict is taken back. Returns a problem, or None."""
+    tree, mb, br = build_tree(root, bid), main_branch(root), f"build/{bid}"
+    if not (Path(root) / ".git").exists() or not (tree / ".git").exists():
+        return None   # a folder not made yet: `yo branch` does this when it makes it
+    if current_branch(tree) != br:
+        return f"{tree} is not on {br}"
+    for a in pending_answers(root, bid):
+        sha = approval_commit(root, a)
+        if not sha or git(root, "merge-base", "--is-ancestor", sha, f"refs/heads/{mb}").returncode:
+            return f"the approval of {a} is not committed on {mb}"
+    if git(tree, "merge-base", "--is-ancestor", f"refs/heads/{mb}", "HEAD").returncode == 0:
+        return None
+    if git(tree, "rev-parse", "--verify", "-q", "MERGE_HEAD").returncode == 0:
+        return f"a merge is unfinished in {tree}"
+    git(tree, "reset", "-q")   # git merges only with nothing staged; the files themselves are not touched
+    r = git(tree, "merge", "--no-edit", "-m", f"build {bid}: bring in {mb}, with the approved SPEC.md", f"refs/heads/{mb}")
+    if r.returncode:
+        if git(tree, "rev-parse", "--verify", "-q", "MERGE_HEAD").returncode == 0:
+            git(tree, "merge", "--abort")
+        return oneline(r.stderr.strip() or r.stdout.strip() or "git merge failed", 300)
+    return None
+
+
+ANSWER_STUCK = (" {err} Never lose uncommitted work in that folder: settle the cause there, then run `.yo/scripts/yo branch {b}`, which "
+                "tries again, and build nothing further before it succeeds; if you cannot settle it, say why and ask.")
+
+
+def take_answers(root, bid):
+    """A build turn starts with its approved answers in hand. Returns (problem, what Claude is told)."""
+    ids = pending_answers(root, bid)
+    if not ids:
+        return None, ""
+    err = bring_spec(root, bid)
+    if err:
+        return (f"SPEC.md with {', '.join(ids)} could not be brought into the build's folder {build_tree(root, bid)}: {err}. "
+                f"Nothing there was changed, and {bid} still waits."), ""
+    diffs = "\n".join(f"{i}:\n{(DIFF_RE.search(read_fm(item_path(root, i))[1]) or ['', ''])[1][:6000]}" for i in ids)
+    if (build_tree(root, bid) / ".git").exists() or not (Path(root) / ".git").exists():
+        set_meta(root, bid, answers_waiting="")
+    return None, (f" The human approved {named_changes(root, ids)}, which answers this build's question; it is part of this build, not "
+                  f"one of its own. SPEC.md in the build's folder now holds it. Go on from the work already there: change what the new "
+                  f"text makes wrong, run again the checks it touches, and never start over. What the answer changed in SPEC.md (the whole "
+                  f"diff is in its change file):\n{diffs}\n")
+
+
 def waiting_build(root, st, bid):
     """The tested build that waits to ship, other than this one, or None."""
     old = st.get("candidate")
@@ -2428,6 +2512,12 @@ def merge_waiting(root, st, bid):
     files = ", ".join(git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split())
     return None, (f"{said}; merging it left conflicts" + (f" in {files}" if files else "") + f": resolve them in {tree} and `git add` "
                   "the files before building on. If they cannot be resolved, finish with `build-done fail` and say why")
+
+
+def answer_target(st, bid):
+    if bid not in st["to_build"]:
+        die(f"{bid} is not an unfinished build: leave out --answers, and the proposal gets a build of its own")
+    return bid
 
 
 def missing_work(root, bid, old, committed):
@@ -2602,6 +2692,8 @@ def build_done(root, st, bid, result, setup=None):
                 meta["commit"] = c.stdout.strip()
     else:
         meta["status"] = "failed"
+    for a in answers_in(meta):
+        set_meta(root, a, status=meta["status"])
     b = baseline(root)
     if b["state"] == "failed" and "Known from the baseline" not in body:   # a known failure is on record, never a surprise
         body = body.rstrip("\n") + "\n\nKnown from the baseline (failing before this build): " + (", ".join(b["failing"]) or "see .yo/baseline.log") + "\n"
@@ -2786,6 +2878,14 @@ def stopped_builds(root, st):
     return [b for b in st["to_build"] if stopped.get(b) and status_of(root, b) == "failed"]
 
 
+def waiting_text(root, cur):
+    got = pending_answers(root, cur["id"]) if cur["cmd"] == "yo-build" else []
+    if got:
+        return f" ({', '.join(got)} answers it and is approved: /yo-build goes on)"
+    return (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop"
+            + ("; an answer that changes SPEC.md goes through /yo-propose)" if cur["cmd"] == "yo-build" else ")"))
+
+
 def drop_question(root, builds):
     """The one yes/no question, word for word: the hook accepts only this one, so the human reads what a Yes does."""
     named = " and ".join(f"{b} \"{read_fm(item_path(root, b))[0].get('title', b)}\"" for b in builds)
@@ -2836,6 +2936,7 @@ def unshipped(root, st):
                     and git(root, "merge-base", "--is-ancestor", tip, f"refs/heads/build/{cand}").returncode == 0
                     and git(root, "merge-base", "--is-ancestor", tip, mb).returncode != 0):
                 ids.add(p.stem)
+    ids |= {a for i in ids for a in answers_in(read_fm(item_path(root, i))[0]) if item_path(root, a).exists()}   # with its build
     return sorted(ids, key=lambda i: int(i.split("-")[1]))
 
 
@@ -3268,7 +3369,8 @@ def close_open_thread(root, st, cmd, ident):
 
 
 def retired_versions(root):
-    v = [i for i in all_items(root) if kind_of(root, i) in ("V", "C") and status_of(root, i) == "retired"]
+    v = [i for i in all_items(root) if kind_of(root, i) in ("V", "C") and status_of(root, i) == "retired"
+         and not read_fm(item_path(root, i))[0].get("answers")]   # an answer shipped inside its build, with no tag of its own
     return sorted(v, key=lambda i: (i[0] != "V", i))   # old versions first, then changes by number
 
 
@@ -3451,7 +3553,7 @@ def status_text(root, st):
         version_line(root),
         *([f"worktree: {legacy_trees(root)[0]} is inside .yo/: {LEGACY_SAY}"] if legacy_trees(root) else []),
         f"experiment: {desc(st['try']) if st.get('try') else 'none open'}",
-        "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (f" (waiting for you: say /{cur['cmd']} again with your answer, or tell it to stop)" if cur.get("awaiting") and not bg_alive(root, st) else "") + "; /yo-stop ends it" if cur else "nothing"),
+        "running:   " + (f"/{cur['cmd']} {cur['id'] or '(choosing the experiment)'}" + (waiting_text(root, cur) if cur.get("awaiting") and not bg_alive(root, st) else "") + "; /yo-stop ends it" if cur else "nothing"),
         "hook:      " + (f"last error {st['hook_error']}" if st.get("hook_error") else "no errors"),
         "audit:     " + (f"{len(audit['files'])} file(s) changed that the last command may not change: {', '.join(audit['files'][:5])}" if audit else "clean"),
     ] + ([half_release(root)] if half_release(root) else []) + ([f"{gaps_line(root)} ({gaps_age(root)})"] if gaps_line(root) else []) + ([f"background: {bg_alive(root, st)['what']} runs for {bg_alive(root, st)['cmd'][3:]} {bg_alive(root, st)['change']} since {bg_alive(root, st)['since']}; /yo-stop ends it"] if bg_alive(root, st) else []) + ([f"tests:     {tests_text(root, st)}; /yo-stop ends them"] if tests_text(root, st) else []) + ([f"baseline:  {baseline_line(root)}"] if baseline_line(root) else []) + (["", NOT_SET_UP] if release_state(root) != "ok" and not is_setup(root, st["proposal"]) else []))
@@ -4058,27 +4160,40 @@ def on_prompt_inner(root, data):
                        f".yo/try/<name>/<name>-result.md with these sections: {TRY_SECTIONS}; a resumed one appends under a dated "
                        f"heading. {TRY_KEEP} {TRY_END.format(x='<name>')}" + related_line(root, None, args))
     # an unfinished build or release owns the session, except for talk, parking and experiments
-    if cur and name not in ("yo", "yo-park"):
+    answering = waiting_for_human(st) and (name in ("yo-propose", "yo-approved") or (name == "yo-rejected" and st["proposal"]))
+    if cur and name not in ("yo", "yo-park") and not answering:   # a waiting build is answered by a proposal (C-116)
         if continuing:
             i, p = cur["id"], item_path(root, cur["id"])
-            if not args:
+            got = pending_answers(root, i) if name == "yo-build" else []
+            if not args and not got:
                 return reject(f"/{cur['cmd']} {i} is {'waiting for you' if cur.get('awaiting') else 'unfinished'}. Say /{cur['cmd']} again with what you want: "
                               "an answer, a change of plan, or that it should stop. /yo-stop ends it at once.")
-            with open(p, "a") as f:
-                f.write(f"\n## Human · {stamp()} (reply)\n{quote(args)}\n")
+            err, told = take_answers(root, i) if got else (None, "")
+            if err and not args:
+                return reject(f"{err} /yo-build with a sentence tells Claude what to do about it.")
+            if err:   # a sentence is always accepted: Claude deals with it as the human says
+                told = ANSWER_STUCK.format(err=err, b=i)
+            if args:
+                with open(p, "a") as f:
+                    f.write(f"\n## Human · {stamp()} (reply)\n{quote(args)}\n")
             cur["awaiting"] = False
             cur.pop("paused", None)
             begin_turn(root, st)
             save(root, st)
             log(root, sid, name, i, "accepted", prompt)
-            return context(f"[yo] Human reply under /{name} {i}; read it and do what it says: go on, change course, or stop. "
+            if not args:
+                return context(f"[yo] Build {i} goes on.{told} Work in {build_tree(root, i)}. Say in one line what the answer changes, then go on "
+                               f"unattended and finish with `.yo/scripts/yo build-done {i} pass|fail`. May write: product files, "
+                               f".yo/changes/{i}.md (its Build section). Do not print a status line.")
+            return context(f"[yo]{told} Human reply under /{name} {i}; read it and do what it says: go on, change course, or stop. "
                            f"To stop, run `.yo/scripts/yo stop {i}` and say what you left as it was; never undo finished work. "
                            f"Say in one line what you understood; if it is unclear, ask one question and do nothing. "
                            f"Before a ship or a rollback that the sentence asks for, ask the human to confirm. "
                            f"Reply recorded in {p.relative_to(root)}. Do not print a status line.")
         if cur.get("awaiting"):
             return reject(f"/{cur['cmd']} {cur['id']} is waiting for you. Say /{cur['cmd']} again with your answer, "
-                          f"or tell it to stop. /yo-stop ends it at once. /yo, /yo-try, /yo-park and /yo-status work meanwhile.")
+                          f"or tell it to stop. /yo-stop ends it at once. /yo, /yo-try, /yo-park and /yo-status work meanwhile"
+                          + (", and /yo-propose, /yo-approved and /yo-rejected for a proposal." if cur["cmd"] == "yo-build" else "."))
         if name == "yo-do" and args:
             write_job(root, job_name(root, args), args, None, "refused")
         return reject(f"/{name} didn't run: /{cur['cmd']} {cur['id']} is still working. "
@@ -4187,6 +4302,14 @@ def on_prompt_inner(root, data):
             with open(item_path(root, t), "a") as f:
                 f.write(f"\n## Human · {stamp()} (notes for the proposal)\n{quote(args)}\nLinks: {cmd_link(root, name)}\n")
         resume = closed_last_note(root, st) if opened and fresh else "" if opened else resume_note(root, st, sid)
+        held = waiting_for_human(st)
+        if held:   # it goes on waiting underneath, untouched (C-116)
+            b = held["id"]
+            resume += (f" Build {b} waits for the human; its question is in the Build section of .yo/changes/{b}.md, and the build stays as it is: "
+                       f"never touch it, fail it or stop it. When this proposal answers that question, add `--answers {b}` to `yo new C` "
+                       f"(or to `yo revise`), and say in the reply that it answers {b} and that after /yo-approved a bare /yo-build goes on "
+                       f"with it. When it is about something else, leave `--answers` out: it gets a build of its own, and {b} still waits.")
+        put_aside(st)
         st["current"] = {"cmd": name, "id": t, "awaiting": False, "msg": bool(args) and not opened}
         begin_turn(root, st)
         save(root, st)
@@ -4289,7 +4412,8 @@ def on_prompt_inner(root, data):
         if not ok:
             return reject(info)
         write_proposed(root, load(root))
-        nxt = "" if status_of(root, prop) == "done" else "\nNext: /yo-build when you want it built."
+        ans = read_fm(item_path(root, prop))[0].get("answers")
+        nxt = "" if status_of(root, prop) == "done" else f"\nNext: /yo-build goes on with {ans}." if ans else "\nNext: /yo-build when you want it built."
         b = block(st, f"Approved {prop}. {info}{nxt}{clear_line(st)}", ok=True)
         if load(root).get("tests"):   # the setup tests run in view: the turn goes to Claude after the result (SPEC section 10)
             return tests_turn(b)
@@ -4325,6 +4449,10 @@ def on_prompt_inner(root, data):
                         f"if the work needs a spec change, stop and say so (it goes through /yo); the build record says which spec rules were checked and that none is violated")
             else:
                 what = f"the approved change {L(b)} (its diff against SPEC.md is in the file)"
+            err, told = take_answers(root, b)   # answered, then stopped or failed: it goes on with the answer (C-116)
+            if err:
+                told = ANSWER_STUCK.format(err=err, b=b)
+            what += "." + told if told else ""
         set_meta(root, b, branch=f"build/{b}")
         bp = item_path(root, b)
         if "## Build" not in bp.read_text():
@@ -5342,7 +5470,7 @@ def cmd_statusline():
         if bg and bg.get("change") == cur.get("id"):
             doing += f", {bg['what']} running"
         elif cur.get("awaiting"):
-            doing += ", waiting for your answer"
+            doing += ", answered: say /yo-build" if cur["cmd"] == "yo-build" and pending_answers(root, cur["id"]) else ", waiting for your answer"
     else:
         doing = "idle"
     tt = tests_alive(root, st)   # the setup tests: what they are doing now (SPEC section 8)
@@ -7068,6 +7196,10 @@ def main(argv):
             st["drop_draft"] = None
         if nobuild:
             extra["build"] = "none"
+        if opts.get("--answers"):
+            if nobuild:
+                die("an answer to a waiting build is built by it: leave out --no-build or --answers")
+            extra["answers"] = answer_target(st, opts["--answers"])
         p = mk(root, st, "C", title, extra, f"Intent: {oneline(title, 100_000)}\n\n{named}## Diff · {stamp()}\n```diff\n```\n")
         st["proposal"] = p
         save(root, st)
@@ -7122,6 +7254,8 @@ def main(argv):
             set_meta(root, pid, title=oneline(opts["--title"], 100_000))
             meta, body = read_fm(item_path(root, pid))
             write_fm(item_path(root, pid), meta, re.sub(r"(?m)^Intent:.*$", lambda m: "Intent: " + oneline(opts["--title"], 100_000), body, count=1))
+        if opts.get("--answers"):   # `none` when it turns out to be about something else
+            set_meta(root, pid, answers="" if opts["--answers"] == "none" else answer_target(st, opts["--answers"]))
         new_text = Path(a[1]).read_text()
         d = write_diff(root, pid, new_text)
         if d is None:
@@ -7163,6 +7297,10 @@ def main(argv):
             print(f"the build's folder is {build_tree(root, a[0])} (branch build/{a[0]}): work there; its outputs go to {origin_out(root, 'build-' + a[0])}")
             for n in notes:
                 print("note: " + n)
+            if pending_answers(root, a[0]):   # the folder had to be made again: the approved answer goes in now (C-116)
+                err, _ = take_answers(root, a[0])
+                if err:
+                    die(err)
             err, said = merge_waiting(root, st, a[0])
             if err:
                 die(err)
@@ -7393,8 +7531,12 @@ def main(argv):
             die("spec-gap applies only to the fix being built now")
         if not read_fm(item_path(root, i))[0].get("fixes"):
             die(f"{i} is an approved change, not a fix: a change is never a spec gap")
+        ans = answers_in(read_fm(item_path(root, i))[0])
+        set_meta(root, i, answered_by="", answers_waiting="")
+        for x in ans:   # approved text is never left with no build: each gets its own (C-116)
+            set_meta(root, x, answers="", status="approved")
         set_meta(root, i, status="spec gap")
-        st["to_build"] = [x for x in st["to_build"] if x != i]
+        st["to_build"] = [x for x in st["to_build"] if x != i] + ans
         st["current"] = None
         save(root, st)
         log(root, None, "yo-build", i, "spec-gap", "spec-gap")

@@ -9,7 +9,9 @@ No `/yo` is needed first. With no open thread, the hook opens one holding the te
 
 The thread is open; its name is in the `[yo]` context line. When the notes are clearly about something else than the thread, run `.yo/scripts/yo split <thread> <new-name>` first, say in one line which thread was parked, and draft from the new one; "same thread" means run `.yo/scripts/yo join`.
 
-**A stopped build comes first.** When the `[yo]` line says a stopped build is queued, ask its question with the AskUserQuestion tool, exactly as given, before drafting or revising anything. The hook reads the answer and drops the build itself. After a Yes, say which build was dropped, and say so too if `SPEC.md` still holds text that only the dropped change asked for. After a No, a closed question, or when the tool is not available, draft nothing: say the build stays stopped and queued, and that `/yo-build` continues it.
+**It works beside a build or ship.** Never touch the unfinished one, change it or stop it. Once approved, this change queues behind the build as a build of its own. While a ship is working, `/yo-approved` waits until it ends or needs the human: say so.
+
+**A stopped or failed build is no obstacle.** Draft at once and ask nothing about it; nothing is dropped. When the `[yo]` line names a stopped one, say in one line that it is still queued, that `/yo-build` goes on with it and that `/yo-rejected` throws it away.
 
 **A build that waits for the human is not a stopped one.** It stays as it is while you draft. When the `[yo]` line names one and this proposal answers its question, add `--answers <C>` (the waiting build) to `yo new` below, and say in the reply that it answers that build and that after `/yo-approved` a bare `/yo-build` goes on with it. When the proposal is about something else, leave it out: it gets its own build.
 

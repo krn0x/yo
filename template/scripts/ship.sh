@@ -29,11 +29,25 @@ if [ "${1:-}" = undo ]; then
   merge=""; [ -n "$rel" ] && [ "$rel" != rollback ] && merge=$($CL release-merge "$rel")
   [ -n "$merge" ] || { echo "no ship is half done: nothing to undo"; exit 1; }
   [ -z "$($CL left-machine)" ] || { echo "something may have left this machine: finish with ship.sh, then roll back"; exit 1; }
-  [ "$(git rev-parse "$MAIN")" = "$merge" ] || { echo "$MAIN has moved on since $rel was merged: not rewriting it"; exit 1; }
+  # Approvals committed since the merge are kept: they change SPEC.md alone, and go back on top of what was there before it.
+  was=$(git rev-parse "$MAIN"); later=""
+  if [ "$was" != "$merge" ]; then
+    git merge-base --is-ancestor "$merge" "$MAIN" || { echo "$MAIN has moved on since $rel was merged: not rewriting it"; exit 1; }
+    later=$(git rev-list --reverse "$merge..$MAIN")
+    for c in $later; do
+      [ "$(git show --format= --name-only "$c")" = SPEC.md ] || { echo "$MAIN has moved on since $rel was merged, with more than approvals: not rewriting it"; exit 1; }
+    done
+  fi
   [ -z "$(git status --porcelain -- . ':(exclude).yo' ':(exclude)VERSION')" ] || { echo "uncommitted product files: not rewriting $MAIN"; exit 1; }
   git checkout -q "$MAIN"
   git rev-parse --verify -q "refs/heads/build/$rel" >/dev/null || git branch "build/$rel" "$merge^2"
   git reset -q --hard "$merge^1"
+  for c in $later; do
+    git cherry-pick --allow-empty "$c" >/dev/null 2>&1 || {
+      git cherry-pick --abort 2>/dev/null || true
+      git reset -q --hard "$was"
+      echo "an approval made since $rel was merged builds on what it brought in, so the two can't be taken apart: finish the ship, then roll back"; exit 1; }
+  done
   git tag -d "$rel" >/dev/null 2>&1 || true
   $CL restore >/dev/null
   $CL release-undone "$rel"
@@ -113,15 +127,20 @@ else
   [ -z "$(git status --porcelain -- . ':(exclude).yo')" ] || { echo "uncommitted product files in your folder: commit or stash them first"; exit 1; }
   git diff --quiet "$MAIN...build/$cand" -- . ':(exclude).yo' ':(exclude)SPEC.md' && { echo "build/$cand has no product commits"; exit 1; }
   [ -x .yo/scripts/test.sh ] || { echo "no test step: add a line \`- Test: \`the command\`\` (or \`- Test: none\`) to the Test part of Build, test and ship in SPEC.md"; exit 1; }
-  git merge-base --is-ancestor "$MAIN" "build/$cand" || { echo "$MAIN has moved since build/$cand was made: merge $MAIN into it in its own folder ($CL branch $cand shows where) and test there, so the shipped tree is the tested one"; exit 1; }
+  git merge-base --is-ancestor "$MAIN" "build/$cand" || { echo "$MAIN has moved since build/$cand was made: run $CL merge-main $cand, which merges $MAIN into it in its own folder, then run this again, so the shipped tree is the tested one"; exit 1; }
   git checkout -q --detach "build/$cand"   # the build's own folder holds the branch
-  run_step test || { git checkout -q "$MAIN"; echo "the tests failed on build/$cand: not shipping"; $CL baseline-known; exit 1; }
+  run_step test || { git checkout -q "$MAIN"; echo "the tests failed on build/$cand: not shipping"; $CL baseline-known; $CL tests-failed "$cand"; exit 1; }
   git checkout "$MAIN"
   $CL release-version "$asked" >/dev/null   # refuses a number already used, before anything changes
   note "$cand merging"
   git merge --no-ff "build/$cand" -m "ship $cand"
 fi
-if ! git rev-parse -q --verify "refs/tags/$cand" >/dev/null; then
+if ! git rev-parse -q --verify "refs/tags/$cand" >/dev/null && [ -n "$merge" ] && [ "$(git rev-parse HEAD)" != "$merge" ]; then
+  # An approval was committed after the merge: the tag marks the merge itself, and nothing is amended.
+  version=$($CL release-version "$asked")
+  [ -z "$version" ] || [ "$(git show "$merge:VERSION" 2>/dev/null)" = "$version" ] || { echo "$MAIN has new commits since $cand was merged, so its version number can't go into the ship: take it back with .yo/scripts/ship.sh undo, then ship again"; exit 1; }
+  git tag "$cand" "$merge"
+elif ! git rev-parse -q --verify "refs/tags/$cand" >/dev/null; then
   # A build that changed a setup source, and found the lines still fit, records the new hashes in the release commit.
   said=$($CL record-sources "$cand")
   if [ -n "$said" ]; then git commit -q --amend --no-edit; echo "$said"; fi

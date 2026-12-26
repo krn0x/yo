@@ -1,5 +1,5 @@
 """End-to-end: install into a temp git project and drive the hooks like Claude Code does."""
-import datetime, hashlib, json, os, re, shutil, subprocess, sys, tempfile, unittest
+import datetime, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -105,6 +105,18 @@ class Flow(unittest.TestCase):
         return o
 
     def prompt(self, text): return self.hook("prompt", prompt=text)
+    def menu(self, text=None):
+        """The open menu of /yo-stop, /yo-rejected or /yo-exit: (its question, its choices), after typing `text`."""
+        if text:
+            o = self.prompt(text); self.assertIn("AskUserQuestion", ((o or {}).get("hookSpecificOutput") or {}).get("additionalContext", ""), o)
+        q = self.state()["menu"]["questions"][0]
+        return q["question"], [x["label"] for x in q["options"]]
+    def pick(self, label):
+        """What Claude Code does when the human picks a choice (or types an answer): the hook's note to Claude."""
+        qs = self.state()["menu"]["questions"]
+        data = {"tool_name": "AskUserQuestion", "tool_input": {"questions": qs}}
+        self.assertIsNone(self.hook("pretool", **data))
+        return self.hook("posttool", tool_response={"questions": qs, "answers": {qs[0]["question"]: label}}, **data)["hookSpecificOutput"]["additionalContext"]
     def close_thread(self):
         """A thread closes by itself in real use (an approval, a build, a change of topic); this stands in for that."""
         import importlib.machinery, importlib.util
@@ -522,8 +534,8 @@ class Flow(unittest.TestCase):
         # exit clears a command left as running, so nothing traps the project
         self.prompt("/yo-build fix: a defect")
         self.hook("stop")
-        o = self.prompt("/yo-exit"); self.assertTrue(o["reason"].startswith("\u2713 Yo is OFF")); self.assertIn("I cleared it", o["reason"])
-        self.assertIsNone(self.state()["current"]); self.prompt("/yo back"); self.hook("stop")
+        o = self.prompt("/yo-exit now"); self.assertTrue(o["reason"].startswith("\u2713 Yo is OFF")); self.assertIn("Left as it is: the build of C-001", o["reason"])
+        self.assertEqual(self.stack(), ["yo-build"]); self.prompt("/yo back"); self.hook("stop"); self.prompt("/yo-stop now"); self.assertIsNone(self.state()["current"])
         # exit
         o = self.prompt("/yo-exit"); self.assertTrue(o["reason"].startswith("\u2713 Yo is OFF"))
         self.assertIn("OFF", o["reason"].splitlines()[-1]); self.assertIsNotNone(self.state()["off"])
@@ -895,7 +907,7 @@ class Flow(unittest.TestCase):
             self.assertIn("Building C-001: back-test", line); self.assertNotIn("needs you", line)
             st = self.prompt("/yo-status")["reason"]
             self.assertIn("the back-test of six sessions", st); self.assertNotIn("Waiting for you", st)
-            self.assertIn("Stopped the background run", self.prompt("/yo-stop")["reason"])
+            self.assertIn("Stopped the background run", self.prompt("/yo-stop now")["reason"])
             self.assertIsNone(self.state()["bg"])
             p.wait(timeout=5)
         finally:
@@ -977,12 +989,12 @@ class Flow(unittest.TestCase):
             (self.tree("C-001") / "half.txt").write_text("x\n")
             if waiting:
                 self.hook("stop")
-            o = self.prompt("/yo-stop")
+            o = self.prompt("/yo-stop now")
             self.assertIn("marked failed, and still queued", o["reason"]); self.assertIn("1 uncommitted file", o["reason"])
             self.assertIsNone(self.state()["current"]); self.assertEqual(self.state()["to_build"], ["C-001"])
             self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "failed")
         self.assertTrue((self.tree("C-001") / "half.txt").exists())   # nothing is undone
-        self.prompt("/yo-do fetch a thing"); self.assertIn("marked stopped", self.prompt("/yo-stop")["reason"])
+        self.prompt("/yo-do fetch a thing"); self.assertIn("marked stopped", self.prompt("/yo-stop now")["reason"])
 
     def asked(self, o): return o["hookSpecificOutput"]["additionalContext"]
     def stack(self): return [c["cmd"] for c in [*self.state()["held"], self.state()["current"]] if c]
@@ -1027,16 +1039,19 @@ class Flow(unittest.TestCase):
 
     def test_a_refused_message_says_how_to_go_on(self):   # C-099
         self.prompt("/yo-build fix: a defect")
-        for text in ("are you stuck?", "/yo-nonsense", "/yo-approved", "/yo-do x", "/yo-ship"):
+        for text in ("are you stuck?", "/yo-nonsense", "/yo-approved", "/yo-do", "/yo-ship"):
             o = self.prompt(text); self.assertTrue(self.blocked(o), text); self.assertIn("/yo-build", o["reason"], text)
             self.assertIn("/yo-stop", o["reason"], text)
         self.assertEqual(self.stack(), ["yo-build"])
         self.assertFalse(self.blocked(self.prompt("/yo-build go on")))
 
     def test_stop_and_exit_clear_what_is_under_a_talk(self):   # C-099
-        for leave in ("/yo-stop", "/yo-exit"):
-            self.prompt("/yo-build fix: a defect" if leave == "/yo-stop" else "/yo-build"); self.prompt("/yo hm")
-            self.prompt(leave)
+        for leave in ("/yo-stop now", "/yo-exit"):
+            self.prompt("/yo-build fix: a defect" if leave == "/yo-stop now" else "/yo-build"); self.prompt("/yo hm")
+            if leave == "/yo-exit":
+                self.menu(leave); self.pick("Turn Yo off and stop it")
+            else:
+                self.prompt(leave)
             self.assertEqual(self.stack(), []); self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "failed")
 
     def test_state_saved_with_one_held_command_still_loads(self):   # C-099
@@ -1058,7 +1073,7 @@ class Flow(unittest.TestCase):
     def test_a_half_done_release_is_finished_by_running_it_again(self):   # C-097
         self.half_done_release()
         self.hook("stop")
-        self.assertIn("half done", self.prompt("/yo-stop")["reason"])
+        self.assertIn("half done", self.prompt("/yo-stop now")["reason"])
         self.assertIn("half done", self.prompt("/yo-status")["reason"])
         self.assertIn("finishes it", self.prompt("/yo-ship")["hookSpecificOutput"]["additionalContext"])
         (self.d / ".git/info/exclude").open("a").write("ok-to-deploy\n"); (self.d / "ok-to-deploy").write_text("")
@@ -1080,7 +1095,7 @@ class Flow(unittest.TestCase):
     def test_exit_during_a_half_done_release_names_the_next_step(self):   # C-098
         self.half_done_release()
         self.hook("stop")
-        o = self.prompt("/yo-exit")["reason"]
+        o = self.prompt("/yo-exit now")["reason"]
         for want in ("half done", "/yo-ship finishes it", "Type /yo first"):
             self.assertIn(want, o)
 
@@ -1238,7 +1253,7 @@ class Flow(unittest.TestCase):
         code = self.d / f".yo/threads/{T}/code"; code.mkdir(parents=True, exist_ok=True)
         (code / "SPEC.md").write_text((self.d / "SPEC.md").read_text() + "\nmore\n")
         self.run_cl("diff", "C-001", str(code / "SPEC.md")); self.hook("stop")
-        o = self.prompt("/yo-rejected too vague"); self.assertTrue(o["reason"].startswith("\u2713 Rejected C-001"))
+        self.menu("/yo-rejected too vague"); self.assertIn("Rejected C-001", self.pick("Reject proposal C-001"))
         st = self.state(); self.assertIsNone(st["proposal"]); self.assertEqual(st["thread"], T)
         text = (self.d / ".yo/changes/C-001.md").read_text()
         self.assertIn("status: rejected", text); self.assertIn("too vague", text)
@@ -1291,7 +1306,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.state()["current"]["awaiting"])
         o = self.prompt("/yo-build")                                     # waiting, but no sentence: asked for one
         self.assertTrue(self.blocked(o)); self.assertIn("with what you want", o["reason"])
-        o = self.prompt("/yo-ship now"); self.assertTrue(self.blocked(o)); self.assertIn("is waiting for you", o["reason"])
+        o = self.prompt("/yo-ship now"); self.assertTrue(self.blocked(o)); self.assertIn("waiting for you", o["reason"])
         self.assertNotIn("abort", o["reason"]); self.assertNotIn("reply:", o["reason"])
         self.assertIn("Waiting for you: say /yo-build again", self.prompt("/yo-status")["reason"])
         o = self.prompt("/yo-build use postgres, not sqlite")
@@ -1300,7 +1315,7 @@ class Flow(unittest.TestCase):
         self.assertIn("confirm", o["hookSpecificOutput"]["additionalContext"])
         self.assertFalse(self.blocked(self.prompt("/yo-build again")))  # accepted while working too (C-099)
         o = self.prompt("/yo-build"); self.assertTrue(self.blocked(o)); self.assertIn("is unfinished", o["reason"])
-        o = self.prompt("/yo-propose"); self.assertIn("is still working", o["reason"]); self.assertIn("/yo-stop", o["reason"])
+        self.assertFalse(self.blocked(self.prompt("/yo-propose a second line"))); self.assertEqual(self.stack(), ["yo-build", "yo-propose"])   # beside the build (C-119)
         self.hook("stop"); self.run_cl("stop", "C-001")
         self.assertIsNone(self.state()["current"]); self.assertEqual(self.state()["to_build"], ["C-001"])
         r = subprocess.run([sys.executable, str(self.cl), "stop", "C-001"], cwd=self.d, capture_output=True, text=True)
@@ -1407,7 +1422,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(self.deny(".yo/PROPOSED-SPEC.md"))
         r = subprocess.run([sys.executable, str(self.cl), "spec"], cwd=self.d, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0); self.assertIn("retired", r.stderr + r.stdout)
-        self.prompt("/yo-rejected no")
+        self.menu("/yo-rejected no"); self.pick("Reject proposal C-001"); self.hook("stop")
         self.assertIn("No proposal is live", (self.d / ".yo/PROPOSED-SPEC.md").read_text().splitlines()[0])
         st = self.prompt("/yo-status")["reason"]
         self.assertNotIn("show-proposal", st)
@@ -2739,7 +2754,7 @@ class SetupTestsInViewC100(unittest.TestCase):
         self.approve("sleep 30\n")
         self.yo("run-tests", "1")
         pid = self.state()["tests"]["pid"]
-        r = self.hook("prompt", prompt="/yo-stop")["reason"]
+        r = self.hook("prompt", prompt="/yo-stop now")["reason"]
         self.assertIn("Stopped the setup tests", r)
         self.assertIsNone(self.state()["tests"])
         self.assertIn("result: stopped", (self.d / ".yo/baseline.txt").read_text())
@@ -3456,7 +3471,7 @@ for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C108.__dict
     setattr(C108, _n, None)   # only the tests above belong to C-108
 
 
-class C109(Flow):   # C-109: /yo-propose asks yes/no about a stopped build; yes drops it and drafts, no drafts nothing
+class C109(Flow):   # C-109, changed by C-119: a stopped build is no obstacle to a proposal; nothing is asked and nothing is dropped
     def queued(self):
         """A build in the queue, its first turn running; then a thread is opened to propose from."""
         self.prompt("/yo-build fix: cache it")
@@ -3464,7 +3479,7 @@ class C109(Flow):   # C-109: /yo-propose asks yes/no about a stopped build; yes 
     def stopped(self, how="/yo-stop"):
         self.queued()
         if how == "/yo-stop":
-            self.prompt("/yo-stop")
+            self.prompt("/yo-stop now")
         else:
             self.run_cl("stop", "C-001")
         self.prompt("/yo something else"); self.hook("stop")
@@ -3472,52 +3487,18 @@ class C109(Flow):   # C-109: /yo-propose asks yes/no about a stopped build; yes 
     def propose(self):
         return self.prompt("/yo-propose")["hookSpecificOutput"]["additionalContext"]
 
-    def question(self): return self.state()["drop_ask"]["question"]
-
-    def answer(self, label):
-        q = self.question()
-        data = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [q]}}
-        self.assertIsNone(self.hook("pretool", **data))
-        res = {"questions": [q], "answers": {q["question"]: label}}
-        return self.hook("posttool", tool_response=res, **data)["hookSpecificOutput"]["additionalContext"]
-
-    def refused(self):
-        r = subprocess.run([sys.executable, str(self.cl), "new", "C", "--from", self.state()["thread"], "--title", "t"],
-                           cwd=self.d, capture_output=True, text=True)
-        return r.returncode != 0 and "Nothing is drafted" in r.stderr + r.stdout
-
-    def test_nothing_is_drafted_until_the_answer_is_yes_and_yes_drops_the_build(self):
-        self.stopped()
-        spec = (self.d / "SPEC.md").read_text()
-        self.assertIn("AskUserQuestion", self.propose())
-        self.assertIn('C-001 "cache it"', self.question()["question"])
-        self.assertTrue(self.refused())
-        self.assertTrue(self.deny(f".yo/threads/{self.state()['thread']}/code/x.txt"))
-        for bad in ({"questions": [dict(self.question(), question="Go on?")]},
-                    {"questions": [self.question()], "answers": {self.question()["question"]: "Yes"}}):   # never answered for the human
-            o = self.hook("pretool", tool_name="AskUserQuestion", tool_input=bad)
-            self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertEqual(self.state()["to_build"], ["C-001"])
-        self.assertIn("C-001 marked dropped", self.answer("Yes"))
-        self.assertEqual(self.state()["to_build"], [])
-        self.assertEqual(read_status(self.d / ".yo/changes/C-001.md"), "dropped")
-        self.assertEqual((self.d / "SPEC.md").read_text(), spec)
-        self.assertFalse(self.refused())
-        self.prompt("/yo-rejected no")                                          # it stays dropped
-        self.assertEqual(self.state()["to_build"], [])
-        self.assertNotIn("AskUserQuestion", self.propose())
-
-    def test_no_or_a_closed_question_keeps_the_build_queued(self):
-        self.stopped("in words")
-        self.propose()
-        self.assertIn("draft nothing", self.answer("No"))
-        self.assertTrue(self.refused())
-        self.assertEqual(self.state()["to_build"], ["C-001"])
-        self.hook("stop")
-        self.assertIn("AskUserQuestion", self.propose())                        # closed without an answer: asked again next time
-        self.hook("stop")
+    def test_a_stopped_build_is_named_and_the_proposal_drafted_at_once(self):
+        for how in ("/yo-stop", "in words"):
+            with self.subTest(how):
+                self.stopped(how) if how == "/yo-stop" else (self.prompt("/yo-build"), self.run_cl("stop", "C-001"), self.prompt("/yo hm"), self.hook("stop"))
+                ctx = self.propose()
+                self.assertNotIn("AskUserQuestion", ctx); self.assertIn('C-001 "cache it"', ctx)
+                for want in ("still queued", "/yo-build goes on with it", "/yo-rejected throws it away"):
+                    self.assertIn(want, ctx)
+                self.assertFalse(self.deny(f".yo/threads/{self.state()['thread']}/code/x.txt"))
+                self.run_cl("new", "C", "--from", self.state()["thread"], "--title", "t"); self.hook("stop")
+                self.assertEqual((self.state()["to_build"], read_status(self.d / ".yo/changes/C-001.md")), (["C-001"], "failed"))
         self.assertIn("[[C-001]]", self.prompt("/yo-build")["hookSpecificOutput"]["additionalContext"])
-        self.assertIsNone(self.state()["drop_ask"])
 
     def test_a_build_that_failed_or_waits_is_not_asked_about(self):
         self.queued()
@@ -3533,24 +3514,18 @@ class C109(Flow):   # C-109: /yo-propose asks yes/no about a stopped build; yes 
         self.prompt("/yo-build"); self.run_cl("build-done", "C-001", "fail")
         self.prompt("/yo hm"); self.assertNotIn("AskUserQuestion", self.propose())
 
-    def test_a_build_stopped_before_yo_had_the_question_counts(self):
-        self.stopped()
-        log = self.d / ".yo/log.tsv"                                            # an older Yo wrote no line for the build
-        log.write_text("".join(l for l in log.read_text().splitlines(True) if "stopped by yo-stop" not in l))
-        self.assertIn("AskUserQuestion", self.propose())
-
     def test_the_hook_is_installed_and_the_texts_say_it(self):
         s = json.loads((self.d / ".claude/settings.local.json").read_text())
         self.assertEqual(s["hooks"]["PostToolUse"][0]["matcher"], "AskUserQuestion")
-        for f in ("template/commands/yo-propose.md", "template/rules.template.md"):
-            self.assertIn("AskUserQuestion", (REPO / f).read_text(), f)
+        self.assertNotIn("AskUserQuestion", (REPO / "template/commands/yo-propose.md").read_text())
+        self.assertIn("still queued", (REPO / "template/commands/yo-propose.md").read_text())
 
 
 for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C109.__dict__]:
     setattr(C109, _n, None)   # only the tests above belong to C-109
 
 
-class C110(Flow):   # C-110: /yo-rejected with no proposal waiting throws away everything not shipped, after one confirmation
+class C110(Flow):   # C-110, changed by C-119: /yo-rejected throws away unshipped changes one at a time, newest first, from a menu
     BODY = "".join(f"\n## Part {n}\n\n{n} is off.\n" for n in ("One", "Two", "Three"))
 
     def setUp(self):
@@ -3577,21 +3552,9 @@ class C110(Flow):   # C-110: /yo-rejected with no proposal waiting throws away e
         self.assertIn("Approved", self.prompt("/yo-approved")["reason"])
         return c
 
-    def ask(self, text="/yo-rejected"):
-        o = self.prompt(text)
-        self.assertIn("AskUserQuestion", o["hookSpecificOutput"]["additionalContext"], o)
-        return self.state()["discard_ask"]["questions"]
-
-    def answer(self, *labels):
-        qs = self.state()["discard_ask"]["questions"]
-        data = {"tool_name": "AskUserQuestion", "tool_input": {"questions": qs}}
-        self.assertIsNone(self.hook("pretool", **data))
-        res = {"questions": qs, "answers": {q["question"]: a for q, a in zip(qs, labels)}}
-        return self.hook("posttool", tool_response=res, **data)["hookSpecificOutput"]["additionalContext"]
-
     def status(self, c): return read_status(self.d / f".yo/changes/{c}.md")
 
-    def test_yes_throws_away_built_and_waiting_work_and_its_spec(self):
+    def test_the_last_choice_throws_away_built_and_waiting_work_and_its_spec(self):
         before = self.spec()
         kept = self.approve("Three is off.", "Three is noted.", "--no-build")
         with_kept = self.spec()
@@ -3600,12 +3563,16 @@ class C110(Flow):   # C-110: /yo-rejected with no proposal waiting throws away e
         b = self.approve("Two is off.", "Two is on.")
         self.assertIn("/yo-rejected", self.run_cl("status"))
         (self.d / "notes.txt").write_text("mine\n"); self.git("add", "notes.txt")        # other work of the human's
-        qs = self.ask("/yo-rejected not worth it")
-        self.assertEqual(len(qs), 1)
-        for c in (a, b):
-            self.assertIn(f'{c} "say ', qs[0]["question"])
-        self.assertNotIn(kept, qs[0]["question"])
-        self.assertIn("Done, by the hook", self.answer("Yes"))
+        q, opts = self.menu("/yo-rejected not worth it")
+        self.assertIn(f'{b} "say Two is on.', q); self.assertIn("approved, ready to build", q); self.assertIn("Nothing is thrown away yet", q)
+        self.assertNotIn(kept, q); self.assertEqual(opts, ["Go back, throw nothing away", "Throw it away"])
+        head = self.git("rev-parse", "HEAD")
+        self.assertIn("nothing is thrown away yet", self.pick("Throw it away"))
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.status(b)), (head, "approved"))   # only noted
+        q, opts = self.menu()
+        self.assertIn(f'{a} "say One is on.', q); self.assertIn(f"Chosen so far: {b}", q); self.assertNotIn(kept, q)
+        self.assertEqual(opts, ["Go back, throw nothing away", "Throw it away", "Keep it and finish"])
+        self.assertIn("Done, by the hook", self.pick("Throw it away"))
         self.assertEqual(self.spec(), with_kept)
         self.assertNotEqual(with_kept, before)
         st = self.state()
@@ -3624,32 +3591,32 @@ class C110(Flow):   # C-110: /yo-rejected with no proposal waiting throws away e
         self.assertFalse((self.state().get("audit")))
         self.assertIn("no unshipped work", self.prompt("/yo-rejected")["reason"])
 
-    def test_no_or_a_closed_question_changes_nothing(self):
-        a = self.approve("One is off.", "One is on.")
+    def test_going_back_or_a_closed_menu_changes_nothing(self):
+        a = self.approve("One is off.", "One is on."); b = self.approve("Two is off.", "Two is on.")
         spec, head = self.spec(), self.git("rev-parse", "HEAD")
-        qs = self.ask()
-        for bad in ({"questions": [dict(qs[0], question="Go on?")]}, {"questions": qs, "answers": {qs[0]["question"]: "Yes"}}):
+        same = lambda: self.assertEqual((self.spec(), self.git("rev-parse", "HEAD"), self.state()["to_build"]), (spec, head, [a, b]))
+        self.menu("/yo-rejected"); qs = self.state()["menu"]["questions"]
+        for bad in ({"questions": [dict(qs[0], question="Go on?")]}, {"questions": qs, "answers": {qs[0]["question"]: "Throw it away"}}):
             o = self.hook("pretool", tool_name="AskUserQuestion", tool_input=bad)
             self.assertEqual(o["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertTrue(self.deny("SPEC.md"))
-        self.assertIn("Nothing was changed", self.answer("No"))
-        self.hook("stop"); self.ask(); self.hook("stop")                                 # closed without an answer
-        self.prompt("/yo hm")
-        self.assertIsNone(self.state()["discard_ask"])
-        self.assertEqual((self.spec(), self.git("rev-parse", "HEAD"), self.state()["to_build"]), (spec, head, [a]))
+        self.pick("Throw it away"); note = self.pick("Go back, throw nothing away")       # from the second menu: the first choice is dropped too
+        self.assertIn("nothing was thrown away", note); self.assertIn(a, note); self.assertIn(b, note); same()
+        self.hook("stop"); self.menu("/yo-rejected"); self.assertIsNone(self.hook("stop"))   # closed without an answer
+        self.assertIsNone(self.state()["menu"]); same()
+        self.menu("/yo-rejected"); self.assertIn("keep Two please", self.pick("keep Two please")); same()   # typed, not picked
+        self.menu("/yo-rejected"); self.prompt("/yo hm"); self.assertIsNone(self.state()["menu"]); same()
 
-    def test_an_uncommitted_spec_edit_is_committed_only_on_a_second_yes(self):
+    def test_an_uncommitted_spec_edit_is_shown_in_one_more_menu(self):
         a = self.approve("One is off.", "One is on.")
         (self.d / "SPEC.md").write_text(self.spec().replace("Three is off.", "Three is mine."))
         edited, head = self.spec(), self.git("rev-parse", "HEAD")
-        qs = self.ask()
-        self.assertEqual(len(qs), 2)
-        self.assertIn("+Three is mine.", qs[1]["question"])
-        note = self.answer("Yes", "No")
-        self.assertIn("not to be committed", note)
+        self.menu("/yo-rejected"); self.pick("Throw it away")
+        q, opts = self.menu(); self.assertIn("+Three is mine.", q); self.assertEqual(opts, ["Go back, throw nothing away", "Commit them and go on"])
+        self.pick("Go back, throw nothing away")
         self.assertEqual((self.spec(), self.git("rev-parse", "HEAD"), self.status(a)), (edited, head, "approved"))
-        self.hook("stop"); self.ask()
-        self.assertIn("committed on its own", self.answer("Yes", "Yes"))
+        self.hook("stop"); self.menu("/yo-rejected"); self.pick("Throw it away")
+        self.assertIn("committed on its own", self.pick("Commit them and go on"))
         self.assertIn("Three is mine.", self.spec()); self.assertIn("One is off.", self.spec())
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.status(a), "dropped")
@@ -3660,8 +3627,8 @@ class C110(Flow):   # C-110: /yo-rejected with no proposal waiting throws away e
         spec, head = self.spec(), self.git("rev-parse", "HEAD")
 
         def drafted():
-            self.ask("/yo-rejected too loud")
-            note = self.answer("Yes")
+            self.menu("/yo-rejected too loud")
+            note = self.pick("Throw it away")
             self.assertIn("cannot revert", note); self.assertIn("One is on, loudly.", note)
             self.assertEqual((self.spec(), self.git("rev-parse", "HEAD"), self.status(a)), (spec, head, "approved"))
             self.assertEqual(self.state()["to_build"], [a])
@@ -3673,8 +3640,8 @@ class C110(Flow):   # C-110: /yo-rejected with no proposal waiting throws away e
             self.assertIn("build: none", text)
             return c
 
-        drafted()
-        self.assertIn("Rejected", self.prompt("/yo-rejected")["reason"])                 # the draft alone
+        c = drafted()
+        self.menu("/yo-rejected"); self.assertIn(f"Rejected {c}", self.pick(f"Reject proposal {c}")); self.hook("stop")   # the draft alone
         self.assertEqual((self.spec(), self.status(a), self.state()["to_build"]), (spec, "approved", [a]))
         c = drafted()
         self.assertIn(f"Dropped {a}", self.prompt("/yo-approved")["reason"])
@@ -3684,37 +3651,67 @@ class C110(Flow):   # C-110: /yo-rejected with no proposal waiting throws away e
         st = self.state()
         self.assertEqual((st["to_build"], st["candidate"], self.status(a), self.status(c)), ([], None, "dropped", "done"))
 
-    def test_a_live_proposal_and_an_unfinished_build_come_first(self):
+    def test_a_proposal_and_unshipped_work_are_never_mixed_and_an_unfinished_build_ends_first(self):
         a = self.approve("One is off.", "One is on.")
         p = self.draft("Two is off.", "Two is on.")
-        self.assertIn(f"Rejected {p}", self.prompt("/yo-rejected")["reason"])
-        self.assertEqual(self.status(a), "approved")
+        q, opts = self.menu("/yo-rejected no")
+        self.assertEqual(opts, ["Go back", f"Reject proposal {p}", "Keep the proposal, throw away unshipped work"])
+        note = self.pick(f"Reject proposal {p}"); self.hook("stop")
+        self.assertIn(f"Rejected {p}", note); self.assertIn(f'{a} "say One is on.', note); self.assertIn("is not affected", note)
+        self.assertEqual((self.status(a), self.status(p)), ("approved", "rejected"))
+        p = self.draft("Two is off.", "Two is on.")
         self.prompt("/yo-build"); self.hook("stop")
-        o = self.prompt("/yo-rejected")
-        self.assertTrue(self.blocked(o)); self.assertIn("/yo-stop", o["reason"])
-        self.prompt("/yo-stop")
-        self.ask(); self.answer("Yes")
-        self.assertEqual(self.status(a), "dropped")
+        self.menu("/yo-rejected"); self.assertIn("a build that waits for you", self.pick("Keep the proposal, throw away unshipped work"))
+        self.assertIn("Stopped /yo-build", self.pick("Throw it away")); self.hook("stop")
+        self.assertEqual((self.status(a), self.status(p), self.state()["proposal"], self.stack()), ("dropped", "proposed", p, []))
 
-    def test_fixes_reworks_and_replaced_builds_go_too(self):
+    def three(self):
+        """Two builds, the second holding the first, and a failed fix."""
         a = self.approve("One is off.", "One is on.")
         self.prompt("/yo-build"); self.pass_build(a); self.hook("stop")
         b = self.approve("Two is off.", "Two is on.")
         self.prompt("/yo-build"); self.pass_build(b); self.hook("stop")
         self.assertEqual(self.status(a), "superseded")
         self.prompt("/yo-build fix: it leaks"); self.run_cl("build-done", "C-003", "fail"); self.hook("stop")
-        q = self.ask()[0]["question"]
-        for c in (a, b, "C-003"):
-            self.assertIn(c, q)
-        self.answer("Yes")
+        return a, b, "C-003"
+
+    def test_fixes_reworks_and_replaced_builds_go_too(self):
+        a, b, f = self.three()
+        for c in (f, b, a):
+            self.assertIn(f"Throw away {c} ", self.menu(None if c != f else "/yo-rejected")[0]); self.pick("Throw it away")
         self.assertEqual([self.status(c) for c in (a, b, "C-003")], ["dropped"] * 3)
         self.assertIn("One is off.", self.spec()); self.assertIn("Two is off.", self.spec())
         self.assertNotIn(f"[[{a}]]", self.spec())
 
+    def test_a_kept_older_build_is_ready_to_ship_again_with_no_new_build(self):
+        a, b, f = self.three()
+        self.menu("/yo-rejected"); self.pick("Throw it away"); self.pick("Throw it away"); note = self.pick("Keep it and finish"); self.hook("stop")
+        self.assertIn(f"Ready to ship: {a}", note); self.assertEqual([self.status(c) for c in (a, b, f)], ["built", "dropped", "dropped"])
+        self.assertEqual((self.state()["candidate"], self.state()["to_build"]), (a, []))
+        self.assertIn("One is on.", self.spec()); self.assertNotIn("Two is on.", self.spec())
+        self.assertIn("merge-main", self.prompt("/yo-ship")["hookSpecificOutput"]["additionalContext"]); self.run_cl("merge-main", a)
+        r = subprocess.run(["bash", ".yo/scripts/ship.sh"], cwd=self.d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(self.state()["live"], a)
+        self.assertTrue((self.d / f"product-{a}.txt").exists()); self.assertFalse((self.d / f"product-{b}.txt").exists())
+        self.assertIn("One is on.", self.spec()); self.assertNotIn("Two is on.", self.spec())
+
+    def test_a_kept_change_whose_build_is_gone_is_built_again(self):
+        a, b, _ = self.three()
+        self.git("worktree", "remove", "--force", self.bpath(a)); self.git("branch", "-D", f"build/{a}")
+        self.menu("/yo-rejected"); self.pick("Throw it away"); self.pick("Throw it away"); self.pick("Keep it and finish"); self.hook("stop")
+        self.assertEqual((self.state()["candidate"], self.state()["to_build"], self.status(a)), (None, [a], "approved"))
+        self.assertIn(f"[[{a}]]", self.prompt("/yo-build")["hookSpecificOutput"]["additionalContext"])
+
+    def test_things_that_changed_while_the_menu_was_open_undo_the_choice(self):
+        a = self.approve("One is off.", "One is on."); self.menu("/yo-rejected")
+        (self.d / "SPEC.md").write_text(self.spec().replace("Three is off.", "Three is mine.")); head = self.git("rev-parse", "HEAD")
+        self.assertIn("nothing was done", self.pick("Throw it away"))
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.status(a)), (head, "approved"))
+
     def test_the_texts_say_it(self):
         for f in ("template/commands/yo-rejected.md", "template/rules.template.md"):
             self.assertIn("AskUserQuestion", (REPO / f).read_text(), f)
-        self.assertIn("everything not shipped", (REPO / "README.md").read_text())
+        self.assertIn("newest first", (REPO / "README.md").read_text())
 
 
 for _n in [n for n in dir(Flow) if n.startswith("test") and n not in C110.__dict__]:
@@ -3862,20 +3859,21 @@ class C116(WorktreesC102):   # C-116: a build that waits for the human is answer
 
     def test_rejecting_keeps_it_waiting_and_another_subject_gets_its_own_build(self):
         self.waiting(); c, _ = self.draft("Replay six sessions.", "--answers", "C-001")
-        self.prompt("/yo-rejected no"); self.assertEqual(self.meta(c)["status"], "rejected")
+        self.menu("/yo-rejected no"); self.pick(f"Reject proposal {c}"); self.hook("stop"); self.assertEqual(self.meta(c)["status"], "rejected")
         self.assertTrue(self.state()["current"]["awaiting"]); self.assertEqual(self.prompt("/yo-build")["decision"], "block")
-        o = self.prompt("/yo-rejected"); self.assertEqual(o["decision"], "block"); self.assertIn("waiting for you", o["reason"])
+        self.assertIn("a build that waits for you", self.menu("/yo-rejected")[0]); self.pick("Go back, throw nothing away"); self.hook("stop")
         c, _ = self.draft("Something else."); self.prompt("/yo-approved")
         self.assertEqual(self.state()["to_build"], ["C-001", c]); self.assertEqual(self.prompt("/yo-build")["decision"], "block")
 
-    def test_refused_while_claude_works_or_a_declared_run_goes_on(self):
+    def test_beside_a_build_that_works_a_proposal_is_drafted_and_queues(self):   # refused until C-119
         self.prompt("/yo-build fix: a defect")
-        self.assertEqual(self.prompt("/yo-propose x")["decision"], "block"); self.hook("stop")
+        self.assertIn("never touch it", self.ctx("/yo-propose x")); self.hook("stop"); self.assertEqual(self.stack(), ["yo-build"]); self.hook("stop")
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
         try:
             self.run_cl("background", "back-test", "the back-test of six sessions", str(p.pid))
-            for x in ("/yo-propose x", "/yo-approved", "/yo-rejected"):
-                self.assertEqual(self.prompt(x)["decision"], "block", x)
+            c, _ = self.draft("Something else."); self.assertIn("queues behind the build of C-001", self.prompt("/yo-approved")["reason"])
+            self.assertEqual(self.state()["to_build"], ["C-001", c]); self.assertFalse(self.state()["current"]["awaiting"])
+            self.assertIn("Something else.", (self.d / "SPEC.md").read_text())
         finally:
             p.kill(); p.wait()
 
@@ -3891,17 +3889,15 @@ class C116(WorktreesC102):   # C-116: a build that waits for the human is answer
         self.assertFalse(subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=t, capture_output=True).stdout)
 
     def test_stopped_after_the_answer_it_goes_on_and_a_dropped_or_passed_build_takes_none(self):
-        t, c, _ = self.answered(); self.prompt("/yo-stop"); self.assertEqual(self.meta(c)["status"], "failed")
+        t, c, _ = self.answered(); self.prompt("/yo-stop now"); self.assertEqual(self.meta(c)["status"], "failed")
         self.assertIn("+Replay six sessions.", self.ctx("/yo-build")); self.assertIn("six sessions", (t / "SPEC.md").read_text())
         self.hook("stop"); d, _ = self.draft("One more.", "--answers", "C-001")
         self.prompt("/yo-build go on"); self.run_cl("build-done", "C-001", "pass"); self.hook("stop")
         self.prompt("/yo-approved"); self.assertEqual(self.state()["to_build"], [d]); self.assertNotIn("answers", self.meta(d))
 
     def test_thrown_away_with_its_build(self):
-        t, c, _ = self.answered(); self.prompt("/yo-stop"); self.prompt("/yo-rejected changed my mind")
-        ask = self.state()["discard_ask"]; self.assertEqual(ask["ids"], ["C-001", c])
-        self.hook("posttool", tool_name="AskUserQuestion", tool_input={"questions": ask["questions"]},
-                  tool_response={"answers": {ask["questions"][0]["question"]: "Yes"}})
+        t, c, _ = self.answered(); self.prompt("/yo-stop now")
+        q, opts = self.menu("/yo-rejected changed my mind"); self.assertIn(f"(with {c}, which answered it)", q); self.pick("Throw it away")
         self.assertEqual((self.meta("C-001")["status"], self.meta(c)["status"]), ("dropped", "dropped"))
         self.assertNotIn("six sessions", (self.d / "SPEC.md").read_text())
 
@@ -3985,14 +3981,14 @@ class C117(WorktreesC102):
         self.prompt("/yo-build"); self.assertEqual(self.line(), f"Yo \u2502 Building {a} \u2502 Ready to build {b}, {c}")
         self.run_cl("branch", a); self.run_cl("build-done", a, "fail"); self.hook("stop")
         self.assertEqual(self.line(), f"Yo \u2502 Build {a} failed \u2502 Ready to build {b}, {c}")
-        self.prompt("/yo-build"); self.prompt("/yo-stop")
+        self.prompt("/yo-build"); self.prompt("/yo-stop now")
         self.assertEqual(self.line(), f"Yo \u2502 Build {a} stopped \u2502 Ready to build {b}, {c}")
         self.prompt("/yo-build"); self.pass_build(a); self.hook("stop"); d = self.propose("Four")
         self.assertEqual(self.line(), f"Yo \u2502 Proposal {d} waiting \u2502 Ready to ship {a} \u2502 Ready to build {b}, {c} \u2502 {self.state()['thread']}")
 
     def test_a_ship_that_broke_off(self):
         self.half_done_release(); self.assertEqual(self.line(), "Yo \u2502 Shipping C-001")
-        self.prompt("/yo-stop"); self.assertEqual(self.line(), "Yo \u2502 Ship C-001 half done")   # and not ready to ship as well
+        self.prompt("/yo-stop now"); self.assertEqual(self.line(), "Yo \u2502 Ship C-001 half done")   # and not ready to ship as well
         about, now, can = self.row("Ship"); self.assertIn("half done", now); self.assertEqual(can, ["/yo-ship"])
 
     def test_nothing_is_ready_while_the_setup_is_missing_or_stale(self):
@@ -4057,11 +4053,11 @@ class C117(WorktreesC102):
 
     def test_the_commands_are_the_ones_the_spec_names(self):
         self.propose("One"); self.assertEqual(self.row("Proposal")[2], ["/yo-approved", "/yo-rejected"]); self.prompt("/yo-approved")
-        self.queue("Two"); self.assertEqual(self.row("Ready to build")[2], ["/yo-build"])
-        self.prompt("/yo-build"); self.hook("stop"); self.assertEqual(self.row("Build")[2], ["/yo-build <answer>", "/yo-stop"])
-        self.prompt("/yo-stop"); self.assertEqual(self.row("Build")[2], ["/yo-build"])
-        self.assertEqual(self.row("Ready to build")[1:], ("C-002 Two Its turn comes after C-001.", []))   # /yo-build would build the other one
-        self.prompt("/yo-build"); self.pass_build("C-001"); self.hook("stop"); self.assertEqual(self.row("Ready to ship")[2], ["/yo-ship"])
+        self.queue("Two"); self.assertEqual(self.row("Ready to build")[2], ["/yo-build", "/yo-rejected"])
+        self.prompt("/yo-build"); self.hook("stop"); self.assertEqual(self.row("Build")[2], ["/yo-build <answer>", "/yo-stop", "/yo-rejected"])
+        self.prompt("/yo-stop now"); self.assertEqual(self.row("Build")[2], ["/yo-build", "/yo-rejected"])
+        self.assertEqual(self.row("Ready to build")[1:], ("C-002 Two Its turn comes after C-001.", ["/yo-rejected"]))   # /yo-build would build the other one
+        self.prompt("/yo-build"); self.pass_build("C-001"); self.hook("stop"); self.assertEqual(self.row("Ready to ship")[2], ["/yo-ship", "/yo-rejected"])
 
     def accepted(self, cmd):
         """What the hook really does with a command, tried on the project and then put back."""
@@ -4165,8 +4161,8 @@ class C118(C117):
 
     def test_a_build_runs_while_its_worker_does_and_waits_when_it_ended_unfinished(self):
         self.building(); self.running()
-        about, now, can = self.row("Build"); self.assertIn("Being built.", now); self.assertEqual(can, ["/yo-build <message>", "/yo-stop"])
-        self.agrees("a worker goes on"); self.assertIn("still working", self.prompt("/yo-propose x")["reason"])
+        about, now, can = self.row("Build"); self.assertIn("Being built.", now); self.assertEqual(can, ["/yo-build <message>", "/yo-stop", "/yo-rejected"])
+        self.agrees("a worker goes on"); self.assertIn("still working", self.prompt("/yo-ship")["reason"])
         self.assertIsNone(self.note("a1")); self.assertEqual(self.line(), "Yo \u2502 Building C-001")   # Claude's turn about the result
         self.end(); self.waits(); self.agrees("its worker ended")
 
@@ -4219,7 +4215,7 @@ class C118(C117):
         self.building(); self.assertIn("is unfinished", self.prompt("/yo-build")["reason"])
         ctx = self.prompt("/yo-build use the other file")["hookSpecificOutput"]["additionalContext"]
         self.assertIn("never start a second one", ctx); self.end("a1"); self.running()
-        said = self.prompt("/yo-stop")["reason"]; self.assertIn("marked failed", said); self.assertIn("worker may still be going", said)
+        said = self.prompt("/yo-stop now")["reason"]; self.assertIn("marked failed", said); self.assertIn("worker may still be going", said)
         self.assertEqual(self.line(), "Yo \u2502 Build C-001 stopped"); self.assertIsNone(self.state()["worker"])
         self.note("a1"); self.end(); self.assertEqual(self.line(), "Yo \u2502 Build C-001 stopped")
 
@@ -4241,6 +4237,265 @@ class C118(C117):
 
 for _n in [n for n in dir(C118) if n.startswith("test_") and n not in C118.__dict__]:
     setattr(C118, _n, None)   # only the tests above belong to C-118
+
+
+class C119(C118):
+    """C-119: menus, runs of experiments and jobs, work beside a build or ship, a main branch that moved, and a way back from an update."""
+    def ctx(self, text):
+        o = self.prompt(text); self.assertIn("hookSpecificOutput", o or {}, o); return o["hookSpecificOutput"]["additionalContext"]
+    def family(self):
+        """A run that started a process of its own: (the run, the child's process id)."""
+        p = subprocess.Popen(["sh", "-c", "sleep 60 & echo $!; wait"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        child = int(p.stdout.readline()); self.addCleanup(p.stdout.close); self.addCleanup(p.wait); self.addCleanup(self.end_family, p); return p, child
+    def end_family(self, p):
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+    def gone(self, pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+        except OSError:
+            return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] in ("", "Z")
+    def declare(self, label="hold-out", **kw):
+        p, child = self.family(); self.assertIn("Declared", self.run_cl("background", label, f"the {label} run", str(p.pid), *[x for k, v in kw.items() for x in (f"--{k}", v)])); return p, child
+    def experiment(self, name="price-model"):
+        """An open experiment with a declared run; a build's worker, if there is one, goes on."""
+        w = (self.state().get("worker") or {}).get("ids", []); self.start_try("an idea", name); r = self.declare(); self.end(*w); return r
+    def ship(self, *a, ok=True):
+        r = subprocess.run(["bash", ".yo/scripts/ship.sh", *a], cwd=self.d, capture_output=True, text=True)
+        self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr); return r.stdout + r.stderr
+    def status(self, c): return read_status(self.d / f".yo/changes/{c}.md")
+    def set_test(self, cmd):
+        """Change the Test line outside a proposal, as a commit of the human's."""
+        s = (self.d / "SPEC.md").read_text(); (self.d / "SPEC.md").write_text(re.sub(r"- Test: `[^`]*`", f"- Test: `{cmd}`", s))
+        self._git("commit", "-qam", "test line"); self.run_cl("release-scripts")
+
+    # ---- /yo-stop
+
+    def test_the_stop_menu_goes_back_first_and_going_back_changes_nothing(self):
+        self.building(); x, _ = self.experiment(); before = self.state()
+        keep = lambda: [self.state()[k] for k in ("to_build", "try", "runs", "candidate")] + [self.stack(), x.poll()]
+        was = keep()
+        q, opts = self.menu("/yo-stop"); self.assertEqual(opts, ["Go back", "Stop build C-001", "Experiment price-model", "Stop everything"])
+        self.assertRegex(q, r'the build of C-001 "a defect" \(Claude is working on it\), since \d\d:\d\d'); self.assertRegex(q, r"price-model \(open\).*hold-out since \d\d:\d\d")
+        self.assertIn("nothing was stopped", self.pick("Go back")); self.end("a1"); self.assertEqual(keep(), was)
+        self.menu("/yo-stop"); self.assertIn("never carry it out yourself", self.pick("stop the build")); self.end("a1"); self.assertEqual(keep(), was)
+        self.menu("/yo-stop"); self.prompt("/yo hm"); self.assertIsNone(self.state()["menu"]); self.end("a1"); self.assertEqual(keep(), was)
+        self.menu("/yo-stop"); self.run_cl("build-done", "C-001", "fail")                # it ended while the menu was open
+        self.assertIn("nothing was done", self.pick("Stop build C-001")); self.assertIsNone(x.poll()); self.assertEqual(before["try"], self.state()["try"])
+
+    def test_a_task_that_reports_in_the_middle_of_a_turn_leaves_that_turn_alone(self):
+        """Found live: ending a run makes Claude Code report its task inside the same /yo-stop turn."""
+        self.building(); self.start_try("an idea", "price-model")
+        both = lambda *i: self.hook("stop", session_id="s1", session_crons=[], background_tasks=[dict(id=x, type=k, status="running", description="d") for x, k in i])
+        both(("a1", "subagent"), ("b1", "shell")); self.assertIn("b1", self.state()["hands"])
+        self.menu("/yo-stop"); self.pick("Go back"); self.assertIsNone(self.note("b1"))
+        self.assertEqual(self.state()["current"]["cmd"], "yo-stop"); self.end("a1"); self.assertEqual(self.stack(), ["yo-build"])
+        self.menu("/yo-stop"); self.pick("Go back"); self.note("a1")   # the build's worker: the turn goes on as the build's
+        self.assertEqual(self.stack(), ["yo-build"]); self.end(); self.waits(self.line())
+        self.prompt("/yo-build go on"); self.end("a2"); self.menu("/yo-stop"); self.note("a2")   # the question is still open: it can be answered
+        self.assertEqual(self.state()["current"]["cmd"], "yo-stop"); self.assertIn("nothing was stopped", self.pick("Go back")); self.end(); self.assertEqual(self.stack(), ["yo-build"]); self.waits(self.line())
+
+    def test_a_run_that_took_the_place_of_its_shell_is_known(self):
+        """Found live: a declared run was also listed as never declared, and again after it had been stopped."""
+        me = subprocess.Popen(["sleep", "50"], stderr=subprocess.DEVNULL); self.addCleanup(me.wait); self.addCleanup(me.kill); self.use(me)
+        self.start_try("an idea", "price-model"); text = 'N=47 && echo $$ > "$O/pid" && exec sleep 47 > "$O/log" 2>&1'
+        run = subprocess.Popen(["bash", "-c", "exec sleep 47"], stderr=subprocess.DEVNULL, start_new_session=True); self.addCleanup(run.wait); self.addCleanup(self.end_family, run)
+        for _ in range(100):
+            if "bash" not in Path(f"/proc/{run.pid}/cmdline").read_text(): break
+            time.sleep(0.02)
+        self.run_cl("background", "growth", "the growth run", str(run.pid))
+        stop = lambda cmd: self.hook("stop", session_id="s1", session_crons=[], background_tasks=[{"id": "b1", "type": "shell", "status": "running", "description": "Grow it", "command": cmd}])
+        stop(text); self.assertNotIn("never declared", self.menu("/yo-stop")[0]); stop(text)
+        stop(text.replace("47 >", "48 >")); self.assertIn("never declared", self.menu("/yo-stop")[0]); stop(text)   # another command is still told
+        self.menu("/yo-stop growth"); said = self.pick("Stop its run, keep the experiment open"); self.assertIn("Stopped the background run", said); self.assertNotIn("never declared", said); self.assertNotIn("TaskStop", said)
+        o = self.note("b1"); self.assertIn("ended by the human's own /yo-stop", o["hookSpecificOutput"]["additionalContext"]); self.assertEqual(self.state()["current"]["cmd"], "yo-stop")
+        self.assertIsNone(self.note("b1"))   # told once
+
+    def test_a_refused_declaration_fails(self):
+        """Found live: `yo background ... $$ && exec <the run>` went on although nothing was declared."""
+        self.start_try("an idea", "price-model"); cmd = lambda pid, label="growth": subprocess.run(["bash", "-c", f"'{sys.executable}' '{self.cl}' background '{label}' 'the run' {pid} && echo went on"], cwd=self.d, capture_output=True, text=True)
+        r = cmd("$$"); self.assertEqual(r.returncode, 1); self.assertIn("Not declared", r.stdout); self.assertIn("$!", r.stdout); self.assertNotIn("went on", r.stdout); self.assertEqual(self.state()["runs"], [])
+        p, _ = self.family(); r = cmd(p.pid); self.assertEqual(r.returncode, 0, r.stdout); self.assertIn("went on", r.stdout)
+
+    def test_words_narrow_the_menu_and_stop_nothing(self):
+        self.building(); x, child = self.experiment()
+        for words in ("the experiment", "price-model", "hold-out", "the experiment's run now please"):
+            q, opts = self.menu(f"/yo-stop {words}"); self.assertNotIn("C-001", q + " ".join(opts), words)
+            self.assertEqual(opts, ["Go back", "Stop its run, keep the experiment open", "End the experiment"], words); self.end("a1")
+        self.assertEqual(self.menu("/yo-stop the build")[1], ["Go back", "Stop build C-001"]); self.end("a1")
+        q, opts = self.menu("/yo-stop the weather"); self.assertIn("Nothing that runs is called", q); self.assertIn("Stop everything", opts); self.end("a1")
+        self.assertIsNone(x.poll()); self.assertFalse(self.gone(child)); self.running("Yo \u2502 Building C-001 \u2502 Trying price-model: hold-out")
+
+    def test_an_experiments_run_is_stopped_after_a_talk_from_a_new_session_beside_a_build(self):
+        self.building(); p, child = self.experiment(); b = self.sleeper(); self.run_cl("background", "suite", "the suite", str(b.pid), "--for", "build")
+        self.prompt("/yo hello"); self.end("a1"); self.assertIn("hold-out", self.line())
+        self.assertEqual([r[1] for r in self.rows() if r[0] == "Long run"][1].startswith("hold-out, since"), True)
+        self.hook("prompt", session_id="s2", prompt="/yo-stop the experiment"); self.pick("Stop its run, keep the experiment open")
+        p.wait(timeout=5); self.assertTrue(self.gone(child))
+        self.assertIsNone(b.poll()); self.assertEqual(self.state()["try"], "price-model"); self.assertEqual(self.status("C-001"), "approved")
+        self.end("a1"); self.assertIn("Building C-001: suite", self.line()); self.assertIn("continues it", self.ctx("/yo-try go on"))
+
+    def test_an_experiment_is_ended_from_the_menu_and_its_note_can_be_written(self):
+        p, child = self.experiment(); self.menu("/yo-stop"); note = self.pick("End the experiment"); p.wait(timeout=5); self.assertTrue(self.gone(child))
+        self.assertIn("price-model-result.md", note); self.assertIsNone(self.state()["try"]); f = self.d / ".yo/try/price-model/price-model.md"
+        self.assertEqual(read_status(f), "stopped"); self.assertIn("(stopped: ", f.read_text()); self.assertTrue(Path(self.tpath("price-model")).is_dir())
+        self.assertFalse(self.deny(".yo/try/price-model/price-model-result.md")); self.assertTrue(self.deny(".yo/try/other/x.md")); self.assertTrue(self.deny("app.py"))
+        self.end(); self.assertTrue(self.deny(".yo/try/price-model/price-model-result.md"))
+
+    def test_more_than_four_choices_open_a_second_menu(self):
+        self.building(); self.experiment(); self.ctx("/yo-do fetch a thing"); self.declare("fetch"); self.end("a1")
+        q, opts = self.menu("/yo-stop"); self.assertEqual(len(opts), 4); self.assertEqual((opts[0], opts[-1]), ("Go back", "Something else"))
+        self.pick("Something else"); opts = self.menu()[1]; self.assertEqual((opts[0], opts[-1]), ("Go back", "Stop everything")); self.assertIn("Experiment price-model", opts)
+        self.pick("Experiment price-model"); self.assertEqual(self.menu()[1][1], "Stop its run, keep the experiment open")
+
+    def test_stop_now_needs_no_claude_and_never_says_falsely_that_nothing_runs(self):
+        self.building(); p, child = self.experiment(); o = self.prompt("/yo-stop now"); self.assertEqual(o["decision"], "block")
+        for want in ("Stopped /yo-build C-001", "Stopped the background run of the experiment price-model", "stays open", "worker may still be going"):
+            self.assertIn(want, o["reason"])
+        p.wait(timeout=5); self.assertTrue(self.gone(child)); self.assertEqual((self.stack(), self.state()["try"]), ([], "price-model"))
+        self.end(); o = self.prompt("/yo-stop now")["reason"]; self.assertIn("is open, and I know of no run of it", o); self.assertNotIn("Nothing is running", o)
+        self.assertEqual(self.menu("/yo-stop")[1], ["Go back", "End the experiment"]); self.end()
+        self.run_cl("finish", "price-model", "--outcome", "it works"); self.assertIn("Nothing is running", self.prompt("/yo-stop")["reason"])
+
+    def test_work_that_was_never_declared_is_offered_and_claude_stops_it(self):
+        self.prompt("/yo hm")
+        self.hook("stop", background_tasks=[{"id": "b7", "type": "shell", "status": "running", "description": "Replay the week", "command": "python replay.py"}])
+        o = self.prompt("/yo-stop now")["reason"]; self.assertIn("never declared", o); self.assertIn("Replay the week", o); self.assertNotIn("Nothing is running", o)
+        q, opts = self.menu("/yo-stop"); self.assertEqual(opts, ["Go back", 'Stop "Replay the week"'])
+        note = self.pick('Stop "Replay the week"'); self.assertIn("TaskStop", note); self.assertIn("b7", note)
+        self.hook("stop", background_tasks=[]); self.assertIn("Nothing is running", self.prompt("/yo-stop")["reason"])
+
+    # ---- declared runs
+
+    def test_a_jobs_run_stays_known_until_it_ends(self):
+        self.ctx("/yo-do fetch the archive"); job = self.state()["current"]["job"]; p, child = self.declare("fetch"); self.end(last_assistant_message="Fetching; the run goes on.")
+        note = self.d / f".yo/jobs/{job}.md"; self.assertEqual(read_status(note), "open"); self.assertEqual(self.line(), "Yo \u2502 Doing a job: fetch")
+        self.prompt("/yo hello"); self.end(); self.assertIn("fetch", self.line()); self.agrees("a job's run")
+        o = self.prompt("/yo-do another thing"); self.assertEqual(o["decision"], "block"); self.assertIn("fetch", o["reason"]); self.assertIn("/yo-stop", o["reason"]); self.assertIsNone(p.poll())
+        self.menu("/yo-stop the job"); self.assertIn("marked stopped", self.pick(f"Stop job {job}")); p.wait(timeout=5); self.assertTrue(self.gone(child))
+        self.end(); self.assertEqual(read_status(note), "stopped"); self.ctx("/yo-do another thing")
+
+    def test_a_run_that_ended_unseen_is_told_once_and_a_reused_number_is_not_the_run(self):
+        p, _ = self.experiment(); p.kill(); p.wait(); self.assertEqual(self.line(), "Yo \u2502 Trying price-model")
+        self.assertIn("say its result", self.ctx("/yo hm")); self.end(); self.assertNotIn("say its result", self.ctx("/yo hm")); self.end()
+        self.prompt("/yo-try more"); q, child = self.declare(); self.end(); runs = self.state()["runs"]; runs[0]["mark"] = "1"; self.edit(runs=runs)
+        self.assertNotIn("hold-out", self.line()); self.prompt("/yo-stop now"); self.assertIsNone(q.poll()); self.assertFalse(self.gone(child))
+
+    # ---- /yo-exit
+
+    def test_exit_asks_only_when_something_goes_on(self):
+        self.start_try("an idea", "price-model"); self.end(); self.assertIn("Yo is OFF", self.prompt("/yo-exit")["reason"]); self.prompt("/yo"); self.end()
+        self.prompt("/yo-try go on"); p, child = self.declare(); self.end()
+        q, opts = self.menu("/yo-exit"); self.assertIn("price-model", q); self.assertEqual(opts, ["Go back", "Turn Yo off, leave it as it is", "Turn Yo off and stop it"])
+        self.pick("Go back"); self.assertIsNone(self.state()["off"]); self.end()
+        self.menu("/yo-exit"); self.assertIn("Yo is OFF", self.pick("Turn Yo off, leave it as it is")); self.assertIsNotNone(self.state()["off"]); self.assertIsNone(p.poll())
+        self.prompt("/yo back"); self.end(); self.assertIn("hold-out", self.line())                       # /yo finds it again
+        o = self.prompt("/yo-exit now"); self.assertEqual(o["decision"], "block"); self.assertIn("price-model", o["reason"]); self.assertIsNone(p.poll())
+        self.prompt("/yo back"); self.end(); self.menu("/yo-exit"); self.pick("Turn Yo off and stop it"); p.wait(timeout=5); self.assertTrue(self.gone(child))
+        self.assertIsNotNone(self.state()["off"]); self.assertEqual(self.state()["try"], "price-model")
+
+    # ---- beside a build or ship
+
+    def test_a_ready_build_ships_while_the_next_is_built_which_then_passes_and_ships(self):
+        self.run_cl("release-scripts"); a = self.queue("One"); self.prompt("/yo-build"); self.pass_build(a); self.end()
+        b = self.queue("Two"); self.prompt("/yo-build"); (self.tree(b) / "two.txt").write_text("2\n"); self.end("a1"); self.agrees("a build beside one that is ready")
+        self.assertIn("/yo-ship", self.run_cl("status")); self.ctx("/yo-ship")
+        self.assertEqual(self.stack(), ["yo-build", "yo-ship"]); self.run_cl("merge-main", a); self.ship(); self.end("a1")
+        self.assertEqual((self.state()["live"], self.stack()), (a, ["yo-build"])); self.running(f"Yo \u2502 Building {b} \u2502 Shipped {a}")
+        self.prompt("/yo-do fetch it"); self.end("a1"); self.running(f"Yo \u2502 Building {b} \u2502 Shipped {a}")
+        c = self.queue("Three"); self.assertEqual(self.state()["to_build"], [b, c])
+        self.note("a1"); self.run_cl("build-done", b, "pass"); self.end(); self.assertIn("merge-main", self.ctx("/yo-ship")); self.run_cl("merge-main", b); self.ship()
+        self.assertEqual((self.state()["live"], self.state()["candidate"], self.state()["to_build"]), (b, None, [c])); self.assertTrue((self.d / "two.txt").exists())
+
+    def test_an_approval_waits_while_a_ship_works_and_a_corrected_step_goes_on(self):
+        self.half_done_release(); a = "C-001"; self.end("a1"); self.agrees("a ship at work")
+        self.prompt("/yo-propose a right step"); c = self.run_cl("new", "C", "--from", self.state()["thread"], "--title", "a right step", "--no-build").split()[0]
+        n = self.d.parent / f"{self.d.name}-r.md"; n.write_text((self.d / "SPEC.md").read_text().replace("test -f ok-to-deploy", "true")); self.addCleanup(n.unlink); self.run_cl("diff", c, str(n)); self.end("a1")
+        o = self.prompt("/yo-approved"); self.assertEqual(o["decision"], "block"); self.assertIn("still working", o["reason"]); self.assertEqual(self.status(c), "proposed")
+        self.assertEqual(self.prompt("/yo-build fix: x")["decision"], "block"); self.assertEqual(self.menu("/yo-rejected")[1], ["Go back", f"Reject proposal {c}"]); self.end("a1")
+        self.note("a1"); self.end(); self.agrees("a ship that needs you")
+        self.assertIn("Approved", self.prompt("/yo-approved")["reason"]); self.end(); self.ctx("/yo-ship go on"); merge = self._git("rev-parse", f"{a}^{{commit}}").strip(); self.ship()
+        self.assertEqual((self.state()["live"], self.status(c)), (a, "done")); self.assertEqual(self._git("rev-parse", f"{a}^{{commit}}").strip(), merge); self.assertIn("`true`", (self.d / "SPEC.md").read_text())
+
+    def test_undo_keeps_what_was_approved_since_the_merge(self):
+        self.half_done_release(); self.end(); c = self.queue("Another rule"); self.assertIn("undo", self.ctx("/yo-ship undo it"))
+        # the Deploy line names a command, so something may have left the machine: only a ship stopped before it can be undone
+        (self.d / ".yo/releasing.txt").write_text("C-001 tagged\n"); self.ship("undo")
+        self.assertIn("Another rule", (self.d / "SPEC.md").read_text()); self.assertFalse((self.d / "product-C-001.txt").exists())
+        self.assertEqual((self.state()["candidate"], self.state()["to_build"], self._git("tag", "-l").strip()), ("C-001", [c], ""))
+        self.ctx("/yo-ship"); self.run_cl("merge-main", "C-001"); (self.d / ".git/info/exclude").open("a").write("ok-to-deploy\n"); (self.d / "ok-to-deploy").write_text(""); self.ship(); self.assertEqual(self.state()["live"], "C-001")
+
+    # ---- a main branch that moved
+
+    def test_tests_run_again_after_main_moved_and_a_failure_fails_the_build(self):
+        self.set_test("test ! -f breaks.txt"); a = self.queue("One"); self.prompt("/yo-build"); self.pass_build(a); self.end()
+        self.queue("Two"); self.assertIn("has moved", self.ship(ok=False)); self.assertEqual(self.status(a), "built")
+        (self.d / "breaks.txt").write_text("x\n"); self._git("add", "breaks.txt"); self._git("commit", "-qm", "a pull"); head = self._git("rev-parse", "main")
+        self.assertIn("merge-main", self.ctx("/yo-ship")); self.run_cl("merge-main", a); said = self.ship(ok=False)
+        self.assertIn("marked failed", said); self.assertEqual((self.status(a), self.state()["candidate"], self.state()["to_build"][0], self.stack()), ("failed", None, a, []))
+        self.assertEqual(self._git("rev-parse", "main"), head); self.end(); self.ctx("/yo-build"); (self.tree(a) / "breaks.txt").unlink(); self.run_cl("build-done", a, "pass"); self.end()
+        self.ctx("/yo-ship"); self.ship(); self.assertEqual(self.state()["live"], a); self.assertFalse((self.d / "breaks.txt").exists())
+
+    def test_a_clash_with_main_is_settled_in_the_builds_folder(self):
+        self.run_cl("release-scripts"); a = self.queue("One"); self.prompt("/yo-build"); t = self.tree(a); (t / "app.py").write_text("print('build')\n"); self.run_cl("build-done", a, "pass"); self.end()
+        (self.d / "app.py").write_text("print('main')\n"); self._git("commit", "-qam", "mine"); self.ctx("/yo-ship"); self.assertFalse(self.deny(self.bpath(a, "SPEC.md")))   # a temporary folder: open, until it is the ship's to settle
+        r = subprocess.run([sys.executable, str(self.cl), "merge-main", a], cwd=self.d, capture_output=True, text=True); self.assertNotEqual(r.returncode, 0); self.assertIn("app.py", r.stderr + r.stdout)
+        self.assertFalse(self.deny(self.bpath(a, "app.py"))); self.assertTrue(self.deny(self.bpath(a, "SPEC.md")))
+        (t / "app.py").write_text("print('both')\n"); self.sh("git", "add", "app.py", cwd=t); self.run_cl("merge-main", a); self.ship()
+        self.assertEqual((self.d / "app.py").read_text(), "print('both')\n")
+
+    def test_a_project_whose_main_branch_is_develop(self):
+        self._git("branch", "-m", "main", "develop"); self._git("branch", "main"); main = self._git("rev-parse", "main"); s = (self.d / "SPEC.md").read_text()
+        (self.d / "SPEC.md").write_text(s.replace("- Test: `true`", "- Test: `true`\n- Main branch: `develop` (it is)")); self._git("commit", "-qam", "develop is main"); self.run_cl("release-scripts")
+        tip = lambda b="develop": self._git("rev-parse", b); still = lambda: self.assertEqual(tip("main"), main)
+        a = self.queue("One"); self.prompt("/yo-build"); start = self.tree(a); self.assertEqual(self.sh("git", "merge-base", "HEAD", "develop", cwd=start), tip()); self.pass_build(a); self.end()
+        self.ctx("/yo-ship"); self.ship(); still(); self.assertEqual(self._git("log", "-1", "--format=%s", "develop").strip(), f"ship {a}"); self.end()
+        b = self.queue("Two"); self.prompt("/yo-build"); self.pass_build(b); self.end(); self.queue("Three"); ctx = self.ctx("/yo-ship")
+        self.assertIn("develop has new commits", ctx); self.run_cl("merge-main", b); before = tip()
+        (self.d / ".yo/scripts/deploy.sh").write_text("#!/bin/sh\nexit 1\n"); (self.d / ".yo/scripts/deploy.sh").chmod(0o755); self.ship(ok=False); still(); self.assertNotEqual(tip(), before)
+        (self.d / ".yo/releasing.txt").write_text(f"{b} tagged\n"); self.ship("undo"); still(); self.assertEqual(tip(), before); (self.d / ".yo/scripts/deploy.sh").unlink()
+        self.end(); self.ctx("/yo-ship"); self.ship(); still(); self.ctx("/yo-ship roll it back"); self.ship("rollback"); still()
+        self.assertEqual(self.state()["live"], a); self.assertIn("rollback", self._git("log", "-1", "--format=%s", "develop")); self.assertEqual(self._git("branch", "--show-current").strip(), "develop")
+
+    # ---- a way back from an update
+
+    def update(self, ok=True):
+        r = subprocess.run([sys.executable, str(BIN), "init", "--update", str(self.d)], capture_output=True, text=True)
+        self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr); return r.stdout + r.stderr
+    def everything(self):
+        """Yo's files, as they are: every file of .yo/ but the copies, and its files outside."""
+        out = {str(f.relative_to(self.d)): f.read_bytes() for f in sorted((self.d / ".yo").rglob("*")) if f.is_file() and ".yo/backups" not in f.as_posix() and "__pycache__" not in f.as_posix()}
+        return {**out, **{str(f.relative_to(self.d)): f.read_bytes() for f in [*(self.d / ".claude").rglob("*"), self.d / "CLAUDE.md"] if f.is_file()}}
+
+    def test_an_update_saves_a_copy_first_and_undo_puts_records_and_scripts_back(self):
+        c = self.propose("One"); (self.d / ".yo/version").write_text("0.1\n"); self.cl.write_text(self.cl.read_text() + "\n# the version before\n")
+        for f in (self.d / ".claude/commands/yo-stop.md", self.d / ".yo/commands/yo-stop.md"):
+            f.write_text("old\n")
+        was = self.everything(); out = self.update(); self.assertIn("! .yo/scripts/yo undo-update", out); copies = list((self.d / ".yo/backups").iterdir())
+        self.assertEqual(len(copies), 1); self.assertTrue(copies[0].name.startswith("0.1-")); self.assertNotEqual(self.everything(), was)
+        d = self.propose("Two"); s = json.loads((self.d / ".claude/settings.local.json").read_text()); spec = (self.d / "SPEC.md").read_text()
+        said = self.run_cl("undo-update"); now = self.everything(); self.assertEqual(sorted(now), sorted(was)); self.assertEqual([k for k in was if now[k] != was[k]], [])
+        self.assertIn(d, said); self.assertEqual((self.d / "SPEC.md").read_text(), spec); self.assertEqual(self._git("status", "--porcelain"), "")
+        self.assertEqual(len(list((self.d / ".yo/backups").iterdir())), 2); self.assertTrue(self.deny(".yo/backups/x"))
+        for _ in range(3):
+            self.update()
+        self.assertEqual(len(list((self.d / ".yo/backups").iterdir())), 3)
+
+    def test_undo_keeps_the_humans_own_settings_and_is_refused_while_work_goes_on(self):
+        self.update(); f = self.d / ".claude/settings.local.json"; s = json.loads(f.read_text()); s["env"] = {"A": "1"}; s["permissions"]["allow"].append("Bash(ls)"); f.write_text(json.dumps(s))
+        self.building(); r = subprocess.run([sys.executable, str(self.cl), "undo-update"], cwd=self.d, capture_output=True, text=True); self.assertNotEqual(r.returncode, 0); self.assertIn("/yo-stop", r.stderr + r.stdout)
+        self.prompt("/yo-stop now"); self.end(); self.experiment(); r = subprocess.run([sys.executable, str(self.cl), "undo-update"], cwd=self.d, capture_output=True, text=True); self.assertIn("hold-out", r.stderr + r.stdout)
+        self.prompt("/yo-stop now"); self.run_cl("undo-update"); t = json.loads(f.read_text()); self.assertEqual(t["env"], {"A": "1"}); self.assertIn("Bash(ls)", t["permissions"]["allow"]); self.assertEqual(t["hooks"], s["hooks"])
+
+    def test_an_incomplete_copy_stops_the_update(self):
+        if os.getuid() == 0:
+            self.skipTest("root reads everything")
+        f = self.d / ".yo/changes/locked.md"; f.write_text("x"); f.chmod(0); self.addCleanup(f.chmod, 0o644); self.cl.write_text(self.cl.read_text() + "\n# before\n"); was = self.cl.read_text()
+        self.assertIn("Nothing was changed", self.update(ok=False)); self.assertEqual(self.cl.read_text(), was); self.assertEqual(list((self.d / ".yo/backups").iterdir()), [])
+
+
+for _n in [n for n in dir(C119) if n.startswith("test_") and n not in C119.__dict__]:
+    setattr(C119, _n, None)   # only the tests above belong to C-119
 
 
 if __name__ == "__main__":

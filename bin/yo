@@ -76,13 +76,20 @@ RESERVED = {"spec", "runbook", "readme", "claude", "index"}   # Obsidian treats 
 LINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]")
 WORK = ".yo"   # everything Yo adds to a project lives in this one folder (SPEC section 4)
 ALWAYS_DENY = (".yo/state.json", ".yo/log.tsv", ".yo/INDEX.txt", ".yo/INDEX.md", ".yo/HISTORY.txt", ".yo/PROPOSED-SPEC.md", ".yo/SPEC.md", ".yo/config.json",
-               ".yo/INDEX-FULL.txt", ".yo/LEDGER.txt", ".yo/flow/", ".yo/sections/", ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/", ".yo/jobs/", ".yo/turn.json", ".yo/releasing.txt")
+               ".yo/INDEX-FULL.txt", ".yo/LEDGER.txt", ".yo/flow/", ".yo/sections/", ".claude/", ".yo/scripts/yo", ".yo/commands/", ".yo/agents/", ".yo/jobs/", ".yo/backups/", ".yo/turn.json", ".yo/releasing.txt")
 DEFAULT_STATE = {"counters": {"C": 0}, "proposal": None, "to_build": [],
                  "candidate": None, "live": None, "thread": None, "current": None, "off": None,
                  "baseline": None, "audit": None, "last_turn": None, "intro_sid": None, "hook_error": None, "relay": None,
                  "try": None, "held": None, "try_msg": None, "relinked": False, "kept": None, "transcript": None, "scan": None, "seen_sid": None,
                  "worker": None,   # Claude's background workers on the unfinished build or release: {"cmd","change","ids","sid","session"} (C-118)
-                 "tests": None, "bg": None, "last_thread": None}   # a declared background run of a build or release: {"change","cmd","label","what","pid","since"} (SPEC section 6)
+                 "ship_worker": None,   # the same for a ship, which can go on beside a build (C-119)
+                 "tests": None, "last_thread": None,
+                 "bg": None, "ship_bg": None,   # the declared run of a build, of a ship: {"change","cmd","label","what","pid","mark","since","day"} (SPEC section 6)
+                 "runs": [],    # declared runs of experiments and jobs, and any further one of a build or ship, in the same form
+                 "ended": [],   # runs of experiments and jobs that ended on their own: Claude says the result in its next turn
+                 "hands": {},   # background tasks a /yo-try or /yo-do turn left going: {task id: {"cmd","id","job"}}
+                 "loose": [],   # background tasks Claude Code listed at the end of a turn: [{"session","tasks"}]
+                 "menu": None}  # the open menu of /yo-stop, /yo-rejected or /yo-exit
 
 
 HOOK_LIMIT = int(os.environ.get("YO_HOOK_LIMIT", "20"))   # seconds a hook may run (SPEC section 9)
@@ -277,6 +284,9 @@ def load(root):
             st[k]["cmd"] = OLD[st[k]["cmd"]]
     h = st.get("held")
     st["held"] = [h] if isinstance(h, dict) else (h or [])
+    for old, new in (("bg", "ship_bg"), ("worker", "ship_worker")):   # saved when a build and a ship shared one place
+        if (st.get(old) or {}).get("cmd") == "yo-ship":
+            st[old], st[new] = None, st[old]
     return st
 
 
@@ -394,18 +404,35 @@ def status_of(root, i):
 # Running commands). A build or release stays unfinished until it is done; `paused` marks a command whose turn is over.
 
 LONG = ("yo-build", "yo-ship")           # unfinished across messages until done, failed or stopped
-ONE_TURN = ("yo", "yo-propose", "yo-rework", "yo-rejected", "yo-do", "yo-try")
+ONE_TURN = ("yo", "yo-propose", "yo-rework", "yo-rejected", "yo-do", "yo-try", "yo-stop", "yo-exit")
+MENU_CMDS = ("yo-stop", "yo-rejected", "yo-exit")   # they ask with a menu, and the hook carries out the choice (SPEC section 6, Menus)
+SLOT = {"yo-build": ("bg", "worker"), "yo-ship": ("ship_bg", "ship_worker")}   # a build and a ship can go on at the same time
+
+
+def entries(st):
+    """Every unfinished command, the current one first."""
+    return [c for c in [st.get("current"), *reversed(st.get("held") or [])] if c]
+
+
+def entry(st, cmd):
+    """This command, when it is unfinished, wherever it is in the stack; else None."""
+    return next((c for c in entries(st) if c["cmd"] == cmd), None)
 
 
 def long_running(st):
-    """The unfinished build or release, wherever it is in the stack, or None."""
-    return next((c for c in [st.get("current"), *reversed(st.get("held") or [])] if c and c["cmd"] in LONG), None)
+    """The unfinished build or release on top of the stack, or None."""
+    return next((c for c in entries(st) if c["cmd"] in LONG), None)
+
+
+def working(st, c):
+    """True while this build or release goes on without the human: Claude's turn, its worker or its declared run."""
+    return not c.get("awaiting") or bg_running(st, c["cmd"]) or worker_running(st, c["cmd"])
 
 
 def waiting_for_human(st):
     """The unfinished build that waits for the human, with no declared run going, or None: a proposal may answer it (C-116)."""
-    c = long_running(st)
-    return c if c and c["cmd"] == "yo-build" and c.get("awaiting") and not bg_running(st) and not worker_running(st) else None
+    c = entry(st, "yo-build")
+    return c if c and not working(st, c) else None
 
 
 def put_aside(st):
@@ -421,29 +448,64 @@ def take_back(st):
     c = held.pop() if held else None
     st["current"], st["held"] = c, held
     if c and c["cmd"] in LONG:
-        c["awaiting"] = not (bg_running(st) or worker_running(st))   # a talk never moves work that goes on in the background to waiting (C-115)
+        c["awaiting"] = not (bg_running(st, c["cmd"]) or worker_running(st, c["cmd"]))   # a talk never moves work that goes on in the background to waiting (C-115)
 
 
-def bg_running(st):
-    """True while the declared background run of a build or release has a live process (no clearing, no saving)."""
-    b = st.get("bg")
-    if not b:
-        return False
+def raise_up(st, cmd):
+    """This unfinished command becomes the current one; what was on top of it stays unfinished under it (C-119)."""
+    c = entry(st, cmd)
+    if c is not st.get("current"):
+        st["held"] = [x for x in st["held"] if x is not c]
+        put_aside(st)
+        st["current"] = c
+    return c
+
+
+def drop_entry(st, cmd):
+    """This command is over: it leaves the stack, and what was under it is current again."""
+    cur = st.get("current")
+    st["held"] = [c for c in st.get("held") or [] if c["cmd"] != cmd]
+    if cur and cur["cmd"] == cmd:
+        st["current"] = None
+        take_back(st)
+
+
+def alive(b):
+    """True while the process of a declared run lives. A later process that got the same number is never taken for it."""
+    m = process_mark(b["pid"])
+    if b.get("mark"):
+        return m == b["mark"]
+    if m:
+        return True   # declared before Yo kept the mark
     try:
         os.kill(b["pid"], 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         pass
-    return True
+    return not os.path.exists(f"/proc/{b['pid']}")   # there, but ended (a zombie)
+
+
+def runs_of(st, cmd, ident=None):
+    """The declared runs of a command that are still going, the one shown on the status line first (no clearing, no saving)."""
+    first = [st[SLOT[cmd][0]]] if cmd in SLOT and st.get(SLOT[cmd][0]) else []
+    return [b for b in first + [r for r in st.get("runs") or [] if r["cmd"] == cmd] if ident in (None, b.get("change")) and alive(b)]
+
+
+def bg_running(st, cmd):
+    """True while a declared background run of this build or release has a live process (no clearing, no saving)."""
+    return bool(runs_of(st, cmd))
 
 
 def process_mark(pid):
     """What tells a process from a later one with the same number: when it started. None when it is gone or cannot be read."""
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if f[0] == "Z" else f[19]   # a zombie has ended; only its parent has not looked yet
     except (OSError, IndexError):
         pass
+    if os.path.exists("/proc/self/stat"):
+        return None
     try:   # no /proc (macOS)
         return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.split()) or None
     except OSError:
@@ -471,89 +533,182 @@ def claude_process():
     return [pid, mark] if mark else None
 
 
-def worker_running(st):
+def worker_running(st, cmd=None):
     """True while a background worker of the unfinished build or release is going, as far as Yo can know: Claude Code listed it
     when the last turn ended, and that same Claude Code process still lives (no clearing, no saving)."""
-    w, c = st.get("worker"), long_running(st)
-    return bool(w and c and not w.get("lost") and (w["cmd"], w["change"]) == (c["cmd"], c["id"]) and process_mark(w["session"][0]) == w["session"][1])
+    c = entry(st, cmd) if cmd else long_running(st)
+    w = st.get(SLOT[c["cmd"]][1]) if c else None
+    return bool(w and not w.get("lost") and (w["cmd"], w["change"]) == (c["cmd"], c["id"]) and process_mark(w["session"][0]) == w["session"][1])
 
 
 def settle_worker(root, st, sid=None):
     """Clear a worker that is gone with its session (closed, crashed), so that its command waits for the human instead of running
     for ever. `sid`: the session asking. After /clear the same Claude Code goes on under a new session, and whether the worker
     lived through it is not known: it counts as lost until the end of a turn lists it again."""
-    w = st.get("worker")
-    if not w or w.get("lost"):
-        return
-    if worker_running(st):
-        if not sid or sid == w["sid"] or claude_process() != w["session"]:   # another window's talk says nothing about it
-            return
-        w["lost"] = True
-    else:
-        st["worker"] = None
-    c = long_running(st)
-    if c and (c["cmd"], c["id"]) == (w["cmd"], w["change"]):
-        c["awaiting"] = not bg_running(st)
-    save(root, st)
+    for cmd in LONG:
+        slot = SLOT[cmd][1]
+        w = st.get(slot)
+        if not w or w.get("lost"):
+            continue
+        if worker_running(st, cmd):
+            if not sid or sid == w["sid"] or claude_process() != w["session"]:   # another window's talk says nothing about it
+                continue
+            w["lost"] = True
+        else:
+            st[slot] = None
+        c = entry(st, cmd)
+        if c and c["id"] == w["change"]:
+            c["awaiting"] = not bg_running(st, cmd)
+        save(root, st)
 
 
 def note_workers(st, data):
     """A turn ended. Claude Code gives the Stop hook every task that still goes on in the background (`background_tasks`); the
     subagents among them are the command's workers. Only the end of the command's own turn adds one: a subagent that a talk
     started is not the build's. Older versions of Claude Code give no list, and then nothing is known."""
-    c, cur, w = long_running(st), st.get("current"), st.get("worker")
-    tasks = data.get("background_tasks")
-    if not c or not isinstance(tasks, list):
-        st["worker"] = w if c and w else None
+    cur, tasks = st.get("current"), data.get("background_tasks")
+    if not isinstance(tasks, list):
+        for cmd in LONG:
+            st[SLOT[cmd][1]] = st.get(SLOT[cmd][1]) if entry(st, cmd) else None
         return
-    going = [t["id"] for t in tasks if isinstance(t, dict) and t.get("id") and t.get("type") == "subagent"
-             and t.get("status") not in ("completed", "failed", "killed", "stopped")]
-    own = cur is c and not cur.get("paused")
-    if not own and not w:
-        return
+    going = [t for t in tasks if isinstance(t, dict) and t.get("id") and t.get("status") not in ("completed", "failed", "killed", "stopped")]
+    own = cur if cur and not cur.get("paused") else None
     me = claude_process()
-    if w and w["session"] != me and worker_running(st):
-        return   # the worker of another window that is still open: this list is not about it
-    ids = going if own else [i for i in going if i in w["ids"]]
-    had, st["worker"] = w, ({"cmd": c["cmd"], "change": c["id"], "ids": ids, "sid": data.get("session_id"), "session": me} if ids and me else None)
-    if had and not own:
-        c["awaiting"] = not (st["worker"] or bg_running(st))
+    note_tasks(st, going, own, me)
+    for cmd in LONG:
+        slot, c = SLOT[cmd][1], entry(st, cmd)
+        w = st.get(slot)
+        if not c:
+            st[slot] = None
+            continue
+        if own is not c and not w:
+            continue
+        if w and w["session"] != me and worker_running(st, cmd):
+            continue   # the worker of another window that is still open: this list is not about it
+        others = {i for x in LONG if x != cmd and st.get(SLOT[x][1]) for i in st[SLOT[x][1]]["ids"]} | set(st.get("hands") or {})
+        ids = [t["id"] for t in going if t.get("type") == "subagent" and (t["id"] not in others if own is c else t["id"] in w["ids"])]
+        st[slot] = {"cmd": cmd, "change": c["id"], "ids": ids, "sid": data.get("session_id"), "session": me} if ids and me else None
+        if w and own is not c:
+            c["awaiting"] = not (st[slot] or bg_running(st, cmd))
+
+
+def note_tasks(st, going, own, me):
+    """Remember what else goes on in the background: which tasks a /yo-try or /yo-do turn left going (its helpers), and all of
+    them for /yo-stop, which never says falsely that nothing runs (C-119)."""
+    ids = {t["id"] for t in going}
+    hands = {i: h for i, h in (st.get("hands") or {}).items() if i in ids or h.get("session") != me}
+    if own and own["cmd"] in ("yo-try", "yo-do"):
+        workers = {i for x in LONG if st.get(SLOT[x][1]) for i in st[SLOT[x][1]]["ids"]}
+        seen = {t["id"] for l in st.get("loose") or [] if l["session"] == me for t in l["tasks"]}   # there before this turn
+        for i in ids - workers - seen - set(hands):
+            hands[i] = {"cmd": own["cmd"], "id": own["id"], "job": own.get("job"), "session": me}
+    st["hands"] = {i: h for i, h in hands.items() if h.get("session") and process_mark(h["session"][0]) == h["session"][1]}
+    keep = [l for l in st.get("loose") or [] if l["session"] and l["session"] != me and process_mark(l["session"][0]) == l["session"][1]]
+    tasks = [{"id": t["id"], "type": t.get("type") or "task", "description": oneline(str(t.get("description") or t.get("command") or t["id"]), 60),
+              "command": oneline(str(t.get("command") or ""), 400)} for t in going]
+    st["loose"] = keep + ([{"session": me, "tasks": tasks}] if tasks else [])
+
+
+def command_lines(pid):
+    """The command lines of a process and of the ones it was started by, up to Claude Code's own."""
+    out, me = [], claude_process()
+    for _ in range(12):
+        if not pid or pid <= 1 or (me and pid == me[0]):
+            break
+        r = subprocess.run(["ps", "-ww", "-o", "ppid=,args=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        ppid, _, args = r.partition(" ")
+        if not ppid.isdigit():
+            break
+        out.append(" ".join(args.split()))
+        pid = int(ppid)
+    return out
+
+
+def is_shell_of(text, lines):
+    """True when a background task with this command text is the shell of a declared run, given the run's command_lines().
+    After `exec <the run>` the shell has become the run: then every plain word of what it became is in the run's own line."""
+    text = " ".join(text.split())
+    if not text or any(text in a for a in lines):
+        return bool(text)
+    became = re.split(r"(?:^|[;&|{(]\s*|\s)exec\s+", text)
+    words = [w for w in re.split(r"\s+", re.split(r"\s\d?[<>]|[;&|]", became[-1])[0]) if w and not re.search(r"[$\"'`\\*?]", w)] if len(became) > 1 else []
+    return bool(words) and bool(lines) and all(w in lines[0].split() for w in words)
+
+
+def undeclared(st):
+    """(tasks of this Claude Code that go on in the background and were never declared, the ones of other windows). A command's own
+    worker, the setup tests and the shell of a declared run are known, so they are not here."""
+    workers = {i for x in LONG if entry(st, x) and st.get(SLOT[x][1]) for i in st[SLOT[x][1]]["ids"]}
+    me, mine, other = claude_process(), [], []
+    lists = [l for l in st.get("loose") or [] if not l["session"] or process_mark(l["session"][0]) == l["session"][1]]
+    known = None
+    for l in lists:
+        for t in l["tasks"]:
+            cmd = " ".join(t["command"].split())
+            if t["id"] in workers or re.search(r"\byo (wait|run)-tests\b", cmd):
+                continue
+            if cmd:
+                if known is None:
+                    known = [command_lines(b["pid"]) for c in ("yo-build", "yo-ship", "yo-try", "yo-do") for b in runs_of(st, c)]
+                if any(is_shell_of(cmd, lines) for lines in known):
+                    continue
+            (mine if l["session"] == me else other).append(t)
+    return mine, other
 
 
 def work_owner(st, data):
-    """The unfinished command whose own work a tool call belongs to, while a `/yo` or `/yo-propose` turn is the current one: a call that
-    carries an agent id is made by a worker, not by the talk, and is judged by that command's allowlist (C-115).
-    None when the call is the talk's own."""
-    cur = st.get("current")
-    if not (cur and cur["cmd"] in ("yo", "yo-propose") and data.get("agent_id")):
+    """The unfinished command whose own work a tool call belongs to, when it is not the current one: a call that carries an agent
+    id is made by a worker, not by the turn, and is judged by that worker's command (C-115). None when the call is the turn's own."""
+    cur, i = st.get("current"), data.get("agent_id")
+    if not i:
+        return None
+    for cmd in LONG:
+        w, c = st.get(SLOT[cmd][1]), entry(st, cmd)
+        if c and w and i in w["ids"]:
+            return c
+    h = (st.get("hands") or {}).get(i)
+    if h:
+        return {"cmd": h["cmd"], "id": h["id"], "job": h.get("job")}
+    if not (cur and cur["cmd"] in ("yo", "yo-propose", "yo-rework") + MENU_CMDS):
         return None
     return next((c for c in reversed(st.get("held") or []) if c["cmd"] in LONG + ("yo-try", "yo-do")), None)
 
 
 def finished(st, cmd, ident=None):
-    """A build or release ended: it leaves the stack, wherever it is."""
+    """A build or release ended: it leaves the stack, wherever it is, and what was under it is current again."""
     def match(c):
         return bool(c) and c["cmd"] == cmd and ident in (None, c["id"])
-    if match(st.get("current")):
-        st["current"] = None
+    over = match(st.get("current"))
     st["held"] = [c for c in st.get("held") or [] if not match(c)]
-    if st.get("bg") and st["bg"].get("cmd") == cmd and ident in (None, st["bg"].get("change")):
-        st["bg"] = None   # a declared run ends with its command
-    w = st.get("worker")
-    if w and w["cmd"] == cmd and ident in (None, w["change"]):
-        st["worker"] = None
+    bg, worker = SLOT[cmd]
+    if st.get(bg) and ident in (None, st[bg].get("change")):
+        st[bg] = None   # a declared run ends with its command
+    st["runs"] = [r for r in st.get("runs") or [] if not (r["cmd"] == cmd and ident in (None, r.get("change")))]
+    w = st.get(worker)
+    if w and ident in (None, w["change"]):
+        st[worker] = None
+    if over:
+        st["current"] = None
+        take_back(st)
 
 
 # ---------------------------------------------------------------- status footer
 
 def legal(st, root):
-    cur = long_running(st)
-    if cur:
-        more = (["/yo-propose"] + (["/yo-approved", "/yo-rejected"] if st["proposal"] else [])) if waiting_for_human(st) else []
-        if cur["cmd"] == "yo-build" and pending_answers(root, cur["id"]):
-            more.append("/yo-build")
-        say = "a message" if worker_running(st) or bg_running(st) else "your answer"
-        return ["/yo", *more, "/yo-try", "/yo-park", "/yo-status", "/yo-stop", f"/{cur['cmd']} <{say}, or tell it to stop>"]
+    build, ship = entry(st, "yo-build"), entry(st, "yo-ship")
+    if build or ship:
+        n = ["/yo", "/yo-propose"]
+        if st["proposal"] and not (ship and working(st, ship)):
+            n.append("/yo-approved")
+        if st["proposal"] or (not throw_refused(root, st) and unshipped(root, st)):
+            n.append("/yo-rejected")
+        if build and pending_answers(root, build["id"]):
+            n.append("/yo-build")
+        if build and not ship and st["candidate"]:
+            n.append("/yo-ship")
+        n += ["/yo-try", "/yo-do", "/yo-park", "/yo-status", "/yo-stop"]
+        return n + [f"/{c['cmd']} <{'a message' if worker_running(st, c['cmd']) or bg_running(st, c['cmd']) else 'your answer'}, or tell it to stop>"
+                    for c in entries(st) if c["cmd"] in LONG]
     n = ["/yo", "/yo-try", "/yo-park", "/yo-status"]
     if st["thread"]:
         n.append("/yo-propose")
@@ -1063,7 +1218,7 @@ def job_action(root, job, line):
         f.write(head + line + "\n")
 
 
-def job_reply(root, job, text):
+def job_reply(root, st, job, text):
     p = item_path(root, job) if job else None
     if not p or not p.exists():
         return
@@ -1071,7 +1226,8 @@ def job_reply(root, job, text):
     if body:
         with open(p, "a") as f:
             f.write(f"\n## Claude · {stamp()}\n{body}\n")
-    set_meta(root, job, status="done")
+    if not runs_of(st, "yo-do", job):   # a job with a run that goes on stays open until the run ends (C-119)
+        set_meta(root, job, status="done")
 
 
 def past_jobs(root):
@@ -1196,16 +1352,16 @@ CMD_STARTS = {   # the states the chart of section 7 lets a command start from
     "yo": "any state; while Yo is off it is the command that turns Yo back on",
     "yo-propose": "an open thread, or text in a set-up project",
     "yo-rework": "any state, with text; it changes how the product is built, never what it does",
-    "yo-rejected": "a live proposal, or unshipped work when none is waiting",
+    "yo-rejected": "a live proposal, or unshipped work",
     "yo-approved": "a live proposal",
     "yo-build": "an approved change (a rework included), or `fix:` with a defect",
     "yo-try": "any state; an experiment runs alongside everything else",
-    "yo-do": "any state with no unfinished build or release",
+    "yo-do": "any state, unless a run of an earlier job is still going",
     "yo-ship": "a tested build, or a ship to roll back",
     "yo-park": "every state, with text",
     "yo-status": "every state",
-    "yo-stop": "every state while Yo is on",
-    "yo-exit": "every state while Yo is on",
+    "yo-stop": "every state while Yo is on; it asks with a menu, `now` stops everything at once",
+    "yo-exit": "every state while Yo is on; it asks with a menu when something is going on, `now` never asks",
 }
 
 
@@ -2005,6 +2161,8 @@ def approval_problem(root, st, pid):
     if not m or not m.group(1).strip():
         return f"{pid} has no diff block. Ask in /yo to add one.", ""
     since = [i for i in meta.get("drops", "").split() if i not in unshipped(root, st)]
+    if meta.get("drops") and throw_refused(root, st):
+        return f"{pid} was not applied: it throws away unshipped work. {throw_refused(root, st)}", ""
     if since:
         return (f"{pid} was not applied: it drops {', '.join(since)}, which {'is' if len(since) == 1 else 'are'} no longer unshipped. "
                 "/yo-rejected rejects this draft."), ""
@@ -2060,7 +2218,8 @@ def do_approve(root, st, pid):
     nothing = meta.get("build") == "none"   # nothing to build: done on approval, never queued (SPEC section 6)
     meta["status"] = "done" if nothing else "approved"
     target = "" if nothing else meta.pop("answers", "")
-    if target and target in st["to_build"]:   # it answers that build: built, shipped or thrown away with it (C-116)
+    asked = entry(st, "yo-build")
+    if target and target in st["to_build"] and not (asked and asked["id"] == target and working(st, asked)):   # it answers that build: built, shipped or thrown away with it (C-116)
         tp = item_path(root, target)
         tm, tb = read_fm(tp)
         meta["answers"], meta["status"] = target, tm.get("status", "approved")
@@ -2075,7 +2234,7 @@ def do_approve(root, st, pid):
     if st["proposal"] == pid:
         st["proposal"] = None
     if drops:
-        mark_dropped(root, st, drops, meta.get("drop_reason", ""))
+        ended = mark_dropped(root, st, drops, meta.get("drop_reason", ""))[0]
     if is_setup(root, pid) and st.get("scan") == "pending":   # the scan is complete when the setup proposal is approved
         sp = Path(root) / WORK / "known" / "scan.md"
         sm, sb = read_fm(sp) if sp.exists() else ({"id": "scan", "type": "seeded", "date": today()}, "# scan\n")
@@ -2103,7 +2262,7 @@ def do_approve(root, st, pid):
             info = f"SPEC.md updated but commit failed: {c.stderr.strip()}"
     setup_done = is_setup(root, pid)
     if drops:
-        info += f" Dropped {', '.join(drops)}: nothing of theirs is left to build or ready to ship."
+        info += f" Dropped {', '.join(drops)}. " + "".join(s + " " for s in ended) + what_is_left(root, st)
     if target:
         info += f" It answers {target}, which builds it: no second build is queued."
     if nothing:
@@ -2869,79 +3028,361 @@ def half_release(root):
     return head + " Nothing has left this machine: /yo-ship finishes it, or /yo-ship undo it takes it back."
 
 
+def ready_again(root, st, cid):
+    """A ship was taken back: the change is ready to ship again, or, when a later build that waits holds its work, part of that one."""
+    cand = st.get("candidate")
+    holds = cand and cand != cid and git(root, "merge-base", "--is-ancestor", f"refs/heads/build/{cid}", f"refs/heads/build/{cand}").returncode == 0
+    set_meta(root, cid, status="superseded" if holds else "built")
+    if not holds:
+        st["candidate"] = cid
+
+
 def release_undone(root, st, cid):
     """A half-done release was taken back (ship.sh undo): the build is ready to ship again."""
-    set_meta(root, cid, status="built")
-    st["candidate"] = cid
+    ready_again(root, st, cid)
     finished(st, "yo-ship")
     (Path(root) / WORK / "releasing.txt").unlink(missing_ok=True)
     save(root, st)
 
 
-def stop_all(root, st):
-    """/yo-stop: end whatever is running or waiting, undo nothing, and say what is left (SPEC section 6)."""
-    ran = [c for c in (st["current"], *reversed(st.get("held") or [])) if c]
-    ran = [c for c in ran if c["cmd"] != "yo"] or ran   # a talk about something unfinished is not worth naming
+# ---- everything that runs or waits, for /yo-stop and /yo-exit (SPEC section 6, Running commands)
+
+def things(root, st):
+    """What /yo-stop offers, in the order of the status line: [{"key","label","desc","now","words"}]. `now` says what it is, for the
+    question; `words` are the names a human may use for it after the command."""
+    settle_runs(root, st)
     out = []
-    for c in ran:
-        cmd, i = c["cmd"], c["id"]
-        if cmd == "yo-build":
-            if i and item_path(root, i).exists():
-                set_meta(root, i, status="failed")
-                log(root, None, "yo-build", i, "stopped", "stopped by yo-stop")
-            n = len(build_files(root, i))
-            left = (f" Your own folder is untouched; the build's folder {build_tree(root, i)} is kept, with {n} uncommitted file(s)."
-                    if (build_tree(root, i) / ".git").exists() else " Nothing it wrote was removed.")
-            out.append(f"Stopped /yo-build {i}: marked failed, and still queued.{left} Next: /yo-build goes on with it.")
-        elif cmd == "yo-ship":
-            half = half_release(root)
-            br = current_branch(root) or "no branch (detached)"
-            out.append(f"Stopped /yo-ship {i}. " + (half or "Nothing was shipped; the build is still ready to ship. Next: /yo-ship.")
-                       + f" Your folder is on {br}.")
-        elif cmd == "yo-do":
-            job = c.get("job")
-            if job and item_path(root, job) and item_path(root, job).exists():
-                set_meta(root, job, status="stopped")
-            out.append(f"Stopped /yo-do{f' ({job}, marked stopped)' if job else ''}. What it had done is left. Next: /yo-do starts a new job.")
-        elif cmd == "yo-try":
-            x = st.get("try")
-            out.append("Stopped this turn of /yo-try." + (f" The experiment {x} stays open: /yo-try goes on with it." if x else ""))
-        else:
-            out.append(f"Stopped /{cmd}. What it had written is left as it was.")
-    b = bg_alive(root, st)
-    if b:   # a declared background run ends with its command (SPEC section 6)
-        kill_pid(b.get("pid"))
-        st["bg"] = None
-        out.append(f"Stopped the background run ({b['what']}, since {b['since']}). What it had written is left as it was.")
-        ran = ran or [{"cmd": b["cmd"]}]
+
+    def add(kind, i, label, now, desc, words, cmd=None):
+        c = entry(st, cmd) if cmd else None
+        runs = runs_of(st, cmd, i) if cmd in SLOT or cmd in ("yo-try", "yo-do") else []
+        since = f", since {since_text(c)}" if c and c.get("since") else ""
+        going = "".join(f", with its run {b.get('label') or b['what']} since {since_text(b)}" for b in runs)
+        out.append({"key": f"{kind}:{i or ''}", "kind": kind, "id": i, "label": label, "now": now + since + going, "desc": desc, "words": words,
+                    "names": [w for b in runs for w in (b.get("label") or "").lower().split()] + str(i or "").lower().split("-") + [str(i or "").lower()],
+                    "pids": sorted(b["pid"] for b in runs)})
+    for cmd, kind in (("yo-build", "build"), ("yo-ship", "ship")):
+        c = entry(st, cmd)
+        if c:
+            state = ("Claude is working on it" if working(st, c) else "it waits for you")
+            what = ("It is marked failed and stays queued: /yo-build goes on with it." if kind == "build" else
+                    "The build stays ready to ship, or, when the ship is half done, /yo-ship finishes it.")
+            add(kind, c["id"], f"Stop {kind} {c['id']}", f"the {kind} of {c['id']} \"{title_of(root, c['id'])}\" ({state})",
+                what + " Its declared run ends too.", [kind, "building" if kind == "build" else "shipping"], cmd)
+    for cmd, word in (("yo-propose", "proposal"), ("yo-rework", "rework")):
+        if entry(st, cmd):
+            add("draft", cmd, f"Stop the {word} draft", f"the draft of a {word}", "What is written so far is left as it is.", ["draft", "drafting", "proposing", word], cmd)
+    jobs = dict.fromkeys(([(entry(st, "yo-do") or {}).get("job")] if entry(st, "yo-do") else []) + [b["change"] for b in runs_of(st, "yo-do")])
+    for job in jobs:
+        mine = "yo-do" if (entry(st, "yo-do") or {}).get("job") == job else None
+        add("job", job, f"Stop job {job}" if job else "Stop the job", f"the job {job or 'outside this project'}", "It is marked stopped; what it had done is left.", ["job", "yo-do"], mine)
+        if not mine:
+            r = runs_of(st, "yo-do", job)
+            out[-1]["now"] += "".join(f", its run {b.get('label') or b['what']} since {since_text(b)}" for b in r)
+            out[-1]["pids"], out[-1]["names"] = sorted(b["pid"] for b in r), out[-1]["names"] + [w for b in r for w in b["label"].lower().split()]
+    x = st.get("try")
+    if x:
+        r = runs_of(st, "yo-try", x)
+        add("experiment", x, f"Experiment {x}", f"the experiment {x} ({'open' if r else 'open, with no run I know of'})",
+            "Opens a menu: stop its run, or end the experiment." if r else "Opens a menu to end it.", ["experiment", "try", "trying", "trial"], "yo-try")
+    elif entry(st, "yo-try"):
+        add("experiment-turn", None, "Stop the experiment turn", "a /yo-try turn that has not opened an experiment", "What it had done is left.", ["experiment", "try", "trying", "trial"], "yo-try")
     t = tests_alive(root, st)
-    if t:   # the setup tests end wherever they run, in view or in the background (SPEC section 6)
-        if t.get("pid"):
+    if t:
+        add("tests", None, "Stop the setup tests", f"the setup tests ({t['command']}), since {t['since']}", "No result is recorded.", ["tests", "setup"])
+    seen = {}
+    for t in undeclared(st)[0]:
+        name = oneline(t["description"], 36)
+        seen[name] = seen.get(name, 0) + 1
+        name += f" ({seen[name]})" if seen[name] > 1 else ""
+        add("task", t["id"], f"Stop \"{name}\"", f"background work that was never declared to Yo: {t['description']}", "Claude stops it with Claude Code's own tool.",
+            ["background", "task", *re.findall(r"[a-z0-9-]{3,}", t["description"].lower())])
+    return out
+
+
+def narrow(ts, args):
+    """What the words after /yo-stop name; everything when they name nothing Yo knows. They never stop anything by themselves."""
+    said = [re.sub(r"['\u2019]s$", "", w.strip(".,!?\"'()")) for w in args.lower().split()]
+    kinds = {w for t in ts if t["kind"] != "task" for w in t["words"]}
+    said = [w for w in said if w and (w in kinds or w not in STOP_WORDS and w != "stop")]
+    named = [w for w in said if w in kinds]
+    if named:   # "the experiment's run": the kind decides, so nothing beside it is offered
+        got = [t for t in ts if t["kind"] != "task" and any(w in t["words"] for w in named)]
+        ids = [t for t in got if any(w == n or f"c-{w}" == n or w.isdigit() and n == f"c-{int(w):03d}" for w in said for n in t["names"])]
+        return ids or got
+    return [t for t in ts if any(w in t["names"] or w in t["words"] or w.isdigit() and f"c-{int(w):03d}" in t["names"] for w in said)]
+
+
+def stop_thing(root, st, t):
+    """Stop one thing of `things` and undo nothing. Returns (what the human reads, the background tasks Claude has to stop itself)."""
+    kind, i, tasks = t["kind"], t["id"], []
+    if kind == "build":
+        w = st.get("worker") if worker_running(st, "yo-build") else None
+        runs = end_runs(st, "yo-build")
+        if i and item_path(root, i).exists():
+            set_meta(root, i, status="failed")
+            log(root, None, "yo-build", i, "stopped", "stopped by yo-stop")
+        n = len(build_files(root, i))
+        left = (f" Your own folder is untouched; the build's folder {build_tree(root, i)} is kept, with {n} uncommitted file(s)."
+                if (build_tree(root, i) / ".git").exists() else " Nothing it wrote was removed.")
+        finished(st, "yo-build", i)
+        return [f"Stopped /yo-build {i}: marked failed, and still queued.{left} Next: /yo-build goes on with it.", *runs], (w or {}).get("ids", [])
+    if kind == "ship":
+        w = st.get("ship_worker") if worker_running(st, "yo-ship") else None
+        runs = end_runs(st, "yo-ship")
+        half = half_release(root)
+        br = current_branch(root) or "no branch (detached)"
+        finished(st, "yo-ship", i)
+        return [f"Stopped /yo-ship {i}. " + (half or "Nothing was shipped; the build is still ready to ship. Next: /yo-ship.")
+                + f" Your folder is on {br}.", *runs], (w or {}).get("ids", [])
+    hands = [k for k, h in (st.get("hands") or {}).items() if h["cmd"] == {"job": "yo-do", "experiment-run": "yo-try"}.get(kind) and i in (h.get("job"), h.get("id"))]
+    if kind == "job":
+        runs = end_runs(st, "yo-do", i)
+        if (entry(st, "yo-do") or {}).get("job") == i:
+            drop_entry(st, "yo-do")
+        if i and item_path(root, i) and item_path(root, i).exists():
+            set_meta(root, i, status="stopped")
+        return [f"Stopped /yo-do{f' ({i}, marked stopped)' if i else ''}. What it had done is left. Next: /yo-do starts a new job.", *runs], [x for x in hands if x in st["hands"]]
+    if kind == "experiment-run":
+        turn, runs = entry(st, "yo-try"), end_runs(st, "yo-try", i)
+        drop_entry(st, "yo-try")
+        return (["Stopped this turn of /yo-try."] if turn else []) + runs + [f"The experiment {i} stays open{'' if runs else ', and I know of no run of it'}: /yo-try goes on with it."], [x for x in hands if x in st["hands"]]
+    if kind == "experiment-turn":
+        drop_entry(st, "yo-try")
+        st["try_msg"] = None
+        return ["Stopped this turn of /yo-try. What it had done is left as it was."], []
+    if kind == "draft":
+        drop_entry(st, i)
+        return [f"Stopped /{i}. What it had written is left as it was. Next: /{i} starts again."], []
+    if kind == "tests":   # the setup tests end wherever they run, in view or in the background (SPEC section 6)
+        since, pid = st["tests"]["since"], st["tests"].get("pid")
+        if pid:
             try:
-                os.killpg(t["pid"], signal.SIGTERM)
+                os.killpg(pid, signal.SIGTERM)
             except (ProcessLookupError, PermissionError, OSError):
                 pass
-        since = t["since"]
         clear_tests(root, st, "stopped by /yo-stop")
-        out.append(f"Stopped the setup tests (since {since}). No result was recorded and nothing else was changed; "
-                   "the first build or release still runs your tests.")
-        ran = ran or [{"cmd": "setup-tests"}]
-    if worker_running(st):
-        out.append("Its background worker may still be going: /tasks in Claude Code shows it and can stop it.")
-    st["current"] = st["try_msg"] = st["worker"] = None
-    st["held"] = []
+        return [f"Stopped the setup tests (since {since}). No result was recorded and nothing else was changed; "
+                "the first build or ship still runs your tests."], []
+    return [], [i]   # background work that was never declared: only Claude Code can end it
+
+
+def end_experiment(root, st, x):
+    """The human ended the open experiment from the menu of /yo-stop: the same as ending it in words. Every file is kept."""
+    out = end_runs(st, "yo-try", x)
+    title = read_fm(item_path(root, x))[0].get("title", x)
+    set_meta(root, x, status="stopped", title=f"{title} (stopped: ended by you from /yo-stop)")
+    add_provenance(root, f"try-{x}", try_tree(root, x), x, "experiment stopped")
+    st["try"] = None
+    drop_entry(st, "yo-try")
+    log(root, None, "yo-try", x, "stopped", "ended from the menu of yo-stop")
+    return [f"Ended the experiment {x}. Its folder, outputs and notes are kept.", *out]
+
+
+def stop_all(root, st, turn=None):
+    """/yo-stop now, and "Stop everything": end whatever is running or waiting, undo nothing, and say what is left (SPEC section 6).
+    An open experiment stays open. `turn`: the menu's own turn, which goes on. Returns (the text, tasks for Claude to stop)."""
+    out, tasks, known = [], [], things(root, st)
+    x = st.get("try")
+    ran = runs_of(st, "yo-try", x) if x else []
+    for t in known:
+        if t["kind"] == "task" or (t["kind"] == "experiment" and not ran and not entry(st, "yo-try")):
+            continue
+        said, more = stop_thing(root, st, dict(t, kind="experiment-run") if t["kind"] == "experiment" else t)
+        out, tasks = out + said, tasks + more
+    st["current"], st["held"], st["try_msg"] = turn, [], None
     save(root, st)
-    if not ran:
-        half = half_release(root)
-        return "Nothing is running." + (f" {half}" if half else "")
-    return "\n".join(out + ["If Claude is still working, press Esc: /yo-stop does not stop its turn or work already started in the background."])
+    stopped, half = bool(out), half_release(root)
+    loose, other = undeclared(st)
+    if not stopped:
+        out.append("No command is running." if x or loose or other else "Nothing is running." + (f" {half}" if half else ""))
+        if (x or loose or other) and half:
+            out.append(half)
+    if x and not ran and not any("know of no run" in s for s in out):
+        out.append(f"The experiment {x} is open, and I know of no run of it. /yo-try goes on with it; /yo-stop can end it.")
+    if not turn:
+        if tasks:
+            out.append("Its background worker may still be going: /tasks in Claude Code shows it and can stop it.")
+        loose = [t for t in loose if t["id"] not in tasks]
+        if loose:
+            out.append("Not stopped, because it was never declared to Yo: " + "; ".join(t["description"] for t in loose) + ". /yo-stop offers it, and /tasks in Claude Code can stop it.")
+    if other:
+        out.append("Background work goes on in another Claude Code window: " + "; ".join(t["description"] for t in other) + ". Stop it there.")
+    if stopped and not turn:
+        out.append("If Claude is still working, press Esc: /yo-stop does not stop its turn or work already started in the background.")
+    return "\n".join(out), tasks
 
 
-# ---- a stopped build is settled before a proposal is drafted (SPEC section 6, /yo-propose)
+# ---- menus (SPEC section 6): the hook works out the choices, Claude shows them exactly as given, the hook carries the choice out
 
-DROP_HEADER = "Stopped build"
-DROP_HELD = ("Nothing is drafted while the question about the stopped build has no Yes: the build stays stopped and queued, "
-             "and /yo-build still continues it. /yo-propose asks again.")
+BACK = "Go back"
+MORE = "Something else"
+
+
+def ask_menu(root, st, kind, question, header, options, **data):
+    """Open a menu. `options` are (label, what it does, the act the hook carries out); the first one always goes back. At most four
+    fit: when there are more, the last one opens a menu with the rest. Returns what Claude is told."""
+    back, rest = options[0], options[1:]
+    if len(options) > 4:
+        more = rest[2:]
+        rest = rest[:2] + [(MORE, "Shows the rest: " + "; ".join(o[0] for o in more), ["more", [list(back), *(list(o) for o in more)]])]
+    shown = [back, *rest]
+    q = {"question": question, "header": header, "multiSelect": False, "options": [{"label": l, "description": d} for l, d, _ in shown]}
+    st["menu"] = {"kind": kind, "questions": [q], "acts": {l: act for l, _, act in shown}, **data}
+    save(root, st)
+    return ("Ask the human with the AskUserQuestion tool, exactly this input and nothing else: " + json.dumps({"questions": [q]}, ensure_ascii=False)
+            + ". The hook reads the choice and carries it out itself; do what it then says, and never carry a choice out yourself. If the "
+            "question is closed without an answer, or the tool is not available, nothing was changed: say so in one line"
+            + (f", and that /{kind} now works without the menu" if kind != "yo-rejected" else "") + ". ")
+
+
+def menu_turn(root, st, cmd):
+    """The turn in which Claude shows a menu. Whatever is unfinished stays as it is under it."""
+    if (st.get("current") or {}).get("cmd") in ("yo", *MENU_CMDS):   # a talk, or another menu, that is over
+        take_back(st)
+    st["held"] = [c for c in st["held"] if c["cmd"] not in MENU_CMDS]
+    if st.get("current"):
+        put_aside(st)
+    st["current"] = {"cmd": cmd, "id": None, "awaiting": False}
+    begin_turn(root, st)
+
+
+def stop_menu(root, st, ts, note, prompt, some=False):
+    """The menu of /yo-stop for these things. An experiment alone shows its own two choices at once."""
+    if len(ts) == 1 and ts[0]["kind"] == "experiment":
+        return experiment_menu(root, st, ts[0], note, prompt)
+    opts = [(BACK, "Nothing is stopped.", ["back"])]
+    opts += [(t["label"], t["desc"], ["exp" if t["kind"] == "experiment" else "stop", t["key"]]) for t in ts]
+    if len(ts) > 1:
+        exp = next((t for t in ts if t["kind"] == "experiment"), None)
+        opts.append(("Stop all of these" if some else "Stop everything", "Everything named in the question" + (f"; the experiment {exp['id']} stays open." if exp else "."),
+                     ["all", [t["key"] for t in ts]]))
+    return ask_menu(root, st, "yo-stop", note + "Going on or open now: " + "; ".join(t["now"] for t in ts) + ". What should stop?", "Stop", opts, prompt=prompt)
+
+
+def experiment_menu(root, st, t, note, prompt):
+    opts = [(BACK, "Nothing is stopped.", ["back"])]
+    if t["pids"]:
+        opts.append(("Stop its run, keep the experiment open", "The run ends with the processes it started; /yo-try goes on with the experiment.", ["exp-run", t["key"], t["pids"]]))
+    opts.append(("End the experiment", ("Its run ends too. " if t["pids"] else "") + "All its files are kept, and Claude records what was found so far.", ["exp-end", t["key"], t["pids"]]))
+    return ask_menu(root, st, "yo-stop", f"{note}Open now: {t['now']}. What should stop?", "Stop", opts, prompt=prompt)
+
+
+def task_note(ids):
+    if not ids:
+        return ""
+    return (f" Now stop {'this background task' if len(ids) == 1 else 'these background tasks'} with Claude Code's own TaskStop tool: {', '.join(ids)}. Then check "
+            "that it has ended (its notification, or its process) and say so; if it cannot be stopped, say that, and that /tasks shows it.")
+
+
+def changed_note(root, st, cmd):
+    return "[yo] Things changed while the menu was open, so that choice no longer fits: nothing was done. Say so in plain words, and that /" + cmd + " asks again. " + REPLY_ORDER
+
+
+def menu_done(root, st, sid, menu, text, result, ident=None):
+    """Record what a menu did where the human finds it again."""
+    thread_yo(root, st, text)
+    history(root, "Yo", text)
+    log(root, sid, menu["kind"], ident, result, menu.get("prompt", ""))
+
+
+def on_stop_choice(root, st, sid, menu, act):
+    ts = things(root, st)
+    t = next((x for x in ts if act[0] != "all" and x["key"] == act[1]), None)
+    if act[0] == "exp" and t:
+        return "[yo] " + experiment_menu(root, st, t, "", menu["prompt"])
+    turn = st["current"]
+    if act[0] == "all" and sorted(act[1]) == sorted(x["key"] for x in ts):
+        text, tasks = stop_all(root, st, turn)
+        tasks += [x["id"] for x in ts if x["kind"] == "task"]
+    elif act[0] == "all" and all(k in [x["key"] for x in ts] for k in act[1]) and menu.get("narrowed"):
+        said, tasks = [], []
+        for x in [x for x in ts if x["key"] in act[1]]:
+            a, b = stop_thing(root, st, dict(x, kind="experiment-run") if x["kind"] == "experiment" else x)
+            said, tasks = said + a, tasks + b
+        text = "\n".join(said)
+    elif t and act[0] == "stop":
+        said, tasks = stop_thing(root, st, t)
+        text = "\n".join(said)
+    elif t and act[0] == "exp-run" and t["pids"] == act[2]:
+        said, tasks = stop_thing(root, st, dict(t, kind="experiment-run"))
+        text = "\n".join(said)
+    elif t and act[0] == "exp-end" and t["pids"] == act[2]:
+        x = t["id"]
+        tasks = [k for k, h in (st.get("hands") or {}).items() if h["cmd"] == "yo-try" and h.get("id") == x]
+        text = "\n".join(end_experiment(root, st, x))
+        tasks = [k for k in tasks if k not in (st.get("cut") or {})]
+        turn["id"] = x   # Claude may write its note folder until this turn ends
+        save(root, st)
+        make_index(root)
+        menu_done(root, st, sid, menu, text, "stopped", x)
+        return (f"[yo] Done, by the hook:\n{text}\n{task_note(tasks)} Now record what was found so far: in .yo/try/{x}/{x}-result.md write these sections "
+                f"(append under a dated heading when it exists): {TRY_SECTIONS}. Then say in plain words that the experiment is ended and everything is kept, and repeat "
+                "back the outcome line you recorded. " + REPLY_ORDER)
+    else:
+        return changed_note(root, st, "yo-stop")
+    save(root, st)
+    rest = [x["now"] for x in things(root, st)]
+    menu_done(root, st, sid, menu, text or "Asked Claude to stop undeclared background work.", "stopped")
+    return ("[yo] " + (f"Done, by the hook:\n{text}\n" if text else "") + task_note(tasks) + " Say in plain words what was stopped, what was left as it was and what to type next"
+            + (f" (still there, untouched: {'; '.join(rest)})" if rest else "") + ". Do nothing else. " + REPLY_ORDER)
+
+
+def under_way(root, st):
+    """What makes /yo-exit ask: an unfinished command or a declared run. An open experiment with nothing running is not under way."""
+    return [t for t in things(root, st) if t["kind"] != "task" and (t["kind"] != "experiment" or t["pids"] or entry(st, "yo-try"))]
+
+
+def turn_off(root, st, sid, prompt, stop=False):
+    """Yo goes off. With `stop`, everything ends first as /yo-stop now would; else all is left as it is, and /yo finds it again."""
+    if (st.get("current") or {}).get("cmd") in ("yo", *MENU_CMDS):
+        take_back(st)
+    st["held"] = [c for c in st["held"] if c["cmd"] not in ("yo", *MENU_CMDS)]
+    said, tasks = "", []
+    if stop:
+        said, tasks = stop_all(root, st)
+        said = "\n" + said
+    else:
+        left = under_way(root, st)
+        if left:
+            said = "\nLeft as it is: " + "; ".join(t["now"] for t in left) + ". /yo finds it again."
+        half = half_release(root)   # never left without a next step (SPEC section 6), and /yo-ship needs Yo on
+        if half:
+            said += f" {half}"
+        loose = undeclared(st)[0]
+        if loose:
+            said += "\nBackground work that was never declared to Yo goes on too: " + "; ".join(t["description"] for t in loose) + "."
+    if half_release(root):
+        said += " Type /yo first to turn Yo back on."
+    st["menu"] = None
+    st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
+    save(root, st)
+    log(root, sid, "yo-exit", None, "off", prompt)
+    return "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo to turn it back on." + said, tasks
+
+
+def exit_menu(root, st, ts, prompt):
+    named = "; ".join(t["now"] for t in ts)
+    return ask_menu(root, st, "yo-exit", f"Going on now: {named}. Turn Yo off?", "Turn Yo off", [
+        (BACK, "Yo stays on, and nothing changes.", ["back"]),
+        ("Turn Yo off, leave it as it is", "What runs goes on, what is unfinished keeps its place, and /yo finds it again.", ["leave", [t["key"] for t in ts]]),
+        ("Turn Yo off and stop it", "Stops it as /yo-stop now does, then turns Yo off. An open experiment stays open.", ["stop", [t["key"] for t in ts]])], prompt=prompt)
+
+
+def on_exit_choice(root, st, sid, menu, act):
+    if sorted(act[1]) != sorted(t["key"] for t in under_way(root, st)):
+        return changed_note(root, st, "yo-exit")
+    st["current"] = None
+    take_back(st)
+    text, tasks = turn_off(root, st, sid, menu["prompt"], stop=act[0] == "stop")
+    history(root, "Yo", text)
+    return f"[yo] Done, by the hook:\n{text}\n{task_note(tasks)} Say that in plain words, as plain text with no banner and no code block, because Yo is off now, and do nothing else."
+
+
+# ---- builds the human stopped: named, never in the way of a proposal (SPEC section 6, /yo-propose)
+
+
+
 
 
 def stopped_builds(root, st):
@@ -2964,7 +3405,7 @@ def stopped_builds(root, st):
             continue
         if f[2] == "yo-build" and f[4] in ("accepted", "continued", "stopped"):
             stopped[f[3]] = f[4] == "stopped"
-        elif f[2] == "yo-stop":
+        elif f[2] == "yo-stop" and f[4] != "menu":
             try:
                 at = datetime.datetime.fromisoformat(f[0])
             except ValueError:
@@ -2983,35 +3424,18 @@ def waiting_text(root, cur):
             + (" An answer that changes SPEC.md goes through /yo-propose." if cur["cmd"] == "yo-build" else ""))
 
 
-def drop_question(root, builds):
-    """The one yes/no question, word for word: the hook accepts only this one, so the human reads what a Yes does."""
-    named = " and ".join(f"{b} \"{read_fm(item_path(root, b))[0].get('title', b)}\"" for b in builds)
-    them = "it" if len(builds) == 1 else "them"
-    one = "a stopped build" if len(builds) == 1 else "stopped builds"
-    return {"question": f"There is {one}: {named}. Take {them} off the to-build queue and draft the proposal?",
-            "header": DROP_HEADER, "multiSelect": False,
-            "options": [{"label": "Yes", "description": f"Drop {them} and draft the proposal now"},
-                        {"label": "No", "description": f"Keep {them} queued; nothing is drafted"}]}
 
 
-def drop_guard(root, st, tool, ti):
-    """While the question has no Yes, only that exact question may be asked, and nothing may be drafted."""
-    ask, throw = st.get("drop_ask"), st.get("discard_ask")
-    if not (ask or throw) or st.get("off"):
+
+def menu_guard(root, st, tool, ti):
+    """While a menu is open, only that exact question may be asked, with no answer filled in."""
+    m = st.get("menu")
+    if not m or st.get("off") or tool != "AskUserQuestion" or (ti.get("questions") == m["questions"] and not ti.get("answers")):
         return None
-    if tool == "AskUserQuestion":
-        want = throw["questions"] if throw else [ask["question"]]
-        if ti.get("questions") == want and not ti.get("answers"):
-            return None
-        return ("Ask exactly this and nothing else, with no answer filled in: "
-                + json.dumps({"questions": want}, ensure_ascii=False))
-    path = ti.get("file_path") or ti.get("notebook_path")
-    if ask and tool in WRITE_TOOLS and path and "/.yo/" in "/" + Path(path).as_posix():
-        return DROP_HELD
-    return None
+    return "Ask exactly this and nothing else, with no answer filled in: " + json.dumps({"questions": m["questions"]}, ensure_ascii=False)
 
 
-# ---- /yo-rejected with no proposal waiting throws away everything not shipped (SPEC section 6)
+# ---- /yo-rejected throws away unshipped changes one at a time, newest first (SPEC section 6)
 
 SPEC_DIFF_LINES = 60   # how much of the human's uncommitted SPEC.md edit the question shows
 
@@ -3050,19 +3474,115 @@ def spec_edit(root):
     return lines[start:] or ["(SPEC.md is not committed)"]
 
 
-def discard_questions(root, ids, edit):
-    """The question, or with an uncommitted SPEC.md the two in one prompt, word for word: the hook accepts only these."""
-    yn = lambda yes, no: [{"label": "Yes", "description": yes}, {"label": "No", "description": no}]
-    out = [{"question": f"Throw away everything not shipped: {named_changes(root, ids)}? What they put in SPEC.md is taken out "
-                        "again, and nothing is built.",
-            "header": "Throw away", "multiSelect": False, "options": yn("Drop all of it", "Change nothing")}]
-    if edit:
+def throw_refused(root, st):
+    """Why nothing can be thrown away now, and what to type; "" when it can."""
+    s = entry(st, "yo-ship")
+    half = half_release(root)
+    if half:
+        return half
+    if s:
+        return (f"The ship of {s['id']} is unfinished: finish it with /yo-ship <a sentence>, or end it with /yo-stop. Then /yo-rejected can throw away unshipped work.")
+    if tests_alive(root, st):
+        return "The setup tests are running: /yo-status shows them, and /yo-stop ends them. Then /yo-rejected can throw away unshipped work."
+    return ""
+
+
+def throw_items(root, st):
+    """The unshipped changes as the human is offered them, newest first: the last approved among those not built, then the last
+    built. A change that answered a build's question goes with that build, as one item."""
+    ids = unshipped(root, st)
+    answers = {a: i for i in ids for a in answers_in(read_fm(item_path(root, i))[0])}
+    queued = [i for i in st["to_build"] if i in ids and i not in answers]
+    def depth(i):   # a build that replaced another holds its commits, so it has more of them
+        r = git(root, "rev-list", "--count", read_fm(item_path(root, i))[0].get("commit") or f"build/{i}")
+        return (i == st.get("candidate"), int(r.stdout) if r.returncode == 0 else 0, int(i.split("-")[1]))
+    built = sorted((i for i in ids if i not in queued and i not in answers), key=depth)
+    stopped = stopped_builds(root, st)
+    out = []
+    for i in [*reversed(queued), *reversed(built)]:
+        c, s = entry(st, "yo-build"), status_of(root, i)
+        state = (("being built" if working(st, c) else "a build that waits for you") if c and c["id"] == i else "stopped" if i in stopped else
+                 "failed" if s == "failed" else "built, its work held by the newer build" if s == "superseded" else
+                 "built and ready to ship" if s == "built" else "approved, ready to build")
+        out.append({"id": i, "ids": [i, *(a for a, b in answers.items() if b == i)], "state": state, "status": s})
+    return out
+
+
+def item_name(root, t):
+    return f"{t['id']} \"{title_of(root, t['id'])}\"" + (f" (with {', '.join(t['ids'][1:])}, which answered it)" if t["ids"][1:] else "")
+
+
+def throw_print(root, st):
+    """What the choices were made on: when any of it changes, they no longer fit."""
+    return [[t["ids"] + [t["status"]] for t in throw_items(root, st)], st.get("candidate"), st.get("proposal"), spec_sha(root)]
+
+
+def throw_menu(root, st, n, menu):
+    """The menu for the n-th change from the newest. Nothing is thrown away before the last choice."""
+    items = throw_items(root, st)
+    t, chosen, older = items[n], items[:n], items[n + 1:]
+    ids = lambda ts: ", ".join(x["id"] for x in ts)
+    q = (f"Throw away {item_name(root, t)}? It is {t['state']}. " + (f"Chosen so far: {ids(chosen)}. " if chosen else "") + "Nothing is thrown away yet.")
+    opts = [("Go back, throw nothing away", "Everything stays as it is" + (f", {ids(chosen)} too." if chosen else "."), ["back"]),
+            ("Throw it away", f"Only noted for now. Next: {older[0]['id']} \"{oneline(title_of(root, older[0]['id']), 50)}\"." if older else
+             f"This is the oldest, so it happens now: {ids([*chosen, t])} {'go' if chosen else 'goes'}, spec text and build.", ["throw", n])]
+    if chosen:
+        opts.append(("Keep it and finish", f"{ids(chosen)} {'go' if len(chosen) > 1 else 'goes'} now; {ids([t, *older])} {'stay' if older else 'stays'}.", ["finish", n]))
+    return ask_menu(root, st, "yo-rejected", q, "Throw away", opts, prompt=menu["prompt"], reason=menu["reason"], proof=menu.get("proof") or throw_print(root, st))
+
+
+def rejected_menu(root, st, args, prompt):
+    """What /yo-rejected asks first: about the proposal when one waits, else about the newest unshipped change."""
+    prop, items = st["proposal"], [] if throw_refused(root, st) else throw_items(root, st)
+    data = {"prompt": prompt, "reason": args.strip()}
+    if not prop:
+        return (throw_menu(root, st, 0, data) + "When the human names an older change, say why the menu starts at the newest: a newer build holds the work of the "
+                "older ones, so none can be skipped; taking out an older one and keeping a newer one is a new proposal (/yo-propose). ")
+    opts = [(BACK, "The proposal stays as it is, and nothing changes.", ["back"]),
+            (f"Reject proposal {prop}", "It is dropped with your reason; the thread stays open." + (f" Unshipped work ({', '.join(t['id'] for t in items)}) is not affected." if items else ""), ["reject", prop])]
+    if items:
+        opts.append(("Keep the proposal, throw away unshipped work", f"Starts at the newest: {items[0]['id']} \"{oneline(title_of(root, items[0]['id']), 50)}\", {items[0]['state']}. Nothing goes yet.", ["unshipped"]))
+    return ask_menu(root, st, "yo-rejected", f"Proposal {prop} \"{title_of(root, prop)}\" waits for your yes or no. What should go?", "Reject", opts, **data, proof=throw_print(root, st))
+
+
+def reject_proposal(root, st, sid, menu, prop):
+    reason = menu["reason"]
+    p = item_path(root, prop)
+    meta, body = read_fm(p)
+    meta["status"] = "rejected"
+    write_fm(p, meta, body + f"\n## Rejected · {stamp()}\n{quote(reason) if reason else '> (no reason given)'}\n")
+    st["proposal"] = None
+    save(root, st)
+    write_proposed(root, st)
+    items = throw_items(root, st)
+    text = (f"Rejected {prop}, {title_of(root, prop)}." + "".join(f" {item_name(root, t)} is not affected: it is {t['state']}." for t in items)
+            + (" The thread is still open: revise it with /yo, then /yo-propose again." if st["thread"] else " No thread is open; /yo starts one."))
+    menu_done(root, st, sid, menu, text, "proposal rejected", prop)
+    return f"[yo] Done, by the hook: {text} Say that in plain words and do nothing else. " + REPLY_ORDER
+
+
+def on_rejected_choice(root, st, sid, menu, act):
+    if throw_print(root, st) != menu["proof"] or (act[0] != "reject" and throw_refused(root, st)):
+        return changed_note(root, st, "yo-rejected")
+    if act[0] == "reject":
+        return reject_proposal(root, st, sid, menu, act[1])
+    if act[0] == "unshipped":
+        return "[yo] " + throw_menu(root, st, 0, menu)
+    if act[0] == "commit":
+        return discard(root, st, sid, menu, act[1], commit=True)
+    items, n = throw_items(root, st), act[1]
+    if act[0] == "throw" and n + 1 < len(items):
+        return "[yo] Noted; nothing is thrown away yet. " + throw_menu(root, st, n + 1, menu)
+    ids = [i for t in items[:n + (act[0] == "throw")] for i in t["ids"]]
+    edit = spec_edit(root)
+    if edit:   # shown before anything takes effect
         more = len(edit) - SPEC_DIFF_LINES
         shown = "\n".join(edit[:SPEC_DIFF_LINES]) + (f"\n… {more} more lines (git diff SPEC.md shows all)" if more > 0 else "")
-        out.append({"question": f"SPEC.md has changes of yours that are not committed:\n{shown}\nCommit them first? What they say is kept.",
-                    "header": "SPEC.md edit", "multiSelect": False,
-                    "options": yn("Commit SPEC.md as it stands, then go on", "Change nothing at all")})
-    return out
+        return "[yo] Nothing is thrown away yet. " + ask_menu(root, st, "yo-rejected", f"SPEC.md has changes of yours that are not committed:\n{shown}\nCommit them, then throw away {', '.join(ids)}?",
+                                                              "SPEC.md edit", [("Go back, throw nothing away", "SPEC.md and all the work stay as they are.", ["back"]),
+                                                                               ("Commit them and go on", "They get a commit of their own, and what they say is kept.", ["commit", ids])],
+                                                              prompt=menu["prompt"], reason=menu["reason"], proof=menu["proof"])
+    return discard(root, st, sid, menu, ids)
 
 
 def approval_commit(root, cid):
@@ -3156,48 +3676,61 @@ def revert_approvals(root, ids):
 
 
 def mark_dropped(root, st, ids, reason):
-    """The human threw these away: off the queue and no longer ready to ship. Folders, branches and outputs are kept."""
+    """The human threw these away: off the queue and no longer ready to ship. Folders, branches and outputs are kept, and an older
+    build that a dropped one had replaced is ready to ship again. Returns (what was stopped, tasks for Claude to stop)."""
+    said, tasks = [], []
+    b = entry(st, "yo-build")
+    if b and b["id"] in ids:   # an unfinished build ends first, with its run, as /yo-stop would end it
+        said, tasks = stop_thing(root, st, {"kind": "build", "id": b["id"]})
+        said = [s.replace("marked failed, and still queued", "it is thrown away").replace(" Next: /yo-build goes on with it.", "") for s in said]
+    kept = [t for t in throw_items(root, st) if t["status"] in ("built", "superseded") and t["id"] not in ids]   # newest first
     for i in ids:
         set_meta(root, i, status="dropped")
         with open(item_path(root, i), "a") as f:
             f.write(f"\n## Dropped · {stamp()}\nThrown away unshipped (/yo-rejected). Its folder, branch and outputs are kept.\n"
                     f"{quote(reason) if reason else '> (no reason given)'}\n")
     st["to_build"] = [b for b in st["to_build"] if b not in ids]
-    if st.get("candidate") in ids:
-        st["candidate"] = None
+    st["candidate"], again = None, []
+    has = lambda a, br: git(root, "merge-base", "--is-ancestor", a, br).returncode == 0
+    for t in kept:
+        i = t["id"]
+        tip = git(root, "rev-parse", "--verify", "-q", f"refs/heads/build/{i}").stdout.strip()
+        if not (Path(root) / ".git").exists():
+            whole = True
+        else:
+            gone = [c for c in (read_fm(item_path(root, x))[0].get("commit") for x in ids) if c]
+            whole = bool(tip) and not any(has(c, tip) for c in gone)
+        if whole:
+            st["candidate"] = i
+            for x in t["ids"]:
+                set_meta(root, x, status="built")
+            break   # what is older is held by this one
+        for x in t["ids"]:   # its build is gone, or holds the code of one thrown away: it is built again
+            set_meta(root, x, status="approved")
+        again.insert(0, i)
+    st["to_build"] = again + st["to_build"]
+    return said, tasks
 
 
-def discard(root, st, sid, ask, answers):
-    """The human answered: throw the unshipped work away, or change nothing. Returns what Claude is told."""
-    ids, qs = ask["ids"], ask["questions"]
-    st["discard_ask"] = None
-    save(root, st)
+def what_is_left(root, st):
+    ready = [i for i in st["to_build"]]
+    return ((f"Ready to ship: {named_changes(root, [st['candidate']])}, with no new build. " if st.get("candidate") else "Nothing is ready to ship. ")
+            + (f"Still to build: {named_changes(root, ready)}." if ready else "Nothing is left to build."))
 
-    def nothing(why):
-        thread_yo(root, st, f"/yo-rejected changed nothing: {why}.")
-        log(root, sid, "yo-rejected", None, "kept", "nothing thrown away")
-        begin_turn(root, st)
-        save(root, st)
-        return f"[yo] Nothing was changed: {why}. Say that in plain words and do nothing else."
 
-    if answers.get(qs[0]["question"]) != "Yes":
-        return nothing("the answer was not a Yes, so the unshipped work stays as it is")
-    if len(qs) > 1 and answers.get(qs[1]["question"]) != "Yes":
-        return nothing("SPEC.md has changes of yours that are not committed and they were not to be committed; nothing is thrown "
-                       "away until they are committed or undone")
-    if unshipped(root, st) != ids or spec_sha(root) != ask["spec"] or long_running(st):
-        return nothing("the work or SPEC.md changed after the question was asked; /yo-rejected asks again")
+def discard(root, st, sid, menu, ids, commit=False):
+    """The last choice is made: throw the chosen changes away, all together. Returns what Claude is told."""
     committed = ""
-    if len(qs) > 1:
+    if commit:
         git(root, "add", "SPEC.md")
         c = git(root, "commit", "-q", "-m", "spec: your edit of SPEC.md, committed before /yo-rejected", "--", "SPEC.md")
         if c.returncode:
-            return nothing(f"SPEC.md could not be committed ({oneline(c.stderr or c.stdout, 200)})")
+            return f"[yo] Nothing was thrown away: SPEC.md could not be committed ({oneline(c.stderr or c.stdout, 200)}). Say that in plain words and do nothing else. " + REPLY_ORDER
         committed = " Your edit of SPEC.md is committed on its own."
     ok, clash = revert_approvals(root, ids)
     if not ok:
-        return discard_by_proposal(root, st, sid, ask, clash) + committed
-    mark_dropped(root, st, ids, ask["reason"])
+        return discard_by_proposal(root, st, sid, menu, ids, clash) + committed
+    said, tasks = mark_dropped(root, st, ids, menu["reason"])
     save(root, st)
     for i in ids:
         log(root, sid, "yo-rejected", i, "dropped", "unshipped work thrown away")
@@ -3205,29 +3738,36 @@ def discard(root, st, sid, ask, answers):
     make_index(root)
     write_proposed(root, st)
     write_mirror(root)
-    thread_yo(root, st, f"Yes: {', '.join(ids)} thrown away, unshipped.")
+    prop = st.get("proposal")
+    stale = f" The proposal {prop} was drafted on the old text and no longer fits SPEC.md: /yo-propose revises it." if prop and approval_problem(root, st, prop)[0] else ""
+    text = (f"Thrown away: {named_changes(root, ids)}. Their spec text is out of SPEC.md, in commits of its own; build folders, branches and outputs are kept."
+            + "".join(f" {s}" for s in said) + committed + f" {what_is_left(root, st)}{stale}")
+    menu_done(root, st, sid, menu, text, "dropped", ids[0])
     begin_turn(root, st)
     save(root, st)
-    return (f"[yo] Done, by the hook: {named_changes(root, ids)} are marked dropped, their spec text is taken out of SPEC.md and "
-            f"committed, and nothing is left to build or ready to ship. Build folders, branches and outputs are kept.{committed} "
-            "Say that in plain words and do nothing else; there is nothing to build.")
+    return f"[yo] Done, by the hook: {text}{task_note(tasks)} Say in plain words what was thrown away, what is left and what is ready to ship, and do nothing else. " + REPLY_ORDER
 
 
-def discard_by_proposal(root, st, sid, ask, clash):
-    """git cannot revert: nothing is dropped yet, and Claude drafts the spec without the unshipped work, in this turn."""
-    ids = ask["ids"]
+def discard_by_proposal(root, st, sid, menu, ids, clash):
+    """git cannot revert: nothing is dropped yet, and Claude drafts the spec without the chosen changes, in this turn."""
+    head = (f"[yo] git cannot revert the approvals, so nothing is thrown away yet: {named_changes(root, ids)} stay as they are.\n"
+            f"The clashing text:\n{clash[:3000]}\n")
+    prop = st.get("proposal")
+    if prop:   # one proposal at a time, and the human chose to keep this one
+        log(root, sid, "yo-rejected", prop, "kept", "git cannot revert, and a proposal waits")
+        return head + (f"Name the clashing text to the human. Taking it out needs a proposal of its own, and {prop} is still waiting: say that /yo-approved or "
+                       "/yo-rejected settles that one first, and that /yo-rejected then drafts the other. Do nothing else. " + REPLY_ORDER)
     t = st.get("thread")
     if not (t and item_path(root, t) and item_path(root, t).exists()):
         t = mk(root, st, "T", "drop-unshipped-work", {}, f"## Yo · {stamp()}\n/yo-rejected: git cannot revert {', '.join(ids)}.\n")
         st["thread"] = t
-    st["drop_draft"] = {"ids": ids, "reason": ask["reason"]}
+    st["drop_draft"] = {"ids": ids, "reason": menu["reason"]}
+    st["held"] = [c for c in st["held"] if c["cmd"] != "yo-propose"]
     st["current"] = {"cmd": "yo-propose", "id": t, "awaiting": False}
     begin_turn(root, st)
     save(root, st)
     log(root, sid, "yo-rejected", t, "kept", "git cannot revert: a proposal is drafted")
-    return (f"[yo] git cannot revert the approvals, so nothing is thrown away yet: {named_changes(root, ids)} stay as they are.\n"
-            f"The clashing text:\n{clash[:3000]}\n"
-            f"Name the clashing text to the human and draft, in this same turn, a proposal whose spec is SPEC.md without what these "
+    return head + (f"Name the clashing text to the human and draft, in this same turn, a proposal whose spec is SPEC.md without what these "
             f"changes put in it (their diffs are in .yo/changes/), keeping what later approvals and edits say. Copy SPEC.md to "
             f".yo/threads/{t}/code/{t}-SPEC.txt, edit the copy (leave the Approvals list to the script), run "
             f"`.yo/scripts/yo new C --from {t} --title \"Drop the unshipped work\"` and `.yo/scripts/yo diff <C> <the copy>`. "
@@ -3237,44 +3777,33 @@ def discard_by_proposal(root, st, sid, ask, clash):
 
 
 def on_posttool(root, data):
-    """The human answered Claude Code's question prompt: the hook reads the choice and drops the builds itself."""
+    """The human answered a menu in Claude Code's question prompt: the hook reads the choice and carries it out itself."""
     st = load(root)
-    if st.get("off") or data.get("tool_name") != "AskUserQuestion":
+    menu = st.get("menu")
+    if st.get("off") or not menu or data.get("tool_name") != "AskUserQuestion" or (data.get("tool_input") or {}).get("questions") != menu["questions"]:
         return None
-    res = data.get("tool_response")
-    answers = (res if isinstance(res, dict) else {}).get("answers") or {}
-    throw = st.get("discard_ask")
-    if throw:
-        if (data.get("tool_input") or {}).get("questions") != throw["questions"]:
-            return None
-        note = discard(root, st, data.get("session_id"), throw, answers)
-        return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
-    ask = st.get("drop_ask")
-    if not ask:
-        return None
-    q = ask["question"]
-    if (data.get("tool_input") or {}).get("questions") != [q]:
-        return None
-    if answers.get(q["question"]) != "Yes":
-        note = "[yo] Not a Yes: draft nothing and revise nothing. Say in one line that the build stays stopped and queued, and that /yo-build continues it."
-        thread_yo(root, st, f"Asked about the stopped build {', '.join(ask['builds'])}: not a Yes, so it stays queued and nothing is drafted.")
-        log(root, data.get("session_id"), "yo-propose", st.get("thread"), "kept", "stopped build kept")
+    res, sid = data.get("tool_response"), data.get("session_id")
+    q = menu["questions"][0]["question"]
+    said = ((res if isinstance(res, dict) else {}).get("answers") or {}).get(q)
+    act, cmd = menu["acts"].get(said), menu["kind"]
+    st["menu"] = None
+    save(root, st)
+    if act and act[0] == "more":
+        note = "[yo] " + ask_menu(root, st, cmd, q, menu["questions"][0]["header"], [tuple(o) for o in act[1]],
+                                  **{k: v for k, v in menu.items() if k not in ("kind", "questions", "acts")})
+    elif act and act[0] != "back":
+        note = {"yo-stop": on_stop_choice, "yo-rejected": on_rejected_choice, "yo-exit": on_exit_choice}[cmd](root, st, sid, menu, act)
     else:
-        for b in ask["builds"]:
-            set_meta(root, b, status="dropped")
-            with open(item_path(root, b), "a") as f:
-                f.write(f"\n## Dropped · {stamp()}\nThe human gave this stopped build up for a new proposal (/yo-propose). "
-                        "Its folder, branch and outputs are kept.\n")
-            log(root, data.get("session_id"), "yo-propose", b, "dropped", "stopped build dropped")
-        st["to_build"] = [b for b in st["to_build"] if b not in ask["builds"]]
-        st["drop_ask"] = None
-        save(root, st)
-        make_index(root)
-        names = ", ".join(ask["builds"])
-        thread_yo(root, st, f"Yes: {names} dropped from the to-build queue.")
-        note = (f"[yo] Yes: {names} marked dropped and off the to-build queue (folder, branch and outputs kept; SPEC.md not touched). "
-                f"Now draft the proposal, in this turn. Say in your reply that {names} was dropped. When SPEC.md still holds text that "
-                "only a dropped change asked for (its diff is in its change file), say so in your reply.")
+        what = {"yo-stop": "nothing was stopped", "yo-rejected": "nothing was thrown away or rejected", "yo-exit": "Yo stays on"}[cmd]
+        thread_yo(root, st, f"/{cmd}: {what}.")
+        log(root, sid, cmd, None, "kept", what)
+        waits = ""
+        if cmd == "yo-rejected":
+            names = [item_name(root, t) + f", {t['state']}" for t in throw_items(root, st)] + ([f"the proposal {st['proposal']}"] if st["proposal"] else [])
+            waits = f" Name what still waits: {'; '.join(names)}." if names else ""
+        note = (f"[yo] The human went back: {what}. Say that in one plain line and do nothing else.{waits} " if act else
+                f"[yo] The human typed an answer instead of picking a choice" + (f": {oneline(str(said), 500)}" if said else "") + f". The menu is closed and {what}. Read it and answer it; "
+                f"never carry it out yourself. /{cmd} opens the menu again.{waits} ") + REPLY_ORDER
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}
 
 
@@ -3297,7 +3826,9 @@ def ship_done(root, st, vid, rollback_of=None):
                 f.write(f"\n## Rolled back · {stamp()}\nThe shipped version went back to {L(vid)}.\n")
     st["live"] = vid
     if not rollback_of:
-        st["candidate"] = None
+        if st["candidate"] == vid:   # a build that passed meanwhile stays ready to ship
+            st["candidate"] = None
+        set_meta(root, vid, retest="")
     st["record_open"] = [rollback_of or vid]   # Claude writes its record until this turn ends
     finished(st, "yo-ship")
     (Path(root) / WORK / "releasing.txt").unlink(missing_ok=True)
@@ -3311,10 +3842,9 @@ def ship_done(root, st, vid, rollback_of=None):
 
 def undo_first(root, st, vid):
     """The first release was taken back (ship.sh undo-first): nothing is live, and the change is ready to ship again."""
-    set_meta(root, vid, status="built")
+    ready_again(root, st, vid)
     if st["live"] == vid:
         st["live"] = None
-    st["candidate"] = vid
     st["record_open"] = [vid]
     finished(st, "yo-ship")
     save(root, st)
@@ -3352,6 +3882,8 @@ TRY_SECTIONS = ("Outcome (one line), What was done, Where things are (paths to t
                 "or re-run (commands), Cost and credentials needed (names of keys or accounts only, never their values), Key numbers")
 TRY_KEEP = ("Never remove the experiment's folder, its outputs folder or anything in them: experiments are kept. Experiment code is never "
             "merged. If you need the human for a login or a manual check, ask and stop; they answer with /yo-try and a sentence.")
+TRY_RUN = ("If a long run goes on after this turn, declare it before the turn ends and say so in your reply: `.yo/scripts/yo background "
+           "\"<label>\" \"<what it is>\" <process id>` (the label is one or two words).")
 TRY_END = ("The experiment stays open after this turn: never end it yourself. Only when the human says it is over: "
            "`.yo/scripts/yo finish {x} --outcome \"<one line>\"` (done) or `.yo/scripts/yo stop {x} --reason \"<why>\"` (stopped), "
            "then repeat back the outcome line. At the budget or kill criterion, say so and ask the human.")
@@ -3658,18 +4190,20 @@ def standing(root, st):
     """What applies now, in the order of the status line: (part, name or change, detail). The status line and the table of
     /yo-status are both made from this, so they never disagree."""
     out, busy = [], set()   # busy: a change shows once, so one that is worked on, failed or was stopped is not also ready
-    long, bg = long_running(st), bg_alive(root, st)   # bg_alive first: a run that is gone leaves its command waiting
-    if long:
-        busy.add(long["id"])
-        run = bg if bg and bg.get("change") == long["id"] else None
-        how = "run" if run else "working" if not long.get("awaiting") else (
-            "answered" if long["cmd"] == "yo-build" and pending_answers(root, long["id"]) else "waiting")
-        out.append(("build" if long["cmd"] == "yo-build" else "ship", long["id"], how))
-    cmds = {c["cmd"]: c for c in [st.get("current"), *(st.get("held") or [])] if c}
+    settle_runs(root, st)   # first: a run that is gone leaves its command waiting
+    for cmd in LONG:
+        c = entry(st, cmd)
+        if c:
+            busy.add(c["id"])
+            how = "run" if runs_of(st, cmd, c["id"]) else "working" if not c.get("awaiting") else (
+                "answered" if cmd == "yo-build" and pending_answers(root, c["id"]) else "waiting")
+            out.append(("build" if cmd == "yo-build" else "ship", c["id"], how))
+    cmds = {c["cmd"]: c for c in entries(st)}
     if "yo-propose" in cmds or "yo-rework" in cmds:
         out.append(("proposing", None, "yo-propose" if "yo-propose" in cmds else "yo-rework"))
-    if "yo-do" in cmds:
-        out.append(("job", cmds["yo-do"].get("job"), None))
+    ran = runs_of(st, "yo-do")
+    if "yo-do" in cmds or ran:
+        out.append(("job", cmds["yo-do"].get("job") if "yo-do" in cmds else ran[0]["change"], "run" if ran else None))
     if tests_alive(root, st):
         out.append(("testing", None, None))
     if st.get("proposal"):
@@ -3678,7 +4212,7 @@ def standing(root, st):
     if half:
         rel = releasing(root)
         cid = rel[1] if rel[0] == "rollback" else rel[0]
-        if not (long and long["cmd"] == "yo-ship"):
+        if "yo-ship" not in cmds:
             out.append(("half", cid, half))
         busy.add(cid)
     failed = [c for c in st["to_build"] if c not in busy and status_of(root, c) == "failed"]
@@ -3698,7 +4232,7 @@ def standing(root, st):
     if st.get("thread"):
         out.append(("thread", st["thread"], None))
     if st.get("try"):
-        out.append(("trying", st["try"], None))
+        out.append(("trying", st["try"], "run" if runs_of(st, "yo-try", st["try"]) else None))
     if st.get("live"):
         out.append(("shipped", st["live"], None))
     return out
@@ -3712,15 +4246,17 @@ def status_line(root, st):
     for what, i, how in standing(root, st):
         if what in ("build", "ship"):
             verb = what.capitalize()
-            label = run_label(st["bg"]) if how == "run" else ""
+            label = run_label(runs_of(st, f"yo-{what}")[0]) if how == "run" else ""
             parts.append(f"{verb} {i} needs you" if how == "waiting" else f"Ready to continue {i}" if how == "answered"
                          else f"{'Building' if what == 'build' else 'Shipping'} {i}" + (f": {label}" if label else ""))
         else:
-            parts.append({"proposing": "Proposing", "job": "Doing a job", "testing": "Testing setup",
+            label = run_label(runs_of(st, "yo-do" if what == "job" else "yo-try")[0]) if how == "run" else ""
+            with_run = f": {label}" if label else ""
+            parts.append({"proposing": "Proposing", "job": f"Doing a job{with_run}", "testing": "Testing setup",
                           "proposal": f"Proposal {i} waiting", "half": f"Ship {i} half done", "failed": f"Build {i} failed",
                           "stopped": f"Build {i} stopped", "missing": "Not set up", "stale": "Setup out of date",
                           "to-ship": f"Ready to ship {i}", "to-build": f"Ready to build {', '.join(i or [])}" if what == "to-build" else "",
-                          "thread": i, "trying": f"Trying {i}", "shipped": f"Shipped {i}"}[what])
+                          "thread": i, "trying": f"Trying {i}{with_run}", "shipped": f"Shipped {i}"}[what])
     n = sum(gap_counts(root)[0].values())
     if n:
         parts.append(f"{n} spec gap{'' if n == 1 else 's'}")
@@ -3742,23 +4278,21 @@ def accepts(root, st, name, args=""):
         return False
     if name in ("yo-try", "yo-park"):
         return bool(args)
-    if st["current"] and st["current"]["cmd"] == "yo" and not st["current"].get("paused"):
-        take_back(st)
-    while st["current"] and st["current"]["cmd"] in ONE_TURN:
-        take_back(st)
-    cur = st["current"]
-    half = half_release(root)
-    going_on = bool(cur and cur["cmd"] == name)
-    if name in LONG and not going_on and not (name == "yo-ship" and (not st["candidate"] or half)) and release_state(root) != "ok":
+    if name == "yo-do" and runs_of(st, "yo-do"):
         return False
-    if cur and not (waiting_for_human(st) and (name in ("yo-propose", "yo-approved") or (name == "yo-rejected" and st["proposal"]))):
-        return going_on and bool(args or (name == "yo-build" and pending_answers(root, cur["id"])))
+    half, cur = half_release(root), entry(st, name) if name in LONG else None
+    if name in LONG and not cur and not (name == "yo-ship" and (not st["candidate"] or half)) and release_state(root) != "ok":
+        return False
+    if cur:
+        return bool(args or (name == "yo-build" and pending_answers(root, cur["id"])))
+    if refused_beside(root, st, name):
+        return False
     if name == "yo-propose":
         return bool(st["thread"] or (args and release_state(root) != "missing"))
     if name == "yo-approved":
         return bool(st["proposal"]) and not args and not approval_problem(root, st, st["proposal"])[0]
     if name == "yo-rejected":
-        return bool(st["proposal"] or (not half and unshipped(root, st)))
+        return bool(st["proposal"] or (not throw_refused(root, st) and unshipped(root, st)))
     if name == "yo-build":
         return bool(re.match(r"fix\s*:\s*.", args) if args else st["to_build"])
     if name == "yo-ship":
@@ -3778,23 +4312,26 @@ def status_rows(root, st):
 
     def can(*cmds):   # "/yo-build fix: <defect>" is accepted or not as typed, with something in place of <...>
         return [c for c in cmds if accepts(root, st, c.split()[0][1:], " ".join(c.split()[1:]))]
+    def long_runs(cmd, ident=None):   # a row for each declared run, under the row of its command
+        for b in runs_of(st, cmd, ident):
+            label = run_label(b)
+            rows.append(("Long run", [f"{label}, since {since_text(b)}" if label else f"Since {since_text(b)}"]
+                         + ([b["what"]] if b["what"] != label else []), can("/yo-stop")))
     rows, first = [], st["to_build"][0] if st["to_build"] else None
     free = not long_running(st)   # while a build or ship is unfinished, /yo-build and /yo-ship speak to that one, not to another row
     for what, i, how in standing(root, st):
         if what in ("build", "ship"):
-            cmd, b = f"/yo-{what}", st.get("bg")
+            cmd = f"/yo-{what}"
             say = ("A long run is going on." if how == "run" else ("Being built." if what == "build" else "Being shipped.")
-                   if how == "working" else waiting_text(root, long_running(st)))
+                   if how == "working" else waiting_text(root, entry(st, cmd[1:])))
             rows.append((what.capitalize(), [change(i), say],
-                         can(*{"answered": [cmd], "waiting": [f"{cmd} <answer>"]}.get(how, [f"{cmd} <message>"]), "/yo-stop")))
-            if how == "run":
-                label = run_label(b)
-                rows.append(("Long run", [f"{label}, since {b['since']}" if label else f"Since {b['since']}"]
-                             + ([b["what"]] if b["what"] != label else []), can("/yo-stop")))
+                         can(*{"answered": [cmd], "waiting": [f"{cmd} <answer>"]}.get(how, [f"{cmd} <message>"]), "/yo-stop", *(["/yo-rejected"] if what == "build" else []))))
+            long_runs(cmd[1:])
         elif what == "proposing":
             rows.append(("Proposing", ["A proposal is being drafted." if how == "yo-propose" else "A rework is being drafted."], can("/yo-stop")))
         elif what == "job":
             rows.append(("Job", [i or "A job outside this project."], can("/yo-stop")))
+            long_runs("yo-do")
         elif what == "testing":
             rows.append(("Setup tests", [tests_text(root, st)], can("/yo-stop")))
         elif what == "proposal":
@@ -3808,17 +4345,18 @@ def status_rows(root, st):
             if not mine and free:
                 say.append(f"Its turn comes after {first}." if len(ids) == 1 else f"Their turn comes after {first}.")
             rows.append(("Build" if what != "to-build" else "Ready to build",
-                         [OneLine(f"{c}{kind_note(root, c)} {title_of(root, c)}") for c in ids] + say, can("/yo-build") if mine else []))
+                         [OneLine(f"{c}{kind_note(root, c)} {title_of(root, c)}") for c in ids] + say, can(*(["/yo-build"] if mine else []), "/yo-rejected")))
         elif what == "missing":
             rows.append(("Setup", ["Not set up."], can("/yo")))
         elif what == "stale":
             rows.append(("Setup", ["Out of date: a file it was learned from has changed."], can("/yo")))
         elif what == "to-ship":
-            rows.append(("Ready to ship", [change(i)], can("/yo-ship")))
+            rows.append(("Ready to ship", [change(i)], can("/yo-ship", "/yo-rejected")))
         elif what == "thread":
             rows.append(("Thread", [i], can("/yo", "/yo-propose")))
         elif what == "trying":
             rows.append(("Experiment", [i, OneLine(title_of(root, i))], can("/yo-try <text>")))
+            long_runs("yo-try", i)
         elif what == "shipped":
             rows.append(("Shipped", [change(i)], can("/yo-ship roll back") if free and not half_release(root) else []))
     kept = st.get("kept") or {}
@@ -4130,43 +4668,179 @@ def clear_tests(root, st, why):
     save(root, st)
 
 
-def kill_pid(pid):
-    if pid:
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
 
 
-def bg_alive(root, st):
-    """The declared background run of a build or release while its process lives, or None. One that is gone without
-    `background-done` is cleared, the way the setup tests are; the command is then unfinished again."""
-    b = st.get("bg")
-    if not b:
-        return None
-    try:
-        os.kill(b["pid"], 0)
-    except ProcessLookupError:
-        st["bg"] = None
-        c = long_running(st)
-        if c:
-            c["awaiting"] = not worker_running(st)
+
+def our_line():
+    """This process and every process above it: never ended by Yo."""
+    out, pid = set(), os.getpid()
+    ps = {}
+    for l in subprocess.run(["ps", "-eo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+        f = l.split()
+        if len(f) == 2:
+            ps[int(f[0])] = int(f[1])
+    while pid and pid > 1 and pid not in out:
+        out.add(pid)
+        pid = ps.get(pid, 0)
+    return out
+
+
+def family(pid):
+    """A process, the ones it started (theirs too), and the rest of its process group when it leads one."""
+    kids, group = {}, []
+    for l in subprocess.run(["ps", "-eo", "pid=,ppid=,pgid="], capture_output=True, text=True).stdout.splitlines():
+        f = l.split()
+        if len(f) == 3:
+            kids.setdefault(int(f[1]), []).append(int(f[0]))
+            if int(f[2]) == pid:
+                group.append(int(f[0]))
+    out, todo = [], [pid, *group]
+    while todo:
+        x = todo.pop(0)
+        if x not in out:
+            out.append(x)
+            todo += kids.get(x, [])
+    return out
+
+
+def end_run(b):
+    """End a declared run together with the processes it started: asked first, then by force. True when none of them is left."""
+    if not alive(b):
+        return True
+    ours, marks = our_line(), {}
+
+    def send(sig):
+        for x in family(b["pid"]):
+            if x not in ours:
+                marks.setdefault(x, process_mark(x))
+        for x, m in marks.items():
+            if m and process_mark(x) == m:
+                try:
+                    os.kill(x, sig)
+                except OSError:
+                    pass
+
+    def left():
+        return [x for x, m in marks.items() if m and process_mark(x) == m]
+    for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 1.0)):
+        send(sig)
+        end = time.time() + wait
+        while left() and time.time() < end:
+            time.sleep(0.05)
+        if not left():
+            return True
+    return False
+
+
+def since_text(b):
+    return b["since"] if b.get("day") in (None, today()) else f"{b['day']} {b['since']}"
+
+
+def end_runs(st, cmd, ident=None):
+    """End every declared run of a command and forget it. Returns one sentence for each."""
+    out = []
+    for b in runs_of(st, cmd, ident):
+        whose = {"yo-try": f" of the experiment {b['change']}", "yo-do": f" of the job {b['change']}"}.get(cmd, "")
+        lines = command_lines(b["pid"])   # its shell ends with it: never listed afterwards as something else that goes on
+        mine = [t["id"] for l in st.get("loose") or [] for t in l["tasks"] if is_shell_of(t["command"], lines)]
+        ended = end_run(b)
+        if ended:   # Claude Code still reports these: Claude is then told that the human ended them
+            st["cut"] = dict([*(st.get("cut") or {}).items(), *((i, b["what"]) for i in mine)][-20:])
+            st["hands"] = {i: h for i, h in (st.get("hands") or {}).items() if i not in mine}
+            for l in st.get("loose") or []:
+                l["tasks"] = [t for t in l["tasks"] if t["id"] not in mine]
+        out.append(f"Stopped the background run{whose} ({b['what']}, since {since_text(b)}). What it had written is left as it was." if ended else
+                   f"The background run{whose} ({b['what']}, process {b['pid']}) could not be ended: end it by hand.")
+    if cmd in SLOT and st.get(SLOT[cmd][0]) and ident in (None, st[SLOT[cmd][0]].get("change")):
+        st[SLOT[cmd][0]] = None
+    st["runs"] = [r for r in st.get("runs") or [] if not (r["cmd"] == cmd and ident in (None, r.get("change")))]
+    return out
+
+
+def job_over(root, st, job):
+    """A job whose turn has ended and whose last run is over is done."""
+    if job and not runs_of(st, "yo-do", job) and (entry(st, "yo-do") or {}).get("job") != job:
+        p = item_path(root, job)
+        if p and p.exists() and status_of(root, job) == "open":
+            set_meta(root, job, status="done")
+
+
+def settle_runs(root, st):
+    """Clear every declared run whose process is gone without `background-done`, the way the setup tests are. A build or ship is
+    then unfinished again; the end of an experiment's or a job's run is kept until Claude has said its result."""
+    changed = False
+    for cmd in LONG:
+        b = st.get(SLOT[cmd][0])
+        if b and not alive(b):
+            more = runs_of(st, cmd)
+            st[SLOT[cmd][0]] = more[0] if more else None
+            st["runs"] = [r for r in st["runs"] if not more or r is not more[0]]
+            c, changed = entry(st, cmd), True
+            if c:
+                c["awaiting"] = not (more or worker_running(st, cmd))
+    gone = [r for r in st.get("runs") or [] if not alive(r)]
+    if gone:
+        st["runs"], changed = [r for r in st["runs"] if r not in gone], True
+        for r in gone:
+            if r["cmd"] in ("yo-try", "yo-do"):
+                st["ended"] = (st.get("ended") or []) + [r]
+            if r["cmd"] == "yo-do":
+                job_over(root, st, r["change"])
+    if changed:
         save(root, st)
-        return None
-    except PermissionError:
-        pass
-    return b
+
+
+def ended_note(root, st):
+    """What Claude is told about runs of experiments and jobs that ended since it last spoke; told once."""
+    got = st.get("ended") or []
+    if not got:
+        return ""
+    st["ended"] = []
+    save(root, st)
+    return "\n" + " ".join(f"The declared run of the {'experiment' if r['cmd'] == 'yo-try' else 'job'} {r['change']} has ended ({r['label']}: {r['what']}, "
+                           f"since {since_text(r)}): look at what it wrote and say its result in this reply." for r in got)
+
+
+FOR = {"build": "yo-build", "ship": "yo-ship", "experiment": "yo-try", "job": "yo-do"}
+
+
+def take_for(a):
+    """The optional `--for build|ship|experiment|job` of `yo background` and `yo background-done`: (its command or None, the other words)."""
+    if "--for" not in a:
+        return None, a
+    n = a.index("--for")
+    cmd = FOR.get((a[n + 1:n + 2] or [""])[0])
+    if not cmd:
+        die("--for takes build, ship, experiment or job")
+    return cmd, a[:n] + a[n + 2:]
+
+
+def run_owner(st, cmd=None):
+    """Whose a declared run is, as (command, change or name): the command whose turn it is, else the unfinished build or ship,
+    else the open experiment."""
+    cur = st.get("current")
+    if not cmd and cur and not cur.get("paused") and cur["cmd"] in ("yo-try", "yo-do", *LONG):
+        cmd = cur["cmd"]
+    if not cmd:
+        cmd = (long_running(st) or {}).get("cmd") or ("yo-try" if st.get("try") else None)
+    if cmd in LONG:
+        return (cmd, entry(st, cmd)["id"]) if entry(st, cmd) else None
+    if cmd == "yo-try":
+        return (cmd, st["try"]) if st.get("try") else None
+    if cmd == "yo-do":
+        job = (entry(st, cmd) or st.get("last_turn") or {}).get("job")
+        return (cmd, job) if job else None
+    return None
 
 
 def cmd_background(root, a):
-    """`yo background "<label>" "<what it is>" <pid>`: Claude declares a long run of the unfinished build or release (SPEC section 6)."""
+    """`yo background "<label>" "<what it is>" <pid>`: Claude declares a long run of the build, ship, experiment or job it is working
+    on (SPEC section 6). `--for` names the command when it is not the one whose turn it is."""
     st = load(root)
-    c = long_running(st)
-    if not c:
-        print("No build or release is unfinished: there is nothing to declare a background run for.")
+    asked, a = take_for(a)
+    own = run_owner(st, asked)
+    if not own:
+        print("No build or release is unfinished and no experiment or job is open: there is nothing to declare a background run for.")
         return
     if len(a) != 3 or not a[2].isdigit() or int(a[2]) < 2 or not a[1].strip():
         print('Not declared. Give a label, what runs and its process id: .yo/scripts/yo background "<label>" "<what it is>" <process id>')
@@ -4177,29 +4851,60 @@ def cmd_background(root, a):
         print(f"Not declared: the label \"{label}\" can't be used, because {why}. It is one or two words, at most {LABEL_MAX} characters "
               "(for example \"carry-over check\"): the status line shows it. The full description goes after it, and /yo-status shows that.")
         return
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    b = {"change": own[1], "cmd": own[0], "label": label, "what": what, "pid": pid, "mark": process_mark(pid),
+         "since": time.strftime("%H:%M"), "day": today()}
+    if not alive(b):
         print(f"No process {pid} is running: start it first, in view, then declare it.")
         return
-    except PermissionError:
-        pass
-    st["bg"] = {"change": c["id"], "cmd": c["cmd"], "label": label, "what": what, "pid": pid, "since": time.strftime("%H:%M")}
-    c["awaiting"] = False
+    if pid in our_line():
+        print(f"Not declared: process {pid} is the shell or the Claude Code this command runs under, not the run. Start the run first, with & at its end, and declare the id that $! then holds.")
+        sys.exit(1)   # it fails, so that `yo background ... $$ && exec <the run>` never goes on as if it were declared
+    st["runs"] = [r for r in st["runs"] if r["pid"] != pid]
+    if own[0] in SLOT:
+        slot, c = SLOT[own[0]][0], entry(st, own[0])
+        if st.get(slot) and st[slot]["pid"] != pid and alive(st[slot]):   # a second one at the same time: the first stays known
+            st["runs"].append(st[slot])
+        st[slot], c["awaiting"] = b, False
+    else:
+        st["runs"].append(b)
     save(root, st)
-    print(f"Declared: {what} runs in the background since {st['bg']['since']}. /yo-status shows it, /yo-stop ends it. "
-          "Say the result in your next turn when it ends, then run .yo/scripts/yo background-done.")
+    print(f"Declared: {what} runs in the background since {b['since']}. /yo-status shows it, /yo-stop ends it. "
+          + ("" if own[0] in LONG else f"It belongs to the {'experiment' if own[0] == 'yo-try' else 'job'} {own[1]}, through any talk or other command, until it ends: say so in your reply. ")
+          + "Say the result in your next turn when it ends, then run .yo/scripts/yo background-done.")
 
 
-def cmd_background_done(root):
+def cmd_background_done(root, a=()):
+    """`yo background-done ["<label>"] [--for …]`: a declared run is over. With several going, the label says which."""
     st = load(root)
-    b = st.get("bg")
-    st["bg"] = None
-    c = long_running(st)
-    if c:
-        c["awaiting"] = not worker_running(st)
+    asked, a = take_for(list(a))
+    every = [b for b in [st.get("bg"), st.get("ship_bg"), *st["runs"]] if b]
+    got = [b for b in every if (not a or b.get("label") == " ".join(a[0].split())) and (not asked or b["cmd"] == asked)]
+    if len(got) > 1 and not a and not asked:
+        own = run_owner(st)
+        got = [b for b in got if own and (b["cmd"], b["change"]) == own] or got
+    if len(got) > 1:
+        print("Several declared runs are going: name one by its label, .yo/scripts/yo background-done \"<label>\". They are: "
+              + ", ".join(f"{b.get('label') or b['what']} ({b['change']})" for b in got))
+        return
+    if not got:
+        print("No background run was declared." if not every else "No declared run has that label. They are: " + ", ".join(b.get("label") or b["what"] for b in every))
+        return
+    b = got[0]
+    st["runs"] = [r for r in st["runs"] if r is not b]
+    if b["cmd"] in SLOT:
+        slot, c = SLOT[b["cmd"]][0], entry(st, b["cmd"])
+        if st.get(slot) is b:
+            more = [r for r in st["runs"] if r["cmd"] == b["cmd"] and alive(r)]
+            st[slot] = more[0] if more else None
+            st["runs"] = [r for r in st["runs"] if not more or r is not more[0]]
+        if c:
+            c["awaiting"] = not (bg_running(st, b["cmd"]) or worker_running(st, b["cmd"]))
+        save(root, st)
+        print(f"The background run ({b['what']}) is over: the command is unfinished again.")
+        return
     save(root, st)
-    print(f"The background run ({b['what']}) is over: the command is unfinished again." if b else "No background run was declared.")
+    job_over(root, st, b["change"] if b["cmd"] == "yo-do" else None)
+    print(f"The background run ({b['what']}) is over: {'the experiment stays open' if b['cmd'] == 'yo-try' else 'the job is done'}. Say its result in this reply.")
 
 
 def cmd_refresh_sources(root):
@@ -4367,14 +5072,103 @@ WORKER_GOES_ON = (" Its background worker is still going: pass on to it what the
                   "never start a second one beside it.")
 
 
+DECLARE = ("`.yo/scripts/yo background \"<label>\" \"<what it is>\" <process id>` (the label is one or two words). It then stays known until it "
+           "ends, and /yo-stop can end it.")
+
+
+def refused_beside(root, st, name):
+    """Why this command can't start beside the unfinished build or ship, and what to type; "" when it can (the table of section 7).
+    The hook and `accepts` both ask here, so /yo-status never lists a command that would be refused."""
+    build, ship = entry(st, "yo-build"), entry(st, "yo-ship")
+    half = half_release(root)
+    if name == "yo-build" and half and not (ship and working(st, ship)):
+        return f"/yo-build didn't run. {half}"
+    if ship and name in ("yo-build", "yo-approved"):
+        if working(st, ship):
+            why = "a build starts only when it has ended" if name == "yo-build" else "an approval waits until it ends, is stopped or needs you, because it changes the SPEC.md that ships"
+            return f"/{name} didn't run: /yo-ship {ship['id']} is still working, and {why}. /yo-ship with a sentence answers, redirects or stops it; /yo-stop ends it."
+        if name == "yo-build":
+            return f"/yo-build didn't run: /yo-ship {ship['id']} is waiting for you. Finish it with /yo-ship and your answer, or end it with /yo-stop, first."
+    if name == "yo-approved" and (ship or half) and (Path(root) / ".git").exists() and not current_branch(root):
+        return ("/yo-approved didn't run: the ship stopped while your folder was between branches, so the approval would be lost. "
+                "Say /yo-ship go on first; /yo-stop ends it.")
+    if name == "yo-ship" and build and not half and not (st["candidate"] and status_of(root, st["candidate"]) == "built"):
+        return (f"/yo-ship didn't run: nothing is ready to ship while /yo-build {build['id']} is {'still working' if working(st, build) else 'waiting for you'}. "
+                "A rollback waits until it has ended: /yo-build with a sentence goes on with it, and /yo-stop ends it.")
+    return ""
+
+
+MOVED = (" {mb} has new commits since the build of {c} was made, so it is brought up to date first: run `.yo/scripts/yo merge-main {c}`, which merges {mb} into the build "
+         "in its own folder, {tree}. Then run `.yo/scripts/ship.sh`: it runs the tests again on exactly what ships, and ships when they pass. Say in one line that {mb} had moved. "
+         "On a clash, resolve it in that folder, `git add` the files and run merge-main again; ask the human when it is a matter of choice. When the tests fail, "
+         "the script marks the build failed: nothing has shipped, and /yo-build goes on with it.")
+
+
+def main_moved(root, cid):
+    """The main branch, whatever its name, has commits this build does not hold."""
+    mb, br = f"refs/heads/{main_branch(root)}", f"refs/heads/build/{cid}"
+    if not (Path(root) / ".git").exists() or git(root, "rev-parse", "--verify", "-q", br).returncode:
+        return False
+    return git(root, "merge-base", "--is-ancestor", mb, br).returncode == 1
+
+
+def merge_main(root, st, cid):
+    """`yo merge-main C-n`: bring a tested build up to date with the main branch, in the build's own folder, before it ships.
+    Returns (problem, what to say)."""
+    if st.get("candidate") != cid or status_of(root, cid) != "built":
+        return f"{cid} is not the build that is ready to ship", ""
+    mb, tree = main_branch(root), build_tree(root, cid)
+    err = make_tree(root, cid)
+    if err:
+        return err, ""
+    merging = lambda: git(tree, "rev-parse", "--verify", "-q", "MERGE_HEAD").returncode == 0
+    if not merging() and not main_moved(root, cid):
+        return None, f"build/{cid} already holds {mb}: nothing to merge"
+    set_meta(root, cid, retest=git(root, "rev-parse", "--short", f"refs/heads/{mb}").stdout.strip())   # its tests are due again
+    if merging():
+        left = git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
+        if left:
+            return f"the merge still has conflicts in {', '.join(left)}: resolve them in {tree} and `git add` the files, then run this again", ""
+        r = git(tree, "commit", "-q", "--no-edit")
+    else:
+        r = git(tree, "merge", "--no-edit", "-m", f"build {cid}: bring in {mb}, which moved", f"refs/heads/{mb}")
+        if r.returncode and merging():
+            files = git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            return (f"{mb} and the build of {cid} clash in {', '.join(files)}. Resolve them in {tree} and `git add` the files, then run this again; ask the human when it is a "
+                    "matter of choice. Nothing has shipped"), ""
+    if r.returncode:
+        return r.stderr.strip() or r.stdout.strip() or "git could not merge", ""
+    set_meta(root, cid, commit=git(root, "rev-parse", "--short", f"build/{cid}").stdout.strip())
+    return None, f"merged {mb} into build/{cid}, in {tree}: now run .yo/scripts/ship.sh, which runs the tests again and ships when they pass"
+
+
+def tests_failed(root, st, cid):
+    """The tests failed in a ship. When the main branch had moved, it is the build that no longer fits: it is failed and built again
+    (SPEC section 6). Otherwise it stays ready to ship, as before. Returns what to say."""
+    if not read_fm(item_path(root, cid))[0].get("retest"):
+        return ""
+    meta = read_fm(item_path(root, cid))[0]
+    for x in [cid, *answers_in(meta)]:
+        set_meta(root, x, status="failed")
+    set_meta(root, cid, retest="")
+    if st.get("candidate") == cid:
+        st["candidate"] = None
+    if cid not in st["to_build"]:
+        st["to_build"].insert(0, cid)
+    finished(st, "yo-ship", cid)
+    st["record_open"] = [cid]
+    save(root, st)
+    return f"{main_branch(root)} had moved and the tests fail on the two together, so the build of {cid} is marked failed. Nothing has shipped; /yo-build goes on with it."
+
+
 def on_prompt_inner(root, data):
     prompt = (data.get("prompt") or "").strip()
     sid = data.get("session_id")
     st = load(root)
     settle_worker(root, st, sid)
+    settle_runs(root, st)
     m = re.match(r"/(?:yo:)?([A-Za-z][\w-]*)[ \t]*(.*)", prompt, re.S)
     name = m.group(1) if m else None
-    esc = name if name == "yo-exit" else None
     if data.get("transcript_path") and st.get("transcript") != data["transcript_path"]:
         st["transcript"] = data["transcript_path"]   # so `yo ship-done`, run by the script, can say what /clear saves
         save(root, st)
@@ -4390,7 +5184,7 @@ def on_prompt_inner(root, data):
             entered = ("Yo is now ON for the first time: `yo init` left it off. This is the first /yo, and the setup scan starts." if first else "Yo was OFF and is now ON.") + (
                 " SPEC.md changed while Yo was off: say so, and that the change goes through /yo and /yo-propose or is "
                 "reverted (git checkout SPEC.md)." if changed else "")
-        elif esc == "yo-exit":
+        elif name == "yo-exit":
             return block(st, "Yo is already off. Type /yo to turn it back on.", plain=True)
         elif name in ("yo-enter", "clauder-enter"):
             return block(st, f"/{name} is retired. Type /yo to turn Yo back on.", plain=True)
@@ -4400,12 +5194,44 @@ def on_prompt_inner(root, data):
         # Not a human message: Claude Code reports a finished background task (a sub-agent). Let it through.
         # If it arrives after a turn-scoped command ended, reopen that command so its final answer is the one kept.
         over = re.search(r"<task-id>\s*([^<\s]+)\s*</task-id>", prompt)
-        w = st.get("worker")
-        if over and w and over.group(1) in w["ids"]:   # that worker is over; the turn that starts now says what follows
-            w["ids"].remove(over.group(1))
-            st["worker"] = w if w["ids"] else None
+        tid = over.group(1) if over else None
+        for l in st.get("loose") or []:
+            l["tasks"] = [t for t in l["tasks"] if t["id"] != tid]
+        cut = (st.get("cut") or {}).pop(tid, None)
+        if cut:   # Yo ended it, at the human's word: nothing to go on with, and Claude is told why it ended
             save(root, st)
+            return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext":
+                    f"[yo] This background task ({cut}) was ended by the human's own /yo-stop; its exit code means nothing more. Say so in one line, unless you just did, "
+                    "and do nothing else about it: record nothing, start nothing. " + REPLY_ORDER}}
+        for cmd in LONG:
+            w = st.get(SLOT[cmd][1])
+            if w and tid in w["ids"]:   # that worker is over; the turn that starts now is its command's and says what follows
+                w["ids"].remove(tid)
+                st[SLOT[cmd][1]] = w if w["ids"] else None
+                cur = st.get("current")
+                menu_on = cur and cur["cmd"] in MENU_CMDS and not cur.get("paused")
+                if menu_on and not st.get("menu"):
+                    drop_entry(st, cur["cmd"])   # its choice is carried out: this same turn goes on as the build's or ship's
+                if entry(st, cmd) and not (menu_on and st.get("menu")):   # a question still open keeps its turn
+                    raise_up(st, cmd)
+                save(root, st)
+        h = (st.get("hands") or {}).pop(tid, None)
+        cur = st.get("current")
+        if h and cur and cur["cmd"] in ONE_TURN and not cur.get("paused"):   # it came in the middle of another command's turn, such as the
+            save(root, st)                                                 # /yo-stop that ended it: that turn stays what it is
+            return None
+        if h and (h["cmd"] != "yo-try" or st.get("try") == h["id"]):   # what a job or an experiment left going has ended: the turn is its own
+            if entry(st, h["cmd"]):
+                raise_up(st, h["cmd"]).pop("paused", None)
+            else:
+                put_aside(st)
+                st["current"] = {"cmd": h["cmd"], "id": h["id"], "awaiting": False, "job": h.get("job")}
+            begin_turn(root, st)
+            save(root, st)
+            log(root, sid, h["cmd"], h["id"], "continued", "background task finished")
+            return None
         lt = st.get("last_turn")
+        lt = lt if lt and lt["cmd"] not in MENU_CMDS else None
         cur = st["current"]
         if cur and cur["cmd"] in LONG and cur.pop("paused", None):
             save(root, st)   # its own background work finished: the build or release goes on
@@ -4435,29 +5261,9 @@ def on_prompt_inner(root, data):
         st["last_turn"] = st["record_open"] = None
         save(root, st)
     def hint():   # a refused message never leaves a build or release stuck (SPEC section 6)
-        c = long_running(st)
-        return f" /{c['cmd']} {c['id']} is unfinished: /{c['cmd']} <a sentence> goes on with it, and /yo-stop ends it." if c else ""
+        return "".join(f" /{c['cmd']} {c['id']} is {'unfinished' if working(st, c) else 'waiting for you'}: /{c['cmd']} <a sentence> goes on with it, and /yo-stop ends it."
+                       for c in entries(st) if c["cmd"] in LONG)
 
-    if esc == "yo-exit":
-        stack = [c for c in [st["current"], *reversed(st.get("held") or [])] if c and c["cmd"] != "yo-try"]   # an experiment stays open
-        cur = long_running(st) or (stack[0] if stack else None)
-        cleared = ""
-        st["held"], st["worker"] = [], None
-        if st["current"] and st["current"]["cmd"] == "yo-try":
-            st["current"] = None
-        if cur:   # a command left as running (a crashed session) must not trap the project: exit clears it
-            final = {"yo-build": "failed"}.get(cur["cmd"])
-            if final and item_path(root, cur["id"]) and item_path(root, cur["id"]).exists():
-                set_meta(root, cur["id"], status=final)
-            st["current"] = None
-            cleared = f" /{cur['cmd']} {cur['id']} was still running; I cleared it" + (f" and marked it {final}." if final else ".")
-        half = half_release(root)   # never left without a next step (SPEC section 6), and /yo-ship needs Yo on
-        if half:
-            cleared += f" {half} Type /yo first to turn Yo back on."
-        st["off"] = {"since": datetime.datetime.now().isoformat(timespec="seconds"), "spec_sha": spec_sha(root)}
-        save(root, st)
-        log(root, sid, esc, None, "off", prompt)
-        return block(st, "Yo is OFF. Your messages go to Claude as they are and nothing is enforced. Type /yo to turn it back on." + cleared, ok=True, plain=True)
     if not m:
         log(root, sid, "-", None, "rejected", prompt)
         return block(st, "I didn't run that: a message has to start with a command. Begin with " + CMD_LIST + "." + hint())
@@ -4472,9 +5278,15 @@ def on_prompt_inner(root, data):
         log(root, sid, name, None, "rejected", prompt)
         return block(st, f"/{name} isn't a Yo command, so I didn't run it. Try " + CMD_LIST + "." + hint())
     cur = st["current"]
-    if st.get("drop_ask") or st.get("discard_ask") or st.get("drop_draft"):   # a new message: an unanswered question is over, and it dropped nothing
-        st["drop_ask"] = st["discard_ask"] = st["drop_draft"] = None
+    for old in ("drop_ask", "discard_ask"):   # the questions of an earlier Yo
+        st.pop(old, None)
+    if st.get("menu") or st.get("drop_draft"):   # a new message: an unanswered menu is over, and it changed nothing
+        st["menu"] = st["drop_draft"] = None
         save(root, st)
+    if cur and cur["cmd"] in MENU_CMDS:   # its Stop never came
+        take_back(st)
+        save(root, st)
+        cur = st["current"]
 
     def reject(msg):
         log(root, sid, name, None, "rejected", prompt)
@@ -4485,34 +5297,58 @@ def on_prompt_inner(root, data):
         out = block(st, status_text(root, st, markdown=config(root).get("relay") is True), ok=True, warn=False)   # the table has the warnings
         return {**out, "_record": status_record(root, load(root))}
 
-    if name == "yo-stop":   # always a way out, carried out by the hook alone
-        log(root, sid, name, (cur or {}).get("id"), "stopped" if cur else "accepted", prompt)
-        return block(st, stop_all(root, st), ok=True)
+    if name in ("yo-stop", "yo-exit"):   # always a way out: a menu, or with `now` the hook alone
+        now = args.lower() == "now"
+        ts = things(root, st) if name == "yo-stop" else under_way(root, st)
+        if name == "yo-exit" and (now or not ts):
+            return block(st, turn_off(root, st, sid, prompt)[0], ok=True, plain=True)
+        if name == "yo-stop" and (now or not ts):
+            log(root, sid, name, (cur or {}).get("id"), "stopped" if ts else "accepted", prompt)
+            return block(st, stop_all(root, st)[0], ok=True)
+        log(root, sid, name, None, "menu", "asked: " + prompt)
+        note, got = "", None
+        if name == "yo-stop" and args:
+            got = narrow(ts, args)
+            note = "" if got and len(got) == len(ts) else f"\"{oneline(args, 80)}\": " if got else f"Nothing that runs is called \"{oneline(args, 80)}\". "
+            ts = got or ts
+        menu_turn(root, st, name)
+        ask = stop_menu(root, st, ts, note, prompt, some=bool(note and got)) if name == "yo-stop" else exit_menu(root, st, ts, prompt)
+        if note and got:
+            st["menu"]["narrowed"] = True
+            save(root, st)
+        return context("[yo] " + ask + REPLY_ORDER + " Do not end with a status line.")
 
     tg = tests_gate(root, st, name)   # the setup tests run: what waits for them (SPEC section 7)
     if tg:
         return reject(tg)
+
+    if name == "yo-do" and args and runs_of(st, "yo-do"):   # before the unfinished job would be dropped
+        b = runs_of(st, "yo-do")[0]
+        write_job(root, job_name(root, args), args, None, "refused")
+        return reject(f"/yo-do didn't run: the job {b['change']} still has a run going ({b['label']}: {b['what']}, since {since_text(b)}). "
+                      "Wait until it ends, or end it with /yo-stop.")
 
     # a new message means the last turn is over, even if its Stop never came. A talk is then done
     if cur and cur["cmd"] == "yo" and not cur.get("paused"):
         st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": None}
         take_back(st)
     cur = st["current"]
-    if name in ("yo", "yo-try", "yo-park"):   # these never replace an unfinished command (SPEC section 6)
-        if cur and cur["cmd"] in ONE_TURN:
+    if name in ("yo", "yo-try", "yo-park", "yo-rejected"):   # these never replace an unfinished command (SPEC section 6)
+        if cur and cur["cmd"] in ONE_TURN and name != "yo-rejected":   # its menu puts it aside; a refusal leaves it as it is
             cur["paused"] = True
     else:   # any other command drops an unfinished proposal, experiment turn or job; a build or release stays
         while st["current"] and st["current"]["cmd"] in ONE_TURN:
             c = st["current"]
             job = c.get("job")
-            if job and item_path(root, job) and item_path(root, job).exists() and status_of(root, job) == "open":
+            if job and item_path(root, job) and item_path(root, job).exists() and status_of(root, job) == "open" and not runs_of(st, "yo-do", job):
                 set_meta(root, job, status="stopped")
             if c["cmd"] != "yo-try":
                 st["last_turn"] = {"cmd": c["cmd"], "id": c["id"], "job": job}
             take_back(st)
         cur = st["current"]
     save(root, st)
-    continuing = bool(cur and name == cur["cmd"] and name in LONG)
+    build, ship = entry(st, "yo-build"), entry(st, "yo-ship")
+    continuing = bool(name in LONG and entry(st, name))
     if name in ("yo-build", "yo-ship") and not continuing and not (name == "yo-ship" and (not st["candidate"] or half_release(root))):
         rs = release_state(root)
         if rs != "ok":
@@ -4540,7 +5376,7 @@ def on_prompt_inner(root, data):
             save(root, st)
             log(root, sid, name, x, "continued", prompt)
             return context(f"[yo] Experiment {x} is open: this message continues it (recorded in .yo/try/{x}/{x}.md). Read its "
-                           f"files if you need to. Work in {try_tree(root, x)} (outputs in {origin_out(root, 'try-' + x)}). {TRY_KEEP} {TRY_END.format(x=x)} If the message "
+                           f"files if you need to. Work in {try_tree(root, x)} (outputs in {origin_out(root, 'try-' + x)}). {TRY_KEEP} {TRY_RUN} {TRY_END.format(x=x)} If the message "
                            f"plainly asks for something unrelated to {x}, ask whether to end {x} first, and do nothing else."
                            + related_line(root, x, args))
         st["try_msg"] = args
@@ -4557,11 +5393,14 @@ def on_prompt_inner(root, data):
                        f".yo/try/<name>/<name>.md, and work in its own folder, which try-new makes outside the project (beside it, in <project>-yo-trees/try/<name>, with its outputs in <project>-yo-out/try-<name>). "
                        f"When the idea concerns the product, make that folder a worktree of it: `git worktree add --detach <folder>` then `.yo/scripts/yo try-links <name>`; otherwise a standalone repository or a plain folder. Write "
                        f".yo/try/<name>/<name>-result.md with these sections: {TRY_SECTIONS}; a resumed one appends under a dated "
-                       f"heading. {TRY_KEEP} {TRY_END.format(x='<name>')}" + related_line(root, None, args))
+                       f"heading. {TRY_KEEP} {TRY_RUN} {TRY_END.format(x='<name>')}" + related_line(root, None, args))
     # an unfinished build or release owns the session, except for talk, parking and experiments
-    answering = waiting_for_human(st) and (name in ("yo-propose", "yo-approved") or (name == "yo-rejected" and st["proposal"]))
-    if cur and name not in ("yo", "yo-park") and not answering:   # a waiting build is answered by a proposal (C-116)
+    if continuing or refused_beside(root, st, name):
         if continuing:
+            cur = raise_up(st, name)
+            if name == "yo-ship" and status_of(root, cur["id"]) == "superseded" and st["candidate"] and not half_release(root):
+                args += f"\n(Yo: {cur['id']} was replaced meanwhile by {st['candidate']}, which holds its work, so {st['candidate']} is what ships now. Say so first.)"
+                cur["id"] = st["candidate"]
             i, p = cur["id"], item_path(root, cur["id"])
             got = pending_answers(root, i) if name == "yo-build" else []
             if not args and not got:
@@ -4577,7 +5416,7 @@ def on_prompt_inner(root, data):
                     f.write(f"\n## Human · {stamp()} (reply)\n{quote(args)}\n")
             cur["awaiting"] = False
             cur.pop("paused", None)
-            if worker_running(st):
+            if worker_running(st, name):
                 told += WORKER_GOES_ON
             begin_turn(root, st)
             save(root, st)
@@ -4591,15 +5430,7 @@ def on_prompt_inner(root, data):
                            f"Say in one line what you understood; if it is unclear, ask one question and do nothing. "
                            f"Before a ship or a rollback that the sentence asks for, ask the human to confirm. "
                            f"Reply recorded in {p.relative_to(root)}. Do not print a status line.")
-        if cur.get("awaiting"):
-            return reject(f"/{cur['cmd']} {cur['id']} is waiting for you. Say /{cur['cmd']} again with your answer, "
-                          f"or tell it to stop. /yo-stop ends it at once. /yo, /yo-try, /yo-park and /yo-status work meanwhile"
-                          + (", and /yo-propose, /yo-approved and /yo-rejected for a proposal." if cur["cmd"] == "yo-build" else "."))
-        if name == "yo-do" and args:
-            write_job(root, job_name(root, args), args, None, "refused")
-        return reject(f"/{name} didn't run: /{cur['cmd']} {cur['id']} is still working. "
-                      f"/{cur['cmd']} with a sentence answers, redirects or stops it; /yo, /yo-try, /yo-park and /yo-status "
-                      f"work meanwhile. If it is stuck, /yo-stop ends it.")
+        return reject(refused_beside(root, st, name))
 
     if name == "yo-park":
         mm = re.match(r"(spec|try|defect)\s*:\s*(.*)", args, re.S)
@@ -4623,6 +5454,7 @@ def on_prompt_inner(root, data):
             with open(item_path(root, t), "a") as f:
                 f.write(f"\n## Human · {stamp()} (/yo-do)\n{quote(args)}\nLinks: {L(job)} {cmd_link(root, name)}\n")
         scratch = os.path.join(tempfile.gettempdir(), job)
+        put_aside(st)   # it runs beside a build or ship, which it never touches
         st["current"] = {"cmd": name, "id": t, "awaiting": False, "job": job}
         begin_turn(root, st)
         save(root, st)
@@ -4632,6 +5464,7 @@ def on_prompt_inner(root, data):
                        f"the yes. Anything beyond the list: report it, do not do it. Scratch work goes in {scratch}/. Never write to "
                        f"this project ({root}), its .git included: pushing this project is part of a ship, which /yo-ship runs, and changing "
                        f"it goes through /yo-propose. Never touch a protected path. Never edit SPEC.md, the product or Yo's records. "
+                       f"If a long run goes on after this turn, declare it before the turn ends and say so in your reply: {DECLARE} "
                        f"Do not end with a status line." + related_line(root, t, args))
 
     if name == "yo":
@@ -4710,23 +5543,24 @@ def on_prompt_inner(root, data):
                        f"never touch it, fail it or stop it. When this proposal answers that question, add `--answers {b}` to `yo new C` "
                        f"(or to `yo revise`), and say in the reply that it answers {b} and that after /yo-approved a bare /yo-build goes on "
                        f"with it. When it is about something else, leave `--answers` out: it gets a build of its own, and {b} still waits.")
+        else:
+            busy = [c for c in entries(st) if c["cmd"] in LONG]
+            for c in busy:
+                kind = "build" if c["cmd"] == "yo-build" else "ship"
+                resume += (f" The {kind} of {c['id']} is unfinished and goes on beside this: never touch it, change it or stop it. "
+                           + ("Once approved, this change queues behind it as a build of its own. " if kind == "build" else
+                              "/yo-approved waits while the ship is working; when the ship needs the human, a proposal that corrects a wrong step can be approved, and /yo-ship then goes on with it. "))
         put_aside(st)
         st["current"] = {"cmd": name, "id": t, "awaiting": False, "msg": bool(args) and not opened}
         begin_turn(root, st)
         save(root, st)
         log(root, sid, name, t, "accepted", prompt)
-        gone = stopped_builds(root, st)
-        first = ""
-        if gone:
-            q = drop_question(root, gone)
-            st["drop_ask"] = {"builds": gone, "question": q}
-            save(root, st)
-            first = ("FIRST, before you draft, revise or write anything: a stopped build is queued. Ask the human with the "
-                     "AskUserQuestion tool, exactly this input and nothing else: " + json.dumps({"questions": [q]}, ensure_ascii=False)
-                     + ". The hook reads the answer and does the dropping itself; do what it then says. If the question is closed "
-                     "without an answer, or the tool is not available, draft nothing and say the build stays stopped and queued. "
-                     "After a Yes: ")
-        return context(f"[yo] {first}Draft one proposal from open thread {t} (.yo/threads/{t}/{t}.md).{resume} "
+        gone = [b for b in stopped_builds(root, st) if b != (entry(st, "yo-build") or {}).get("id")]
+        if gone:   # no obstacle: nothing is asked about it and nothing is dropped
+            them = "it" if len(gone) == 1 else "them"
+            resume += (f" A stopped build is queued: {named_changes(root, gone)}. Draft at once and ask nothing about {them}. Say in one line of the reply that "
+                       f"{'it is' if them == 'it' else 'they are'} still queued, that /yo-build goes on with {them} and that /yo-rejected throws {them} away.")
+        return context(f"[yo] Draft one proposal from open thread {t} (.yo/threads/{t}/{t}.md).{resume} "
                        + (FROM_TEXT.format(t=t) + " " if opened else "") + f"Copy SPEC.md to "
                        f".yo/threads/{t}/code/{t}-SPEC.txt, edit the copy, then run "
                        f"`.yo/scripts/yo new C --from {t} --title \"<intent, one line>\"` and `.yo/scripts/yo diff <C> <the copy>`. "
@@ -4754,6 +5588,7 @@ def on_prompt_inner(root, data):
     if name == "yo-rework":
         if not args:
             return reject("Say what to rework and why: /yo-rework <what and why>. It changes how the product is built, never what it does.")
+        put_aside(st)
         st["current"] = {"cmd": name, "id": None, "awaiting": False, "msg": True}
         begin_turn(root, st)
         save(root, st)
@@ -4769,38 +5604,15 @@ def on_prompt_inner(root, data):
                        + REPLY_ORDER + " Do not end with a status line." + related_line(root, None, args))
 
     if name == "yo-rejected":
-        prop = st["proposal"]
-        if not prop:   # no proposal waiting: throw away everything not shipped, after one confirmation
-            half = half_release(root)
-            if half:
-                return reject(f"/yo-rejected didn't run. {half}")
-            ids = unshipped(root, st)
-            if not ids:
+        if not st["proposal"]:
+            why = throw_refused(root, st)
+            if why:
+                return reject(f"/yo-rejected didn't run. {why}")
+            if not unshipped(root, st):
                 return reject("Nothing to reject: there is no live proposal and no unshipped work. /yo-propose makes a proposal.")
-            qs = discard_questions(root, ids, spec_edit(root))
-            st["discard_ask"] = {"ids": ids, "questions": qs, "reason": args.strip(), "spec": spec_sha(root)}
-            st["current"] = {"cmd": name, "id": None, "awaiting": False}
-            begin_turn(root, st)
-            save(root, st)
-            log(root, sid, name, None, "accepted", prompt)
-            return context("[yo] No proposal is waiting, so /yo-rejected throws away everything not shipped, once the human confirms. "
-                           "Ask with the AskUserQuestion tool, exactly this input and nothing else: "
-                           + json.dumps({"questions": qs}, ensure_ascii=False)
-                           + ". The hook reads the answer and does all of it itself (no build, and no git command or file edit by you); "
-                           "do what it then says. If the question is closed without an answer, or the tool is not available, say "
-                           "nothing was changed. " + REPLY_ORDER + " Do not end with a status line.")
-        reason = args.strip()
-        p = item_path(root, prop)
-        meta, body = read_fm(p)
-        meta["status"] = "rejected"
-        write_fm(p, meta, body + f"\n## Rejected · {stamp()}\n{quote(reason) if reason else '> (no reason given)'}\n")
-        st["proposal"] = None
-        save(root, st)
-        write_proposed(root, st)
-        log(root, sid, name, prop, "proposal rejected", prompt)
-        t = st["thread"]
-        return block(st, f"Rejected {prop}. " + ("The thread is still open: revise it with /yo, then /yo-propose again."
-                                                 if t else "No thread is open; /yo starts one."), ok=True)
+        log(root, sid, name, st["proposal"], "menu", "asked: " + prompt)
+        menu_turn(root, st, name)
+        return context("[yo] " + rejected_menu(root, st, args, prompt) + REPLY_ORDER + " Do not end with a status line.")
 
     if name == "yo-approved":
         prop = st["proposal"]
@@ -4814,7 +5626,14 @@ def on_prompt_inner(root, data):
             return reject(info)
         write_proposed(root, load(root))
         ans = read_fm(item_path(root, prop))[0].get("answers")
-        nxt = "" if status_of(root, prop) == "done" else f"\nNext: /yo-build goes on with {ans}." if ans else "\nNext: /yo-build when you want it built."
+        s2 = load(root)
+        if s2.get("current") and s2.get("baseline"):   # the approval is the human's, not a write of the turn it came in
+            b2, h2 = s2["baseline"], git(root, "rev-parse", "HEAD")
+            b2["head"] = h2.stdout.strip() if h2.returncode == 0 else b2["head"]
+            b2["dirty"].pop("SPEC.md", None)
+            save(root, s2)
+        busy = entry(s2, "yo-build")
+        nxt = "" if status_of(root, prop) == "done" else f"\nIt queues behind the build of {busy['id']}, which {'goes on' if working(s2, busy) else 'still waits for your answer'}. Next: /yo-build once that has ended." if busy and not ans else f"\nNext: /yo-build goes on with {ans}." if ans else "\nNext: /yo-build when you want it built."
         b = block(st, f"Approved {prop}. {info}{nxt}{clear_line(st)}", ok=True)
         if load(root).get("tests"):   # the setup tests run in view: the turn goes to Claude after the result (SPEC section 10)
             return tests_turn(b)
@@ -4861,6 +5680,7 @@ def on_prompt_inner(root, data):
                 f.write(f"\n## Build · {stamp()}\n")
         resume = resume_note(root, st, sid)
         close_open_thread(root, st, name, b)
+        put_aside(st)
         st["current"] = {"cmd": name, "id": b, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -4900,9 +5720,9 @@ def on_prompt_inner(root, data):
                 options.append(f"this is Yo itself, so this ship carries a version number: {number} unless the sentence names one, such "
                                f"as `/yo-ship 1.0`, which is also the go-ahead to ship (then run `.yo/scripts/ship.sh 1.0`). Name the "
                                f"version before you ship")
-        if back:
+        if back and not build:   # a rollback waits until the build has ended
             options.append(f"roll back: shipped {back[0]} goes back to {back[1]}, by `.yo/scripts/ship.sh rollback`")
-        if first:
+        if first and not build:
             options.append(f"undo the first ship (only if the sentence asks to roll back or undo): {first} is the first change shipped, so there "
                            f"is no earlier version to go back to. Say that in plain words, then offer the undo. Run "
                            f"`.yo/scripts/ship.sh undo-first --show` to name the commit the main branch would go back to (the one "
@@ -4913,6 +5733,11 @@ def on_prompt_inner(root, data):
                  "A bare /yo-ship is the go-ahead to ship the candidate. A rollback needs the human's confirmation first: "
                  "say what you understood and stop, and they confirm by saying /yo-ship again. If the sentence is unclear, "
                  "ask one question and do nothing. The script refuses when its own preconditions fail.")
+        if build:
+            extra += (f" The build of {build['id']} goes on beside this ship and already holds this work: never touch it or its folder. A rollback waits until it has ended: "
+                      "if the sentence asks for one, say so and do nothing.")
+        if cand and main_moved(root, cand):
+            extra += MOVED.format(c=cand, mb=main_branch(root), tree=build_tree(root, cand))
         if half:   # a release that stopped partway comes first: finish it, or take it back
             rel = releasing(root)
             v = rel[1] if rel[0] == "rollback" else rel[0]
@@ -4931,6 +5756,7 @@ def on_prompt_inner(root, data):
                 f.write(f"\n## Human · {stamp()}\n{quote(args)}\n")
         resume = resume_note(root, st, sid)
         close_open_thread(root, st, name, v)
+        put_aside(st)
         st["current"] = {"cmd": name, "id": v, "awaiting": False}
         begin_turn(root, st)
         save(root, st)
@@ -4945,7 +5771,14 @@ def on_prompt_inner(root, data):
 def on_prompt(root, data):
     HOLD["on"], HOLD["lines"] = True, []
     try:
-        return on_prompt_inner(root, data)
+        out = on_prompt_inner(root, data)
+        st = load(root)
+        note = (st.get("ended") and not st.get("off") and (st.get("current") or {}).get("cmd") not in MENU_CMDS
+                and (out is None and str(data.get("prompt") or "").lstrip().startswith("<task-notification>") or out and "hookSpecificOutput" in out))
+        if note:   # a run of an experiment or job ended since Claude last spoke: this turn says its result
+            out = out or context("[yo] A background task ended.")
+            out["hookSpecificOutput"]["additionalContext"] += ended_note(root, st)
+        return out
     finally:
         HOLD["on"] = False
         held, HOLD["lines"] = HOLD["lines"], []
@@ -5166,11 +5999,15 @@ def on_stop(root, data):
         st["nameable"] = None   # a thread is renamed only in the turn that opened it
     if cur:
         audit(root, st, data.get("session_id"), cur["cmd"], cur["id"])
+        if cur["cmd"] in MENU_CMDS:
+            st["menu"] = None   # the turn is over: a menu nobody answered changed nothing
         if cur["cmd"] in ONE_TURN:   # one turn is over; of an experiment, the experiment itself stays open
             st["last_turn"] = {"cmd": cur["cmd"], "id": cur["id"], "job": cur.get("job")} if cur["cmd"] != "yo-try" or cur["id"] else None
             take_back(st)
+            if cur["cmd"] == "yo-do":
+                job_over(root, st, cur.get("job"))
         else:
-            cur["awaiting"] = not worker_running(st)   # a worker that goes on needs nothing from the human (C-118)
+            cur["awaiting"] = not worker_running(st, cur["cmd"])   # a worker that goes on needs nothing from the human (C-118)
         save(root, st)
     # Every reply carries the banner while Yo is on. A miss is only logged: the human has already seen the reply (C-093).
     text = None
@@ -5186,7 +6023,7 @@ def on_stop(root, data):
         if talk_thread:
             record_reply(root, talk_thread, text)
         if job:
-            job_reply(root, job, text)
+            job_reply(root, st, job, text)
     save(root, st)
 
 
@@ -5197,13 +6034,15 @@ def protected(rel):
 def allowed_text(c, i, root=None):
     """What a command may write, in words, for a write denial."""
     return {"yo-rejected": "nothing may be written: the hook does the dropping itself",
+            "yo-stop": f"only the note folder of the ended experiment, .yo/try/{i}/, may change" if i else "nothing may be written: the hook does the stopping itself",
+            "yo-exit": "nothing may be written: the hook turns Yo off itself",
             "yo": "nothing but your own memory may change: /yo reads anything and talks (during the setup scan it may also write notes under .yo/known/). /yo-propose drafts a change to this project; /yo-do does a job outside it",
             "yo-rework": "only .yo/changes/ may change: a rework writes its own change file and nothing else; the product is changed by /yo-build",
             "yo-propose": f"only .yo/threads/{i}/, .yo/changes/, the knowledge notes in .yo/known/ and .yo/init-report.md may change",
             "yo-do": "nothing in this project may change: /yo-do works only outside it (its folder under the temp folder, and the places it listed)",
             "yo-try": f"only .yo/try/{i}/, the experiment's own folder {try_tree(root, i) if root else ''} and its outputs folder may change" if i else "nothing may change until the experiment is started or resumed (yo try-new or yo try-resume)",
             "yo-build": (f"only the product files in the build's own folder {build_tree(root, i) if root and i else ''} (never SPEC.md or .yo/ there), its outputs folder and .yo/changes/{i}.md may change"),
-            "yo-ship": f"only release files and .yo/changes/{i}.md may change"}.get(c, "nothing may be written")
+            "yo-ship": f"only release files and .yo/changes/{i}.md may change, and the build's own folder while its merge with the main branch is settled (never SPEC.md or .yo/ there)"}.get(c, "nothing may be written")
 
 
 def cmd_allows(c, i, rel, root=None):
@@ -5216,7 +6055,7 @@ def cmd_allows(c, i, rel, root=None):
         return rel.startswith((f".yo/threads/{i}/", ".yo/changes/", ".yo/known/")) or rel == ".yo/init-report.md"
     if c == "yo-rework":
         return rel.startswith(".yo/changes/")
-    if c == "yo-try":
+    if c in ("yo-try", "yo-stop"):   # /yo-stop: the result note of the experiment ended from its menu
         return bool(i) and rel.startswith(f".yo/try/{i}/")
     if c == "yo-build":
         if rel in (f".yo/changes/{i}.md", f".yo/build/{i}.md"):
@@ -5240,15 +6079,18 @@ def owned_write(root, cur, p):
     if not cur or not cur.get("id"):
         return None
     c, i = cur["cmd"], cur["id"]
-    if c == "yo-build":
+    if c == "yo-ship" and item_path(root, i).exists() and read_fm(item_path(root, i))[0].get("retest"):
+        c, folder = "yo-build", build_tree(root, i)   # the main branch had moved: clashes are resolved in the build's folder
+        outs = None
+    elif c == "yo-build":
         folder, outs = build_tree(root, i), origin_out(root, f"build-{i}")
     elif c == "yo-try":
         folder, outs = try_tree(root, i), origin_out(root, f"try-{i}")
     else:
         return None
     q = os.path.realpath(str(p))
-    f, o = os.path.realpath(str(folder)), os.path.realpath(str(outs))
-    if q == o or q.startswith(o + os.sep):
+    f, o = os.path.realpath(str(folder)), os.path.realpath(str(outs)) if outs else None
+    if o and (q == o or q.startswith(o + os.sep)):
         return True
     if q == f or q.startswith(f + os.sep):
         sub = q[len(f) + 1:]
@@ -5285,6 +6127,9 @@ def begin_turn(root, st):
     st["refreshed"] = None
     st["inputs0"] = input_state(root) or None
     cur = st.get("current") or {}
+    if cur:   # when the command started, for the menus; a later turn of it keeps the time
+        cur.setdefault("since", time.strftime("%H:%M"))
+        cur.setdefault("day", today())
     t = build_tree(root, cur["id"]) if cur.get("cmd") == "yo-build" and cur.get("id") else None
     st["tree0"] = snapshot(t) if t and (t / ".git").exists() else None
 
@@ -5304,7 +6149,7 @@ def audit(root, st, sid, cmd, ident):
     if not base or not now:
         return
     changed = {p for p, h in now["dirty"].items() if base["dirty"].get(p) != h}
-    if now["head"] and base["head"] and now["head"] != base["head"] and cmd != "yo-ship":
+    if now["head"] and base["head"] and now["head"] != base["head"] and cmd != "yo-ship" and not entry(st, "yo-ship"):   # a ship beside it commits
         names = git(root, "diff", "--name-only", base["head"], now["head"]).stdout.split("\n")
         changed |= {p for p in names if p and p not in base["dirty"]}
     if st.get("refreshed") and st["refreshed"] == spec_sha(root):
@@ -5520,8 +6365,8 @@ def outside_ok(root, p):
 def on_pretool(root, data):
     out = judge_tool(root, data)
     st = load(root)
-    cur = st.get("current")
-    if out is None and not st.get("off") and cur and cur.get("job"):
+    cur = None if st.get("off") else work_owner(st, data) or st.get("current")
+    if out is None and cur and cur.get("job"):
         tool, ti = data.get("tool_name") or "", data.get("tool_input") or {}
         if tool == "Bash" and ti.get("command"):
             job_action(root, cur["job"], f"- ran at {stamp()}:\n~~~~~\n{ti['command']}\n~~~~~")
@@ -5532,7 +6377,7 @@ def on_pretool(root, data):
 
 def judge_tool(root, data):
     st = load(root)
-    why = drop_guard(root, st, data.get("tool_name") or "", data.get("tool_input") or {})
+    why = menu_guard(root, st, data.get("tool_name") or "", data.get("tool_input") or {})
     if why:
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                        "permissionDecisionReason": banner(f"✗ {why}")}}
@@ -6016,7 +6861,7 @@ def migrate(root):
 
 HOOKS = [("UserPromptSubmit", None, "prompt"),
          ("PreToolUse", None, "pretool"),   # every tool: file writes are path-checked, relays and self-started Yo commands refused
-         ("PostToolUse", "AskUserQuestion", "posttool"),   # the human's answer about a stopped build (SPEC section 6)
+         ("PostToolUse", "AskUserQuestion", "posttool"),   # the human's choice in a menu (SPEC section 6, Menus)
          ("Stop", None, "stop")]
 DENY = ["Edit(/.yo/state.json)", "Edit(/.yo/log.tsv)", "Edit(/.yo/INDEX.txt)", "Edit(/.yo/INDEX.md)", "Edit(/.yo/HISTORY.txt)", "Edit(/.yo/PROPOSED-SPEC.md)", "Edit(/.yo/SPEC.md)", "Edit(/.yo/config.json)",
         "Edit(/.yo/INDEX-FULL.txt)", "Edit(/.yo/LEDGER.txt)", "Edit(/.yo/flow/**)", "Edit(/.yo/sections/**)",
@@ -6887,6 +7732,260 @@ def finish_migration(rep, proj):
         shutil.move(str(rep["journal"]), str(free_path(arch / "worktree-move-journal.json")))
 
 
+# ---- a way back from an update (SPEC section 10): one archive, so no scan, search or Obsidian ever reads old records as present ones
+
+BACKUPS, COPIES_KEPT = "backups", 3
+
+
+def is_yo_hook(h):
+    return bool(re.search(r"scripts/(yo|clauder)\b", h.get("command", "")))
+
+
+def outside_paths(root):
+    """Yo's files outside .yo/: {name in the copy: path}, whether or not each exists."""
+    root = Path(root)
+    cl, out = root / ".claude", {}
+    names = {f"{c}.md" for c in CMDS} | {f.name for f in (root / WORK / "commands").glob("*.md")}
+    for n in sorted(names):
+        out[f"commands/{n}"] = cl / "commands" / n
+    for f in sorted((cl / "agents").glob("yo-*.md")):
+        out[f"agents/{f.name}"] = f
+    for n in ("settings.local.json", "settings.json"):
+        out[n] = cl / n
+    out["CLAUDE.md"] = root / "CLAUDE.md"
+    gd = git_dir_of(root)
+    if gd:
+        out["exclude"] = gd / "info" / "exclude"
+        hp = Path(git(root, "rev-parse", "--git-path", "hooks").stdout.strip())
+        out["pre-commit"] = (hp if hp.is_absolute() else root / hp) / "pre-commit"
+    return out
+
+
+def copy_list(root):
+    """What a copy holds: {name in the archive: path}. Not the copies themselves, nor a worktree an older Yo kept in .yo/."""
+    w, out = Path(root) / WORK, {}
+    skip = {w / BACKUPS, *legacy_trees(root)}
+    for d, dirs, files in os.walk(w):
+        dirs[:] = sorted(x for x in dirs if Path(d) / x not in skip and x != "__pycache__")
+        links = [x for x in dirs if (Path(d) / x).is_symlink()]
+        dirs[:] = [x for x in dirs if x not in links]
+        for x in [*sorted(files), *links, *dirs]:
+            f = Path(d) / x
+            out["yo/" + f.relative_to(w).as_posix()] = f
+    out.update({"outside/" + n: f for n, f in outside_paths(root).items() if f.is_file()})
+    return out
+
+
+def one_mark(f):
+    if f.is_symlink():
+        return "link " + os.readlink(f)
+    return "folder" if f.is_dir() else hashlib.sha256(f.read_bytes()).hexdigest()
+
+
+def archive_marks(path):
+    import tarfile
+    out = {}
+    with tarfile.open(path) as t:
+        for m in t:
+            out[m.name] = "link " + m.linkname if m.issym() else "folder" if m.isdir() else hashlib.sha256(t.extractfile(m).read()).hexdigest()
+    return out
+
+
+def make_copy(root):
+    """Save .yo/ and Yo's files outside it to .yo/backups/<version>-<date and time>/, read it back and compare. Returns the
+    folder's name; stops the program when the copy is not complete, with nothing changed."""
+    import tarfile
+    base = Path(root) / WORK / BACKUPS
+    v = re.sub(r"[^\w.]+", "-", project_version(Path(root))).strip("-")
+    name = free_path(base / f"{v}-{time.strftime('%Y-%m-%d-%H%M%S')}").name
+    part, why = base / f".{name}.part", ""
+    try:
+        for _ in range(3):   # a hook of an open session may write while it is copied: then it is copied again
+            shutil.rmtree(part, ignore_errors=True)
+            part.mkdir(parents=True)
+            files = copy_list(root)
+            with tarfile.open(part / "yo.tar.gz", "w:gz", compresslevel=3) as t:
+                for n, f in files.items():
+                    t.add(f, arcname=n, recursive=False)
+            want, got = {n: one_mark(f) for n, f in files.items()}, archive_marks(part / "yo.tar.gz")
+            bad = sorted(n for n in want.keys() | got.keys() if want.get(n) != got.get(n))
+            if not bad and copy_list(root).keys() == files.keys():
+                (part / "files.json").write_text(json.dumps({"version": project_version(Path(root)), "files": want}, indent=1) + "\n")
+                part.rename(base / name)
+                return name
+            why = f"{', '.join(bad[:5]) or 'the list of files'} changed or did not arrive"
+    except (OSError, tarfile.TarError) as e:
+        why = str(e)
+    shutil.rmtree(part, ignore_errors=True)
+    die(f"the copy of {WORK}/ could not be made complete ({why}). Nothing was changed: fix that, then run it again.")
+
+
+def copies(root):
+    """The saved copies, oldest first."""
+    base = Path(root) / WORK / BACKUPS
+    got = [d for d in base.iterdir() if (d / "files.json").is_file()] if base.is_dir() else []
+    return sorted(got, key=lambda d: (d / "files.json").stat().st_mtime_ns)
+
+
+def prune_copies(root):
+    for d in copies(root)[:-COPIES_KEPT]:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def yo_part(s):
+    """Yo's own entries in a settings file, and the human's: (Yo's, the rest)."""
+    s = json.loads(json.dumps(s))
+    mine = {"hooks": {}, "deny": [], "allow": [], "statusLine": None}
+    for ev, groups in list((s.get("hooks") or {}).items()):
+        got = [g for g in groups if any(is_yo_hook(h) for h in g.get("hooks", []))]
+        mine["hooks"][ev] = got
+        s["hooks"][ev] = [g for g in groups if g not in got]
+        if not s["hooks"][ev]:
+            del s["hooks"][ev]
+    if is_yo_hook(s.get("statusLine") or {}):
+        mine["statusLine"] = s.pop("statusLine")
+    perms = s.get("permissions") or {}
+    for k, own in (("deny", lambda x: x in DENY or x in OLD_DENY or x.startswith(("Edit(/.yo/", "Edit(/yo-work/"))), ("allow", lambda x: x in ALLOW)):
+        mine[k] = [x for x in perms.get(k) or [] if own(x)]
+        if k in perms:
+            perms[k] = [x for x in perms[k] if x not in mine[k]]
+            if not perms[k]:
+                del perms[k]
+    for k in ("hooks", "permissions"):
+        if k in s and not s[k]:
+            del s[k]
+    return mine, s
+
+
+def restore_settings(path, saved):
+    """Put Yo's entries of a settings file back as saved, and keep what the human changed since."""
+    now = json.loads(path.read_text()) if path.exists() else {}
+    was = json.loads(saved.read_text()) if saved.exists() else {}
+    (mine, rest_then), (_, rest) = yo_part(was), yo_part(now)
+    if saved.exists() and rest == rest_then:
+        return shutil.copy2(saved, path)
+    for ev, groups in mine["hooks"].items():
+        if groups:
+            rest.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
+    for k in ("deny", "allow"):
+        if mine[k]:
+            rest.setdefault("permissions", {}).setdefault(k, []).extend(mine[k])
+    if mine["statusLine"] and "statusLine" not in rest:
+        rest["statusLine"] = mine["statusLine"]
+    if rest:
+        path.write_text(json.dumps(rest, indent=2) + "\n")
+    else:
+        path.unlink(missing_ok=True)
+
+
+def restore_outside(root, saved):
+    """Put Yo's files outside .yo/ back. In a file it shares with the human, only Yo's part."""
+    paths, note = outside_paths(root), ""
+    for f in sorted((saved / "commands").glob("*.md")) if (saved / "commands").is_dir() else []:
+        paths.setdefault(f"commands/{f.name}", Path(root) / ".claude" / "commands" / f.name)
+    for f in sorted((saved / "agents").glob("*.md")) if (saved / "agents").is_dir() else []:
+        paths.setdefault(f"agents/{f.name}", Path(root) / ".claude" / "agents" / f.name)
+    for n, f in paths.items():
+        old = saved / n
+        if n.startswith(("commands/", "agents/")):
+            if old.is_file():
+                f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(old, f)
+            else:
+                f.unlink(missing_ok=True)
+        elif n.startswith("settings"):
+            restore_settings(f, old)
+        elif n == "exclude" and old.is_file():
+            have = f.read_text() if f.exists() else ""
+            add = [l for l in old.read_text().splitlines() if l in EXCLUDES and l not in have.splitlines()]
+            if add:
+                f.write_text(have + ("" if have.endswith("\n") or not have else "\n") + "\n".join(add) + "\n")
+        elif n == "pre-commit" and old.is_file():
+            pat = re.compile(re.escape(GIT_MARK) + r" pre-commit.*?" + re.escape(GIT_MARK) + r" end\n?", re.S)
+            m, have = pat.search(old.read_text()), f.read_text() if f.exists() else "#!/bin/sh\n"
+            if m:
+                f.write_text(pat.sub(lambda _: m.group(0), have, count=1) if pat.search(have) else have.rstrip("\n") + "\n" + m.group(0))
+                f.chmod(0o755)
+        elif n == "CLAUDE.md" and old.is_file():
+            lines, now = old.read_text().split("\n"), (f.read_text() if f.exists() else "").split("\n")
+            i, j, bad = block_span(lines, block_body())
+            a, z, bad2 = block_span(now, block_body())
+            if i is None or a is None or bad or bad2 or lines[i:j] == now[a:z]:
+                continue
+            clean = has_git(root) and not git(root, "status", "--porcelain", "--", "CLAUDE.md").stdout.strip()
+            f.write_text("\n".join(now[:a] + lines[i:j] + now[z:]))
+            if clean and git(root, "ls-files", "--", "CLAUDE.md").stdout.strip():
+                git(root, "commit", "-q", "-m", "yo: put the Yo block in CLAUDE.md back", "--", "CLAUDE.md")
+                note = " The Yo block in CLAUDE.md is put back in a commit of its own."
+    return note
+
+
+def goes_on(root, st):
+    """What keeps an update from being undone now; "" when nothing does."""
+    settle_worker(root, st)
+    settle_runs(root, st)
+    c = next((c for c in entries(st) if c["cmd"] in (*LONG, "yo-do")), None)
+    if c:
+        return f"/{c['cmd']} {c.get('job') or c.get('id') or ''}".rstrip() + " is unfinished"
+    r = next((b for x in ("yo-try", "yo-do") for b in runs_of(st, x)), None)
+    if r:
+        return f"the run {r['label']} of {r['change']} is going"
+    if tests_alive(root, st):
+        return "the setup tests are running"
+    half = half_release(root)
+    return f"a ship is unfinished. {half}" if half else ""
+
+
+def cmd_undo_update(root, st):
+    """Put back what `yo init --update` replaced, records and scripts together, after saving what is there now the same way."""
+    import tarfile
+    root = Path(root)
+    why = goes_on(root, st)
+    if why:
+        die(f"not undone: {why}. Finish it or end it with /yo-stop, then run this again.")
+    if legacy_trees(root):
+        die(LEGACY_SAY)
+    last = (copies(root) or [None])[-1]
+    if not last:
+        die(f"there is no copy from an update in {WORK}/{BACKUPS}/: nothing to undo.")
+    w, info = root / WORK, json.loads((last / "files.json").read_text())
+    if archive_marks(last / "yo.tar.gz") != info["files"]:
+        die(f"the copy {last.name} is not complete, so nothing was changed.")
+    notes = lambda names: {Path(n).stem for n in names if n.startswith(("yo/changes/", "yo/threads/", "yo/try/", "yo/park/")) and n.endswith(".md")}
+    since = sorted(notes(copy_list(root)) - notes(info["files"]))
+    saved = make_copy(root)
+    new, old = w / BACKUPS / ".new", w / BACKUPS / ".old"
+    for d in (new, old):
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir()
+    with tarfile.open(last / "yo.tar.gz") as t:
+        try:
+            t.extractall(new, filter="fully_trusted")
+        except TypeError:   # an older Python has no filters
+            t.extractall(new)
+    moved, placed = [], []
+    try:
+        for f in [f for f in sorted(w.iterdir()) if f.name != BACKUPS]:
+            f.rename(old / f.name)
+            moved.append(f)
+        for f in sorted((new / "yo").iterdir()):
+            f.rename(w / f.name)
+            placed.append(w / f.name)
+    except OSError as e:   # all or nothing
+        for f in placed:
+            f.rename(new / "yo" / f.name)
+        for f in moved:
+            (old / f.name).rename(f)
+        die(f"nothing was changed: {e}")
+    note = restore_outside(root, new / "outside")
+    for d in (new, old):
+        shutil.rmtree(d, ignore_errors=True)
+    prune_copies(root)
+    print(f"Yo is back as it was before the last update (version {info['version']}): its records and scripts, commands and settings.{note}\n"
+          f"What was there until now is saved in {WORK}/{BACKUPS}/{saved}/" + (f", with what was recorded since: {', '.join(since[:20])}{' and more' if len(since) > 20 else ''}" if since else "") + ".\n"
+          "The product, SPEC.md, worktrees and outputs are untouched. Start a new Claude Code session here (/exit, then claude). To take the update again: yo init --update")
+
+
 def cmd_init(args):
     update = "--update" in args
     rest = [a for a in args if not a.startswith("--")]
@@ -6903,7 +8002,13 @@ def cmd_init(args):
     was_clean = in_git and git(proj, "status", "--porcelain").stdout.strip() == ""
     fresh_install = not any((proj / d / "state.json").exists() for d in (WORK, "yo-work", "work"))
     fp_before = session_fingerprint(proj)
-    PROGRESS.update(on=True, n=0)
+    saves = update and (proj / WORK / "state.json").exists()
+    PROGRESS.update(on=True, n=0, total=3 if saves else 2)
+    copy = ""
+    if saves:   # a way back, before anything changes (SPEC section 10)
+        step("saving a copy of .yo/")
+        copy = make_copy(proj)
+        prune_copies(proj)
     step("installing commands and hooks")
     removed = migrate_work_folder(proj)
     moved_trees = migrate_trees(proj) if update else None   # before anything of Yo's is replaced: a failure leaves the old Yo whole
@@ -7043,6 +8148,8 @@ def cmd_init(args):
     step("done")
     PROGRESS["on"] = False
     print(f"yo {'updated' if update else 'installed'} in {proj}")
+    if copy:
+        print(f"  a copy of Yo from before this update is in {WORK}/{BACKUPS}/{copy}/. To put it back, type in Claude Code: ! .yo/scripts/yo undo-update")
     if removed:
         print("  moved, removed or restored: " + ", ".join(removed))
     if moved_trees:
@@ -7463,7 +8570,7 @@ def cmd_self_update():
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__ + "\nSubcommands: init status index check path show links new diff set get approve branch "
-              "migrate try-links tidy build-done ship-done undo-first release-merge record-sources deploy-files left-machine half-release release-undone finish stop restore check-protect release-scripts name split join log find spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
+              "migrate try-links tidy build-done ship-done undo-first release-merge record-sources deploy-files left-machine half-release release-undone merge-main tests-failed background background-done undo-update finish stop restore check-protect release-scripts name split join log find spec-gap show-proposal watch hook statusline self-update uninstall release-version --version")
         return
     c, a = argv[0], argv[1:]
     if c in ("--version", "version"):
@@ -7482,6 +8589,7 @@ def main(argv):
     st = load(root)
     if c == "status":
         settle_worker(root, st)
+        settle_runs(root, st)
         print(footer(st, root))
     elif c == "index":
         make_index(root)
@@ -7538,8 +8646,6 @@ def main(argv):
             return
         if not st["current"] or st["current"]["cmd"] != "yo-propose":
             die("proposals are drafted only under /yo-propose")
-        if st.get("drop_ask"):
-            die(DROP_HELD)
         nobuild = "--no-build" in a   # a change to what SPEC.md says only: done on approval, never built (SPEC section 6)
         a = [x for x in a if x != "--no-build"]
         opts = dict(zip(a[1::2], a[2::2]))
@@ -7567,8 +8673,6 @@ def main(argv):
         save(root, st)
         print(f"{p} {item_path(root, p).relative_to(root)}" + ("  (build: none: approving it marks it done, nothing to build)" if "build" in extra else ""))
     elif c == "diff":
-        if st.get("drop_ask"):
-            die(DROP_HELD)
         new_text = Path(a[1]).read_text()
         d = write_diff(root, a[0], new_text)
         if d is None:
@@ -7606,8 +8710,6 @@ def main(argv):
     elif c == "revise":   # a live proposal is revised in place and keeps its number (SPEC section 6)
         if not st["current"] or st["current"]["cmd"] != "yo-propose":
             die("proposals are revised only under /yo-propose")
-        if st.get("drop_ask"):
-            die(DROP_HELD)
         pid = a[0] if a else ""
         if not pid or st["proposal"] != pid or read_fm(item_path(root, pid))[0].get("status") != "proposed":
             die(f"{pid or 'a change'} is not the live proposal: only a live, unapproved proposal is revised; use `yo new C` after a rejection or for a different idea")
@@ -7688,6 +8790,19 @@ def main(argv):
             print(f)
     elif c == "release-merge":   # used by ship.sh
         print(release_merge(root, a[0]))
+    elif c == "merge-main":   # a ship whose main branch has moved (SPEC section 6)
+        if not a:
+            die("usage: yo merge-main C-n")
+        err, said = merge_main(root, st, a[0])
+        if err:
+            die(err)
+        print(said)
+    elif c == "tests-failed":   # used by ship.sh
+        said = tests_failed(root, st, a[0])
+        if said:
+            print(said)
+    elif c == "undo-update":
+        cmd_undo_update(root, st)
     elif c == "left-machine":
         print("yes" if left_machine(root) else "")
     elif c == "half-release":
@@ -7721,7 +8836,7 @@ def main(argv):
     elif c == "background":   # Claude declares a long run of a build or release (SPEC section 6)
         cmd_background(root, a)
     elif c == "background-done":
-        cmd_background_done(root)
+        cmd_background_done(root, a)
     elif c == "refresh-sources":   # a review that finds nothing to change (SPEC section 10)
         cmd_refresh_sources(root)
     elif c == "wait-tests":   # Claude runs this in the background, to say the result when the setup tests end
@@ -7788,19 +8903,26 @@ def main(argv):
             set_meta(root, i, status="stopped", title=f"{t0} (stopped: {oneline(why, 200)})")
             add_provenance(root, f"try-{i}", try_tree(root, i), i, "experiment stopped")
             st["try"] = None
+            ran = end_runs(st, "yo-try", i)
             save(root, st)
             make_index(root)
             log(root, None, "yo-try", i, "stopped", why)
-            print(f"stopped experiment {i}: kept as it is")
+            print("\n".join([f"stopped experiment {i}: kept as it is", *ran]))
             return
-        i = i or (st["current"] or {}).get("id")
-        cur = st["current"]
+        cur = next((c for c in entries(st) if c["cmd"] in LONG and c["id"] == i), None) if i else st["current"]
+        cur = cur or st["current"]
+        i = i or (cur or {}).get("id")
         if not cur or cur["id"] != i or cur["cmd"] == "yo-try":
             die("nothing to stop: that command is not running")
         final = {"yo-build": "failed"}.get(cur["cmd"])
         if final:
             set_meta(root, i, status=final)
-        st["current"] = None
+        if cur["cmd"] in LONG:
+            for s in end_runs(st, cur["cmd"]):
+                print(s)
+            finished(st, cur["cmd"], i)
+        else:
+            drop_entry(st, cur["cmd"])
         save(root, st)
         log(root, None, cur["cmd"], i, "stopped", "stop")
         print(f"stopped /{cur['cmd']} {i}" + (f" (marked {final})" if final else ""))
@@ -7913,9 +9035,12 @@ def main(argv):
             set_meta(root, i, status="concluded", title=f"{i}: {oneline(out, 100_000)}")
             add_provenance(root, f"try-{i}", try_tree(root, i), i, "experiment concluded")
             st["try"] = None
+            for s in end_runs(st, "yo-try", i):
+                print(s)
             log(root, None, "yo-try", i, "concluded", out)
         elif (st["current"] or {}).get("cmd") not in (None, "yo-try"):
             st["current"] = None
+            take_back(st)
         save(root, st)
         make_index(root)
         print(footer(st, root))
